@@ -189,6 +189,7 @@ fn regex_corpus_4() -> Result[(), ()] {
 @test
 fn regex_corpus_5() -> Result[(), ()] {
     holds(oracle_syntax("[\\d-a]", Some(SyntaxError(at: 1, kind: ClassRangeLiteral))))?
+    holds(oracle_syntax("[\\p{Greek}&&\\p{Ll}]", None))?
     holds(oracle_syntax("[\\p{Nd}--\\d]", None))?
     holds(oracle_syntax("[\\w](字", Some(SyntaxError(at: 4, kind: GroupUnclosed))))?
     holds(oracle_syntax("[\\w{2}(^", Some(SyntaxError(at: 0, kind: ClassUnclosed))))?
@@ -211,12 +212,12 @@ fn regex_corpus_5() -> Result[(), ()] {
     holds(oracle_syntax("[a-z]\\x00\\pL字{2}", None))?
     holds(oracle_syntax("[a-z]^^|π", None))?
     holds(oracle_syntax("[a-z]字[a-z]字🐑", None))?
-    holds(oracle_syntax("[a\\w(?i)*", Some(SyntaxError(at: 0, kind: ClassUnclosed))))?
     Ok(())
 }
 
 @test
 fn regex_corpus_6() -> Result[(), ()] {
+    holds(oracle_syntax("[a\\w(?i)*", Some(SyntaxError(at: 0, kind: ClassUnclosed))))?
     holds(oracle_syntax("[z-a]", Some(SyntaxError(at: 1, kind: ClassRangeInvalid))))?
     holds(oracle_syntax("\\", Some(SyntaxError(at: 0, kind: EscapeUnexpectedEof))))?
     holds(oracle_syntax("\\%", None))?
@@ -225,6 +226,7 @@ fn regex_corpus_6() -> Result[(), ()] {
     holds(oracle_syntax("\\<\\>", None))?
     holds(oracle_syntax("\\A\\z\\b\\B", None))?
     holds(oracle_syntax("\\B.*", None))?
+    holds(oracle_syntax("\\P{L}", None))?
     holds(oracle_syntax("\\P{Nd}", None))?
     holds(oracle_syntax("\\P{gc!=Nd}", None))?
     holds(oracle_syntax("\\U0001F419", None))?
@@ -240,13 +242,13 @@ fn regex_corpus_6() -> Result[(), ()] {
     holds(oracle_syntax("\\b{2}", None))?
     holds(oracle_syntax("\\b{end-half}", None))?
     holds(oracle_syntax("\\b{end1}", Some(SyntaxError(at: 2, kind: SpecialWordBoundaryUnclosed))))?
-    holds(oracle_syntax("\\b{end}", None))?
-    holds(oracle_syntax("\\b{start-half}", None))?
     Ok(())
 }
 
 @test
 fn regex_corpus_7() -> Result[(), ()] {
+    holds(oracle_syntax("\\b{end}", None))?
+    holds(oracle_syntax("\\b{start-half}", None))?
     holds(oracle_syntax("\\b{start}", None))?
     holds(oracle_syntax("\\b{what}", Some(SyntaxError(at: 3,
         kind: SpecialWordBoundaryUnrecognized))))?
@@ -262,21 +264,30 @@ fn regex_corpus_7() -> Result[(), ()] {
     holds(oracle_syntax("\\pN", None))?
     holds(oracle_syntax("\\p\\", Some(SyntaxError(at: 2, kind: UnicodeClassInvalid))))?
     holds(oracle_syntax("\\p{ASCII}", None))?
+    holds(oracle_syntax("\\p{Alphabetic=No}", Some(SyntaxError(at: 0,
+        kind: UnicodePropertyValueNotFound))))?
     holds(oracle_syntax("\\p{Alphabetic}", None))?
     holds(oracle_syntax("\\p{Any}", None))?
+    holds(oracle_syntax("\\p{Assigned}", None))?
+    holds(oracle_syntax("\\p{Cn}", None))?
     holds(oracle_syntax("\\p{Decimal_Number}", None))?
     holds(oracle_syntax("\\p{Greek}", None))?
-    holds(oracle_syntax("\\p{Nd!=x}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\p{Nd}", None))?
-    holds(oracle_syntax("\\p{Nope=x}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\p{Nope}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\p{White_Space}", None))?
-    holds(oracle_syntax("\\p{XID_Start}", None))?
+    holds(oracle_syntax("\\p{Han}", None))?
     Ok(())
 }
 
 @test
 fn regex_corpus_8() -> Result[(), ()] {
+    holds(oracle_syntax("\\p{ID_Continue}", None))?
+    holds(oracle_syntax("\\p{Latin}", None))?
+    holds(oracle_syntax("\\p{Lu}", None))?
+    holds(oracle_syntax("\\p{Nd!=x}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{Nd}", None))?
+    holds(oracle_syntax("\\p{Nope=x}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{Nope}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{Script=Han}", None))?
+    holds(oracle_syntax("\\p{White_Space}", None))?
+    holds(oracle_syntax("\\p{XID_Start}", None))?
     holds(oracle_syntax("\\p{^Nd}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
     holds(oracle_syntax("\\p{a", Some(SyntaxError(at: 4, kind: EscapeUnexpectedEof))))?
     holds(oracle_syntax("\\p{age=3.0}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
@@ -285,11 +296,18 @@ fn regex_corpus_8() -> Result[(), ()] {
     holds(oracle_syntax("\\p{gc!=Nd}", None))?
     holds(oracle_syntax("\\p{gc=Any}", None))?
     holds(oracle_syntax("\\p{gc=Nd}", None))?
+    holds(oracle_syntax("\\p{is General_Category = Lowercase-Letter}", None))?
     holds(oracle_syntax("\\p{isNd}", None))?
     holds(oracle_syntax("\\p{lc}", None))?
     holds(oracle_syntax("\\p{sc=Greek}", None))?
+    holds(oracle_syntax("\\p{sc=Grek}", None))?
     holds(oracle_syntax("\\p{sc=Nope}", Some(SyntaxError(at: 0,
         kind: UnicodePropertyValueNotFound))))?
+    Ok(())
+}
+
+@test
+fn regex_corpus_9() -> Result[(), ()] {
     holds(oracle_syntax("\\p{sc}", None))?
     holds(oracle_syntax("\\p{space}", None))?
     holds(oracle_syntax("\\p{wb=ALetter}", Some(SyntaxError(at: 0,
@@ -305,11 +323,6 @@ fn regex_corpus_8() -> Result[(), ()] {
     holds(oracle_syntax("\\w|(🐑*", Some(SyntaxError(at: 3, kind: GroupUnclosed))))?
     holds(oracle_syntax("\\w字\\pL\\b|", None))?
     holds(oracle_syntax("\\w🐑])\\b", Some(SyntaxError(at: 7, kind: GroupUnopened))))?
-    Ok(())
-}
-
-@test
-fn regex_corpus_9() -> Result[(), ()] {
     holds(oracle_syntax("\\x", Some(SyntaxError(at: 2, kind: EscapeUnexpectedEof))))?
     holds(oracle_syntax("\\x00$[a-z]\\pL\\pL", None))?
     holds(oracle_syntax("\\x00(?i)^(\\x00", Some(SyntaxError(at: 9, kind: GroupUnclosed))))?
@@ -322,6 +335,11 @@ fn regex_corpus_9() -> Result[(), ()] {
     holds(oracle_syntax("\\x00{2}[{2}\\x00", Some(SyntaxError(at: 7, kind: ClassUnclosed))))?
     holds(oracle_syntax("\\x1", Some(SyntaxError(at: 3, kind: EscapeUnexpectedEof))))?
     holds(oracle_syntax("\\x7f", None))?
+    Ok(())
+}
+
+@test
+fn regex_corpus_10() -> Result[(), ()] {
     holds(oracle_syntax("\\xFF", None))?
     holds(oracle_syntax("\\xQ0", Some(SyntaxError(at: 2, kind: EscapeHexInvalidDigit))))?
     holds(oracle_syntax("\\x{", Some(SyntaxError(at: 2, kind: EscapeUnexpectedEof))))?
@@ -334,11 +352,6 @@ fn regex_corpus_9() -> Result[(), ()] {
     holds(oracle_syntax("\\☃", Some(SyntaxError(at: 0, kind: EscapeUnrecognized))))?
     holds(oracle_syntax("](?i)\\x00|)", Some(SyntaxError(at: 10, kind: GroupUnopened))))?
     holds(oracle_syntax("](^🐑\\b", Some(SyntaxError(at: 1, kind: GroupUnclosed))))?
-    Ok(())
-}
-
-@test
-fn regex_corpus_10() -> Result[(), ()] {
     holds(oracle_syntax("].字)|", Some(SyntaxError(at: 5, kind: GroupUnopened))))?
     holds(oracle_syntax("]\\w$){2}", Some(SyntaxError(at: 4, kind: GroupUnopened))))?
     holds(oracle_syntax("]🐑字.\\w", None))?
@@ -359,6 +372,11 @@ fn regex_corpus_10() -> Result[(), ()] {
     holds(oracle_syntax(
         "a++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++",
         Some(SyntaxError(at: 0, kind: NestLimitExceeded))))?
+    Ok(())
+}
+
+@test
+fn regex_corpus_11() -> Result[(), ()] {
     holds(oracle_syntax("a+?", None))?
     holds(oracle_syntax("a.@Z", None))?
     holds(oracle_syntax("a\\b*)[a-z]", Some(SyntaxError(at: 4, kind: GroupUnopened))))?
@@ -371,11 +389,6 @@ fn regex_corpus_10() -> Result[(), ()] {
     holds(oracle_syntax("a{,}", Some(SyntaxError(at: 2, kind: RepetitionCountDecimalEmpty))))?
     holds(oracle_syntax("a{0}", None))?
     holds(oracle_syntax("a{1x,", Some(SyntaxError(at: 1, kind: RepetitionCountUnclosed))))?
-    Ok(())
-}
-
-@test
-fn regex_corpus_11() -> Result[(), ()] {
     holds(oracle_syntax("a{2,5}", None))?
     holds(oracle_syntax("a{2,}", None))?
     holds(oracle_syntax("a{3,", Some(SyntaxError(at: 1, kind: RepetitionCountUnclosed))))?
@@ -388,6 +401,11 @@ fn regex_corpus_11() -> Result[(), ()] {
     holds(oracle_syntax("a{}", Some(SyntaxError(at: 2, kind: RepetitionCountDecimalEmpty))))?
     holds(oracle_syntax("a|", None))?
     holds(oracle_syntax("a|$][", Some(SyntaxError(at: 4, kind: ClassUnclosed))))?
+    Ok(())
+}
+
+@test
+fn regex_corpus_12() -> Result[(), ()] {
     holds(oracle_syntax("a||b|", None))?
     holds(oracle_syntax("a字(?i)\\x00\\b", None))?
     holds(oracle_syntax("a字🐑a*", None))?
@@ -409,11 +427,6 @@ fn regex_corpus_11() -> Result[(), ()] {
     holds(oracle_syntax("{2}", Some(SyntaxError(at: 0, kind: RepetitionMissing))))?
     holds(oracle_syntax("{2}\\b*.)", Some(SyntaxError(at: 0, kind: RepetitionMissing))))?
     holds(oracle_syntax("{2}\\pL(\\x00(?i)", Some(SyntaxError(at: 0, kind: RepetitionMissing))))?
-    Ok(())
-}
-
-@test
-fn regex_corpus_12() -> Result[(), ()] {
     holds(oracle_syntax("{2}^\\x00\\w🐑", Some(SyntaxError(at: 0, kind: RepetitionMissing))))?
     holds(oracle_syntax("{2}🐑[a-z]a\\b", Some(SyntaxError(at: 0, kind: RepetitionMissing))))?
     holds(oracle_syntax("|", None))?
@@ -426,6 +439,11 @@ fn regex_corpus_12() -> Result[(), ()] {
     holds(oracle_syntax("字\\x00)[a-z].", Some(SyntaxError(at: 7, kind: GroupUnopened))))?
     holds(oracle_syntax("字π)^.", Some(SyntaxError(at: 5, kind: GroupUnopened))))?
     holds(oracle_syntax("字字.\\w(", Some(SyntaxError(at: 9, kind: GroupUnclosed))))?
+    Ok(())
+}
+
+@test
+fn regex_corpus_13() -> Result[(), ()] {
     holds(oracle_syntax("🐑.{2}((?i)", Some(SyntaxError(at: 8, kind: GroupUnclosed))))?
     holds(oracle_syntax("🐑\\x00(π[a-z]", Some(SyntaxError(at: 8, kind: GroupUnclosed))))?
     holds(oracle_syntax("🐑\\x00字字[a-z]", None))?
@@ -935,8 +953,8 @@ fn regex_search_8() -> Result[(), ()] {
         ("(?i)[^x]", "X", 0, 1, "n-;-;|||0"),
         ("(?i)[^x]", "x", 0, 1, "n-;-;|||0"),
         ("(?i)[a-z]+", "aAKaA", 0, 1, "y0,7;0,7;|0,7;|0,7;|1"),
-        ("(?i)a(?-i)bc", "ABC", 0, 1, "n-;-;|||0"),
-        ("(?i)a(?-i)bc", "Abc", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("(?i)\\p{Ll}+", "ΛΘΓΔα", 0, 1, "y0,10;0,10;|0,10;|0,10;|1"),
+        ("(?i)\\p{Lu}+", "aBcΣσ", 0, 1, "y0,7;0,7;|0,7;|0,7;|1"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -947,6 +965,14 @@ fn regex_search_8() -> Result[(), ()] {
 @test
 fn regex_search_9() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("(?i)\\p{Lu}+", "aBcΣσ", 1, 1, "y1,7;1,7;|0,7;|0,7;|1"),
+        ("(?i)\\p{Lu}+", "aBcΣσ", 2, 1, "y2,7;2,7;|0,7;|0,7;|1"),
+        ("(?i)\\p{Lu}+", "aBcΣσ", 3, 1, "y3,7;3,7;|0,7;|0,7;|1"),
+        ("(?i)\\p{Lu}+", "aBcΣσ", 5, 1, "y5,7;5,7;|0,7;|0,7;|1"),
+        ("(?i)\\p{Lu}+", "aBcΣσ", 7, 1, "n-;-;|0,7;|0,7;|1"),
+        ("(?i)\\p{Lu}+", "ΛΘΓΔα", 0, 1, "y0,10;0,10;|0,10;|0,10;|1"),
+        ("(?i)a(?-i)bc", "ABC", 0, 1, "n-;-;|||0"),
+        ("(?i)a(?-i)bc", "Abc", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("(?i)abc", "ABC", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("(?i)s", "ſ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
         ("(?i)Δ", "δ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
@@ -976,16 +1002,6 @@ fn regex_search_9() -> Result[(), ()] {
         ("(?i:\\d\\d*?)", "xa🐑aππ3", 0, 1, "y11,12;11,12;|11,12;|11,12;|1"),
         ("(?i:\\d\\d*?)", "xa🐑aππ3", 1, 1, "y11,12;11,12;|11,12;|11,12;|1"),
         ("(?i:\\d字*?)", "x 字🐑 33", 0, 1, "y10,11;10,11;|10,11;11,12;|10,11;11,12;|2"),
-        ("(?i:\\d字*?)", "x 字🐑 33", 1, 1, "y10,11;10,11;|10,11;11,12;|10,11;11,12;|2"),
-        ("(?i:\\w[a-z]*?)", "x🐑 \nπ字3", 0, 1,
-            "y0,1;0,1;|0,1;7,9;9,12;12,13;|0,1;7,9;9,12;12,13;|4"),
-        ("(?i:\\w[a-z]*?)", "x🐑 \nπ字3", 1, 1,
-            "y7,9;7,9;|0,1;7,9;9,12;12,13;|0,1;7,9;9,12;12,13;|4"),
-        ("(?i:aa*?)", "x3🐑\n πa", 0, 1, "y10,11;10,11;|10,11;|10,11;|1"),
-        ("(?i:aa*?)", "x3🐑\n πa", 1, 1, "y10,11;10,11;|10,11;|10,11;|1"),
-        ("(?i:k)", "K", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
-        ("(?i:k)", "K", 3, 1, "n-;-;|0,3;|0,3;|1"),
-        ("(?i:ss)", "ß", 0, 1, "n-;-;|||0"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -996,6 +1012,16 @@ fn regex_search_9() -> Result[(), ()] {
 @test
 fn regex_search_10() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("(?i:\\d字*?)", "x 字🐑 33", 1, 1, "y10,11;10,11;|10,11;11,12;|10,11;11,12;|2"),
+        ("(?i:\\w[a-z]*?)", "x🐑 \nπ字3", 0, 1,
+            "y0,1;0,1;|0,1;7,9;9,12;12,13;|0,1;7,9;9,12;12,13;|4"),
+        ("(?i:\\w[a-z]*?)", "x🐑 \nπ字3", 1, 1,
+            "y7,9;7,9;|0,1;7,9;9,12;12,13;|0,1;7,9;9,12;12,13;|4"),
+        ("(?i:aa*?)", "x3🐑\n πa", 0, 1, "y10,11;10,11;|10,11;|10,11;|1"),
+        ("(?i:aa*?)", "x3🐑\n πa", 1, 1, "y10,11;10,11;|10,11;|10,11;|1"),
+        ("(?i:k)", "K", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("(?i:k)", "K", 3, 1, "n-;-;|0,3;|0,3;|1"),
+        ("(?i:ss)", "ß", 0, 1, "n-;-;|||0"),
         ("(?i:ss)", "ß", 2, 1, "n-;-;|||0"),
         ("(?i:éa*?)", "x🐑π字a π", 0, 1, "n-;-;|||0"),
         ("(?i:éa*?)", "x🐑π字a π", 1, 1, "n-;-;|||0"),
@@ -1020,15 +1046,6 @@ fn regex_search_10() -> Result[(), ()] {
         ("(?m)$", "abc\ndef\nxyz", 0, 1, "y3,3;3,3;|3,3;7,7;11,11;|3,3;7,7;11,11;|3"),
         ("(?m)$*", "\naa\n", 0, 1, "y0,0;0,0;|0,0;1,1;2,2;3,3;4,4;|0,0;1,1;2,2;3,3;4,4;|5"),
         ("(?m)$+", "\naa\n", 0, 1, "y0,0;0,0;|0,0;3,3;4,4;|0,0;3,3;4,4;|3"),
-        ("(?m)$[a-z]", "abc\ndef\nxyz", 0, 1, "n-;-;|||0"),
-        ("(?m)(?:$\\n)*", "\n\naaa\n\n", 0, 1, "y0,2;0,2;|0,2;3,3;4,4;5,7;|0,2;3,3;4,4;5,7;|4"),
-        ("(?m)(?:$\\n)+", "\n\naaa\n\n", 0, 1, "y0,2;0,2;|0,2;5,7;|0,2;5,7;|2"),
-        ("(?m)(?:$\\n^)+", "\n\naaa\n\n", 0, 1, "y0,2;0,2;|0,2;5,7;|0,2;5,7;|2"),
-        ("(?m)(?:\\n?[a-z]{3}$)*", "abc\ndef\nxyz", 0, 1, "y0,11;0,11;|0,11;|0,11;|1"),
-        ("(?m)(?:\\n?[a-z]{3}$)+", "abc\ndef\nxyz", 0, 1, "y0,11;0,11;|0,11;|0,11;|1"),
-        ("(?m)(?:^$)*", "a\nb\nc", 0, 1,
-            "y0,0;0,0;|0,0;1,1;2,2;3,3;4,4;5,5;|0,0;1,1;2,2;3,3;4,4;5,5;|6"),
-        ("(?m)(?:^[a-z])+", "abc\ndef\nxyz", 0, 1, "y0,1;0,1;|0,1;4,5;8,9;|0,1;4,5;8,9;|3"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1039,6 +1056,15 @@ fn regex_search_10() -> Result[(), ()] {
 @test
 fn regex_search_11() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("(?m)$[a-z]", "abc\ndef\nxyz", 0, 1, "n-;-;|||0"),
+        ("(?m)(?:$\\n)*", "\n\naaa\n\n", 0, 1, "y0,2;0,2;|0,2;3,3;4,4;5,7;|0,2;3,3;4,4;5,7;|4"),
+        ("(?m)(?:$\\n)+", "\n\naaa\n\n", 0, 1, "y0,2;0,2;|0,2;5,7;|0,2;5,7;|2"),
+        ("(?m)(?:$\\n^)+", "\n\naaa\n\n", 0, 1, "y0,2;0,2;|0,2;5,7;|0,2;5,7;|2"),
+        ("(?m)(?:\\n?[a-z]{3}$)*", "abc\ndef\nxyz", 0, 1, "y0,11;0,11;|0,11;|0,11;|1"),
+        ("(?m)(?:\\n?[a-z]{3}$)+", "abc\ndef\nxyz", 0, 1, "y0,11;0,11;|0,11;|0,11;|1"),
+        ("(?m)(?:^$)*", "a\nb\nc", 0, 1,
+            "y0,0;0,0;|0,0;1,1;2,2;3,3;4,4;5,5;|0,0;1,1;2,2;3,3;4,4;5,5;|6"),
+        ("(?m)(?:^[a-z])+", "abc\ndef\nxyz", 0, 1, "y0,1;0,1;|0,1;4,5;8,9;|0,1;4,5;8,9;|3"),
         ("(?m)(?:^[a-z]{3}\\n?)*", "abc\ndef\nxyz", 0, 1, "y0,11;0,11;|0,11;|0,11;|1"),
         ("(?m)(?:^[a-z]{3}\\n?)+", "abc\ndef\nxyz", 0, 1, "y0,11;0,11;|0,11;|0,11;|1"),
         ("(?m)(?:^|$)+", "\n\naaa\n\n", 0, 1,
@@ -1064,14 +1090,6 @@ fn regex_search_11() -> Result[(), ()] {
         ("(?m)^x", "a\nx", 1, 1, "y2,3;2,3;|2,3;|2,3;|1"),
         ("(?m)^x", "a\nx", 2, 1, "y2,3;2,3;|2,3;|2,3;|1"),
         ("(?m)^x", "a\nx", 3, 1, "n-;-;|2,3;|2,3;|1"),
-        ("(?m)^x", "aax", 0, 1, "n-;-;|||0"),
-        ("(?m)^x", "aax", 1, 1, "n-;-;|||0"),
-        ("(?m)^x", "aax", 2, 1, "n-;-;|||0"),
-        ("(?m)^x", "aax", 3, 1, "n-;-;|||0"),
-        ("(?m:$)|(?-u:\\b)", "񠡎", 0, 1, "y4,4;4,4;|4,4;|4,4;|1"),
-        ("(?mR)$", "\n\n\n", 0, 1, "y0,0;0,0;|0,0;1,1;2,2;3,3;|0,0;1,1;2,2;3,3;|4"),
-        ("(?mR)$", "\r\n\r\n\r\n", 0, 1, "y0,0;0,0;|0,0;2,2;4,4;6,6;|0,0;2,2;4,4;6,6;|4"),
-        ("(?mR)$", "\r\r\r", 0, 1, "y0,0;0,0;|0,0;1,1;2,2;3,3;|0,0;1,1;2,2;3,3;|4"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1082,6 +1100,14 @@ fn regex_search_11() -> Result[(), ()] {
 @test
 fn regex_search_12() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("(?m)^x", "aax", 0, 1, "n-;-;|||0"),
+        ("(?m)^x", "aax", 1, 1, "n-;-;|||0"),
+        ("(?m)^x", "aax", 2, 1, "n-;-;|||0"),
+        ("(?m)^x", "aax", 3, 1, "n-;-;|||0"),
+        ("(?m:$)|(?-u:\\b)", "񠡎", 0, 1, "y4,4;4,4;|4,4;|4,4;|1"),
+        ("(?mR)$", "\n\n\n", 0, 1, "y0,0;0,0;|0,0;1,1;2,2;3,3;|0,0;1,1;2,2;3,3;|4"),
+        ("(?mR)$", "\r\n\r\n\r\n", 0, 1, "y0,0;0,0;|0,0;2,2;4,4;6,6;|0,0;2,2;4,4;6,6;|4"),
+        ("(?mR)$", "\r\r\r", 0, 1, "y0,0;0,0;|0,0;1,1;2,2;3,3;|0,0;1,1;2,2;3,3;|4"),
         ("(?mR)$", "abc\r\ndef\r\nxyz", 0, 1, "y3,3;3,3;|3,3;8,8;13,13;|3,3;8,8;13,13;|3"),
         ("(?mR)^", "\n\n\n", 0, 1, "y0,0;0,0;|0,0;1,1;2,2;3,3;|0,0;1,1;2,2;3,3;|4"),
         ("(?mR)^", "\r\n\r\n\r\n", 0, 1, "y0,0;0,0;|0,0;2,2;4,4;6,6;|0,0;2,2;4,4;6,6;|4"),
@@ -1113,6 +1139,16 @@ fn regex_search_12() -> Result[(), ()] {
             "y1,4;1,4;1,4;|0,1;1,4;9,10;11,12;|0,1;0,1;1,4;1,4;9,10;9,10;11,12;11,12;|4"),
         ("(a$)b$", "ab", 0, 2, "n-;-;-;|||0"),
         ("(a)\\d*\\.?\\d+\\b", "a0.0c", 0, 2, "y0,2;0,2;0,1;|0,2;|0,2;0,1;|1"),
+    ]
+    for (p, s, at, n, expected) in cases {
+        holds(oracle_match(p, s, at, n, expected))?
+    }
+    Ok(())
+}
+
+@test
+fn regex_search_13() -> Result[(), ()] {
+    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("(a){0}(a)", "a", 0, 3, "y0,1;0,1;-;0,1;|0,1;|0,1;-;0,1;|1"),
         ("(a)|b(?<gone>c){0}", "a b c ab", 0, 2,
             "y0,1;0,1;0,1;|0,1;2,3;6,7;7,8;|0,1;0,1;2,3;-;6,7;6,7;7,8;-;|4"),
@@ -1128,16 +1164,6 @@ fn regex_search_12() -> Result[(), ()] {
             "y6,7;6,7;6,7;|0,1;2,3;6,7;7,8;|0,1;0,1;2,3;-;6,7;6,7;7,8;-;|4"),
         ("(a)|b(?<gone>c){0}", "a b c ab", 6, 2,
             "y6,7;6,7;6,7;|0,1;2,3;6,7;7,8;|0,1;0,1;2,3;-;6,7;6,7;7,8;-;|4"),
-    ]
-    for (p, s, at, n, expected) in cases {
-        holds(oracle_match(p, s, at, n, expected))?
-    }
-    Ok(())
-}
-
-@test
-fn regex_search_13() -> Result[(), ()] {
-    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("(a)|b(?<gone>c){0}", "a b c ab", 7, 2,
             "y7,8;7,8;-;|0,1;2,3;6,7;7,8;|0,1;0,1;2,3;-;6,7;6,7;7,8;-;|4"),
         ("(a)|b(?<gone>c){0}", "a b c ab", 8, 2,
@@ -1164,14 +1190,6 @@ fn regex_search_13() -> Result[(), ()] {
         ("(π)|(?:🐑){2,4}", "x字a\n字 \n", 1, 2, "n-;-;-;|||0"),
         ("(字)|(?:(?:a|b)){2,4}", "xé字字 é🐑", 0, 2, "y3,6;3,6;3,6;|3,6;6,9;|3,6;3,6;6,9;6,9;|2"),
         ("(字)|(?:(?:a|b)){2,4}", "xé字字 é🐑", 1, 2, "y3,6;3,6;3,6;|3,6;6,9;|3,6;3,6;6,9;6,9;|2"),
-        ("(字)|(?:\\d){2,4}", "x3a3🐑éa", 0, 2, "n-;-;-;|||0"),
-        ("(字)|(?:\\d){2,4}", "x3a3🐑éa", 1, 2, "n-;-;-;|||0"),
-        ("(字)|(?:字){2,4}", "x3 \n\naé", 0, 2, "n-;-;-;|||0"),
-        ("(字)|(?:字){2,4}", "x3 \n\naé", 1, 2, "n-;-;-;|||0"),
-        ("(🐑)|(?:(?:a|b)){2,4}", "x \n字 π\n", 0, 2, "n-;-;-;|||0"),
-        ("(🐑)|(?:(?:a|b)){2,4}", "x \n字 π\n", 1, 2, "n-;-;-;|||0"),
-        ("(🐑)|(?:[a-z]){2,4}", "x🐑π3aéé", 0, 2, "y1,5;1,5;1,5;|1,5;|1,5;1,5;|1"),
-        ("(🐑)|(?:[a-z]){2,4}", "x🐑π3aéé", 1, 2, "y1,5;1,5;1,5;|1,5;|1,5;1,5;|1"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1182,6 +1200,14 @@ fn regex_search_13() -> Result[(), ()] {
 @test
 fn regex_search_14() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("(字)|(?:\\d){2,4}", "x3a3🐑éa", 0, 2, "n-;-;-;|||0"),
+        ("(字)|(?:\\d){2,4}", "x3a3🐑éa", 1, 2, "n-;-;-;|||0"),
+        ("(字)|(?:字){2,4}", "x3 \n\naé", 0, 2, "n-;-;-;|||0"),
+        ("(字)|(?:字){2,4}", "x3 \n\naé", 1, 2, "n-;-;-;|||0"),
+        ("(🐑)|(?:(?:a|b)){2,4}", "x \n字 π\n", 0, 2, "n-;-;-;|||0"),
+        ("(🐑)|(?:(?:a|b)){2,4}", "x \n字 π\n", 1, 2, "n-;-;-;|||0"),
+        ("(🐑)|(?:[a-z]){2,4}", "x🐑π3aéé", 0, 2, "y1,5;1,5;1,5;|1,5;|1,5;1,5;|1"),
+        ("(🐑)|(?:[a-z]){2,4}", "x🐑π3aéé", 1, 2, "y1,5;1,5;1,5;|1,5;|1,5;1,5;|1"),
         (".*(?:abcd)+", "abcd", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
         (".*(?:abcd)+", "abcdabcd", 0, 1, "y0,8;0,8;|0,8;|0,8;|1"),
         (".*(?:abcd)+", "abcdxabcd", 0, 1, "y0,9;0,9;|0,9;|0,9;|1"),
@@ -1206,14 +1232,6 @@ fn regex_search_14() -> Result[(), ()] {
         ("[-+]?[0-9]*\\.?[0-9]+", "0.1", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("[-+]?[0-9]*\\.?[0-9]+", "0.1.2", 0, 1, "y0,3;0,3;|0,3;3,5;|0,3;3,5;|2"),
         ("[-+]?[0-9]*\\.?[0-9]+", "1.a", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
-        ("[-+]?[0-9]*\\.?[0-9]+", "a1.2", 0, 1, "y1,4;1,4;|1,4;|1,4;|1"),
-        ("[0-4][0-4][0-4]000", "153.230000", 0, 1, "y4,10;4,10;|4,10;|4,10;|1"),
-        ("[0-9][0-9][0-9]000", "153.230000\n", 0, 1, "y4,10;4,10;|4,10;|4,10;|1"),
-        ("[[:word:]]", "_", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
-        ("[^,[:space:]]", ", a", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
-        ("[^,]", ",,x", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
-        ("[^[:alpha:]Z]", "A1", 0, 1, "y1,2;1,2;|1,2;|1,2;|1"),
-        ("[^[:space:],]", " ,a", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1224,7 +1242,17 @@ fn regex_search_14() -> Result[(), ()] {
 @test
 fn regex_search_15() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("[-+]?[0-9]*\\.?[0-9]+", "a1.2", 0, 1, "y1,4;1,4;|1,4;|1,4;|1"),
+        ("[0-4][0-4][0-4]000", "153.230000", 0, 1, "y4,10;4,10;|4,10;|4,10;|1"),
+        ("[0-9][0-9][0-9]000", "153.230000\n", 0, 1, "y4,10;4,10;|4,10;|4,10;|1"),
+        ("[[:word:]]", "_", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
+        ("[\\PN]+", "abⅠ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
+        ("[^,[:space:]]", ", a", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
+        ("[^,]", ",,x", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
+        ("[^[:alpha:]Z]", "A1", 0, 1, "y1,2;1,2;|1,2;|1,2;|1"),
+        ("[^[:space:],]", " ,a", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
         ("[^[:space:]]", " a", 0, 1, "y1,2;1,2;|1,2;|1,2;|1"),
+        ("[^\\PN]+", "abⅠ", 0, 1, "y2,5;2,5;|2,5;|2,5;|1"),
         ("[^a,]", "a,x", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
         ("[^a[:space:]]", "a x", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
         ("[^a]", "δ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
@@ -1246,6 +1274,16 @@ fn regex_search_15() -> Result[(), ()] {
         ("[a-z--[aeiou]]+", "abecdef", 5, 1, "y6,7;6,7;|1,2;3,5;6,7;|1,2;3,5;6,7;|3"),
         ("[a-z--[aeiou]]+", "abecdef", 6, 1, "y6,7;6,7;|1,2;3,5;6,7;|1,2;3,5;6,7;|3"),
         ("[a-z--[aeiou]]+", "abecdef", 7, 1, "n-;-;|1,2;3,5;6,7;|1,2;3,5;6,7;|3"),
+    ]
+    for (p, s, at, n, expected) in cases {
+        holds(oracle_match(p, s, at, n, expected))?
+    }
+    Ok(())
+}
+
+@test
+fn regex_search_16() -> Result[(), ()] {
+    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?",
             "mine is jam.slam@gmail.com ", 0, 1, "y8,26;8,26;|8,26;|8,26;|1"),
         ("[a-z]+(?:a|b)?", "x\nππ3\n🐑", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
@@ -1257,16 +1295,6 @@ fn regex_search_15() -> Result[(), ()] {
         ("[a-z]\\b|é", "xéaπ3🐑\n", 0, 1, "y1,3;1,3;|1,3;|1,3;|1"),
         ("[a-z]\\b|é", "xéaπ3🐑\n", 1, 1, "y1,3;1,3;|1,3;|1,3;|1"),
         ("[a-z~~[x-z]]+", "_abxy_", 0, 1, "y1,3;1,3;|1,3;|1,3;|1"),
-    ]
-    for (p, s, at, n, expected) in cases {
-        holds(oracle_match(p, s, at, n, expected))?
-    }
-    Ok(())
-}
-
-@test
-fn regex_search_16() -> Result[(), ()] {
-    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("[a-z~~[x-z]]+", "_abxy_", 1, 1, "y1,3;1,3;|1,3;|1,3;|1"),
         ("[a-z~~[x-z]]+", "_abxy_", 2, 1, "y2,3;2,3;|1,3;|1,3;|1"),
         ("[a-z~~[x-z]]+", "_abxy_", 3, 1, "n-;-;|1,3;|1,3;|1"),
@@ -1281,6 +1309,25 @@ fn regex_search_16() -> Result[(), ()] {
         ("\\B.*", "!˗", 3, 1, "y3,3;3,3;|0,3;|0,3;|1"),
         ("\\Bx\\B", "áxβ", 0, 1, "y2,3;2,3;|2,3;|2,3;|1"),
         ("\\D+", "Ⅱ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\PN+", "abⅠ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
+        ("\\P{L}+", "ab12 cd", 0, 1, "y2,5;2,5;|2,5;|2,5;|1"),
+        ("\\P{L}+", "ab12 cd", 1, 1, "y2,5;2,5;|2,5;|2,5;|1"),
+        ("\\P{L}+", "ab12 cd", 2, 1, "y2,5;2,5;|2,5;|2,5;|1"),
+        ("\\P{L}+", "ab12 cd", 3, 1, "y3,5;3,5;|2,5;|2,5;|1"),
+        ("\\P{L}+", "ab12 cd", 4, 1, "y4,5;4,5;|2,5;|2,5;|1"),
+        ("\\P{L}+", "ab12 cd", 5, 1, "n-;-;|2,5;|2,5;|1"),
+        ("\\P{L}+", "ab12 cd", 6, 1, "n-;-;|2,5;|2,5;|1"),
+    ]
+    for (p, s, at, n, expected) in cases {
+        holds(oracle_match(p, s, at, n, expected))?
+    }
+    Ok(())
+}
+
+@test
+fn regex_search_17() -> Result[(), ()] {
+    let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("\\P{L}+", "ab12 cd", 7, 1, "n-;-;|2,5;|2,5;|1"),
         ("\\S+", "☃", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("\\W+", "⥡", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("\\b", "0񾽞", 0, 1, "y0,0;0,0;|0,0;1,1;|0,0;1,1;|2"),
@@ -1302,16 +1349,6 @@ fn regex_search_16() -> Result[(), ()] {
         ("\\b{end-half}", " 𝛃 ", 0, 1, "y0,0;0,0;|0,0;5,5;6,6;|0,0;5,5;6,6;|3"),
         ("\\b{end-half}", "a", 0, 1, "y1,1;1,1;|1,1;|1,1;|1"),
         ("\\b{end-half}", "a ", 0, 1, "y1,1;1,1;|1,1;2,2;|1,1;2,2;|2"),
-    ]
-    for (p, s, at, n, expected) in cases {
-        holds(oracle_match(p, s, at, n, expected))?
-    }
-    Ok(())
-}
-
-@test
-fn regex_search_17() -> Result[(), ()] {
-    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("\\b{end-half}", "ab", 0, 1, "y2,2;2,2;|2,2;|2,2;|1"),
         ("\\b{end-half}", "b𝛃", 0, 1, "y5,5;5,5;|5,5;|5,5;|1"),
         ("\\b{end-half}", "𝛃", 0, 1, "y4,4;4,4;|4,4;|4,4;|1"),
@@ -1325,6 +1362,16 @@ fn regex_search_17() -> Result[(), ()] {
         ("\\b{end}", "ab", 0, 1, "y2,2;2,2;|2,2;|2,2;|1"),
         ("\\b{end}", "b𝛃", 0, 1, "y5,5;5,5;|5,5;|5,5;|1"),
         ("\\b{end}", "𝛃", 0, 1, "y4,4;4,4;|4,4;|4,4;|1"),
+    ]
+    for (p, s, at, n, expected) in cases {
+        holds(oracle_match(p, s, at, n, expected))?
+    }
+    Ok(())
+}
+
+@test
+fn regex_search_18() -> Result[(), ()] {
+    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("\\b{end}", "𝛃b", 0, 1, "y5,5;5,5;|5,5;|5,5;|1"),
         ("\\b{end}", "𝛃𐆀", 0, 1, "y4,4;4,4;|4,4;|4,4;|1"),
         ("\\b{start-half}", "", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
@@ -1344,16 +1391,6 @@ fn regex_search_17() -> Result[(), ()] {
         ("\\b{start}", " 𝛃 ", 0, 1, "y1,1;1,1;|1,1;|1,1;|1"),
         ("\\b{start}", "a", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
         ("\\b{start}", "a ", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
-    ]
-    for (p, s, at, n, expected) in cases {
-        holds(oracle_match(p, s, at, n, expected))?
-    }
-    Ok(())
-}
-
-@test
-fn regex_search_18() -> Result[(), ()] {
-    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("\\b{start}", "ab", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
         ("\\b{start}", "b𝛃", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
         ("\\b{start}", "𝛃", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
@@ -1367,12 +1404,112 @@ fn regex_search_18() -> Result[(), ()] {
         ("\\d\\b", "6δ", 0, 1, "n-;-;|||0"),
         ("\\d\\b", "6 ", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
         ("\\d\\b|\\d", "x 🐑🐑éa ", 0, 1, "n-;-;|||0"),
+    ]
+    for (p, s, at, n, expected) in cases {
+        holds(oracle_match(p, s, at, n, expected))?
+    }
+    Ok(())
+}
+
+@test
+fn regex_search_19() -> Result[(), ()] {
+    let cases: Inline[(String, String, u64, u64, String), 32] =[
         ("\\d\\b|\\d", "x 🐑🐑éa ", 1, 1, "n-;-;|||0"),
+        ("\\pL+", "ΛΘΓΔα", 0, 1, "y0,10;0,10;|0,10;|0,10;|1"),
+        ("\\pN", "Ⅰ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\pN+", "Ⅰ1Ⅱ2", 0, 1, "y0,8;0,8;|0,8;|0,8;|1"),
+        ("\\p{Cased_Letter}", "Ａ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Close_Punctuation}", "❯", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Connector_Punctuation}", "⁀", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Control}", "\u{9f}", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
+        ("\\p{Currency_Symbol}", "￡", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Dash_Punctuation}", "〰", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("\\p{Decimal_Number}", "𑓙", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Enclosing_Mark}", "꙲", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Final_Punctuation}", "⸡", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Format}", "󠁿", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Greek}+", "abc αβγ δ", 0, 1, "y4,10;4,10;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 1, 1, "y4,10;4,10;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 2, 1, "y4,10;4,10;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 3, 1, "y4,10;4,10;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 4, 1, "y4,10;4,10;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 6, 1, "y6,10;6,10;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 8, 1, "y8,10;8,10;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 10, 1, "y11,13;11,13;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 11, 1, "y11,13;11,13;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Greek}+", "abc αβγ δ", 13, 1, "n-;-;|4,10;11,13;|4,10;11,13;|2"),
+        ("\\p{Han}+", "漢字かな字", 0, 1, "y0,6;0,6;|0,6;12,15;|0,6;12,15;|2"),
+        ("\\p{Han}+", "漢字かな字", 3, 1, "y3,6;3,6;|0,6;12,15;|0,6;12,15;|2"),
+        ("\\p{Han}+", "漢字かな字", 6, 1, "y12,15;12,15;|0,6;12,15;|0,6;12,15;|2"),
+        ("\\p{Han}+", "漢字かな字", 9, 1, "y12,15;12,15;|0,6;12,15;|0,6;12,15;|2"),
+        ("\\p{Han}+", "漢字かな字", 12, 1, "y12,15;12,15;|0,6;12,15;|0,6;12,15;|2"),
+        ("\\p{Han}+", "漢字かな字", 15, 1, "n-;-;|0,6;12,15;|0,6;12,15;|2"),
+        ("\\p{Initial_Punctuation}", "⸜", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Letter_Number}", "ↂ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+    ]
+    for (p, s, at, n, expected) in cases {
+        holds(oracle_match(p, s, at, n, expected))?
+    }
+    Ok(())
+}
+
+@test
+fn regex_search_20() -> Result[(), ()] {
+    let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("\\p{Letter}", "Έ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
+        ("\\p{Line_Separator}", " ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Ll}+", "ΛΘΓΔα", 0, 1, "y8,10;8,10;|8,10;|8,10;|1"),
+        ("\\p{Lowercase_Letter}", "ϛ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
+        ("\\p{Lu}+", "ΛΘΓΔα", 0, 1, "y0,8;0,8;|0,8;|0,8;|1"),
+        ("\\p{Mark}", "󠇯", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Math}", "⋿", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Modifier_Letter}", "𖭃", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Modifier_Symbol}", "🏿", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
         ("\\p{Nd}", "٣", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
         ("\\p{Nd}", "٣", 2, 1, "n-;-;|0,2;|0,2;|1"),
+        ("\\p{Nonspacing_Mark}", "𞥊", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Number}", "⓿", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Open_Punctuation}", "｟", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Other_Letter}", "ꓷ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Other_Number}", "㉏", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Other_Punctuation}", "𞥞", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Other_Symbol}", "⅌", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Other}", "௉", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Paragraph_Separator}", " ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Private_Use}", "􏿽", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Punctuation}", "𑁍", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Separator}", "　", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Space_Separator}", " ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Spacing_Mark}", "𖽾", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Symbol}", "⯈", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Titlecase_Letter}", "ῼ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
+        ("\\p{Unassigned}", "􏿿", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
+        ("\\p{Uppercase_Letter}", "Ꝋ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("\\p{White_Space}", " ", 0, 1, "y0,2;0,2;|0,2;|0,2;|1"),
         ("\\p{White_Space}", " ", 2, 1, "n-;-;|0,2;|0,2;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 0, 1, "y0,14;0,14;|0,14;|0,14;|1"),
+    ]
+    for (p, s, at, n, expected) in cases {
+        holds(oracle_match(p, s, at, n, expected))?
+    }
+    Ok(())
+}
+
+@test
+fn regex_search_21() -> Result[(), ()] {
+    let cases: Inline[(String, String, u64, u64, String), 32] =[
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 2, 1, "y2,14;2,14;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 4, 1, "y4,14;4,14;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 6, 1, "y6,14;6,14;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 8, 1, "y8,14;8,14;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 10, 1, "y10,14;10,14;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 12, 1, "n-;-;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 13, 1, "n-;-;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 14, 1, "n-;-;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 15, 1, "n-;-;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 16, 1, "n-;-;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 17, 1, "n-;-;|0,14;|0,14;|1"),
+        ("\\p{sc=Cyrillic}+\\s\\p{Latin}", "привет world", 18, 1, "n-;-;|0,14;|0,14;|1"),
         ("\\s", " ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("\\s+", "  ", 0, 1, "y0,4;0,4;|0,4;|0,4;|1"),
         ("\\s+", " ", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
@@ -1387,6 +1524,13 @@ fn regex_search_18() -> Result[(), ()] {
         ("\\w+\\s+Holmes\\s+\\w+", "abcHolmes xyz Holmes tail", 0, 1,
             "y10,25;10,25;|10,25;|10,25;|1"),
         ("\\w+π?", "x π字🐑πa", 0, 1, "y0,1;0,1;|0,1;2,7;11,14;|0,1;2,7;11,14;|3"),
+        ("\\w+π?", "x π字🐑πa", 1, 1, "y2,7;2,7;|0,1;2,7;11,14;|0,1;2,7;11,14;|3"),
+        ("\\w\\b|π", "xπππ\n3π", 0, 1, "y1,3;1,3;|1,3;3,5;5,7;9,11;|1,3;3,5;5,7;9,11;|4"),
+        ("\\w\\b|π", "xπππ\n3π", 1, 1, "y1,3;1,3;|1,3;3,5;5,7;9,11;|1,3;3,5;5,7;9,11;|4"),
+        ("\\w\\b|🐑", "xa字字🐑 a", 0, 1, "y5,8;5,8;|5,8;8,12;13,14;|5,8;8,12;13,14;|3"),
+        ("\\w\\b|🐑", "xa字字🐑 a", 1, 1, "y5,8;5,8;|5,8;8,12;13,14;|5,8;8,12;13,14;|3"),
+        ("^$", "", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
+        ("^$^$^$", "", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1395,15 +1539,8 @@ fn regex_search_18() -> Result[(), ()] {
 }
 
 @test
-fn regex_search_19() -> Result[(), ()] {
+fn regex_search_22() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
-        ("\\w+π?", "x π字🐑πa", 1, 1, "y2,7;2,7;|0,1;2,7;11,14;|0,1;2,7;11,14;|3"),
-        ("\\w\\b|π", "xπππ\n3π", 0, 1, "y1,3;1,3;|1,3;3,5;5,7;9,11;|1,3;3,5;5,7;9,11;|4"),
-        ("\\w\\b|π", "xπππ\n3π", 1, 1, "y1,3;1,3;|1,3;3,5;5,7;9,11;|1,3;3,5;5,7;9,11;|4"),
-        ("\\w\\b|🐑", "xa字字🐑 a", 0, 1, "y5,8;5,8;|5,8;8,12;13,14;|5,8;8,12;13,14;|3"),
-        ("\\w\\b|🐑", "xa字字🐑 a", 1, 1, "y5,8;5,8;|5,8;8,12;13,14;|5,8;8,12;13,14;|3"),
-        ("^$", "", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
-        ("^$^$^$", "", 0, 1, "y0,0;0,0;|0,0;|0,0;|1"),
         ("^(?-u:\\b).$", "x", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
         ("^(?-u:\\b).(?-u:\\b)$", "x", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
         ("^(?:.*?)(?:\\n|\\r\\n?|$)", "ab\rcd", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
@@ -1429,6 +1566,13 @@ fn regex_search_19() -> Result[(), ()] {
         ("a", "z", 0, 1, "n-;-;|||0"),
         ("a$", "a", 0, 1, "y0,1;0,1;|0,1;|0,1;|1"),
         ("a$|z", "ayyyyy", 0, 1, "n-;-;|||0"),
+        ("a()z", "az xaz", 0, 2, "y0,2;0,2;1,1;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
+        ("a()z", "az xaz", 1, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
+        ("a()z", "az xaz", 2, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
+        ("a()z", "az xaz", 3, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
+        ("a()z", "az xaz", 4, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
+        ("a()z", "az xaz", 5, 2, "n-;-;-;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
+        ("a()z", "az xaz", 6, 2, "n-;-;-;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1437,15 +1581,8 @@ fn regex_search_19() -> Result[(), ()] {
 }
 
 @test
-fn regex_search_20() -> Result[(), ()] {
+fn regex_search_23() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
-        ("a()z", "az xaz", 0, 2, "y0,2;0,2;1,1;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
-        ("a()z", "az xaz", 1, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
-        ("a()z", "az xaz", 2, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
-        ("a()z", "az xaz", 3, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
-        ("a()z", "az xaz", 4, 2, "y4,6;4,6;5,5;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
-        ("a()z", "az xaz", 5, 2, "n-;-;-;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
-        ("a()z", "az xaz", 6, 2, "n-;-;-;|0,2;4,6;|0,2;1,1;4,6;5,5;|2"),
         ("a(?:)|b", "abc", 0, 1, "y0,1;0,1;|0,1;1,2;|0,1;1,2;|2"),
         ("a([bc]*)c*", "abc", 0, 2, "y0,3;0,3;1,3;|0,3;|0,3;1,3;|1"),
         ("a(b*(X|$))?", "abcbX", 0, 3, "y0,1;0,1;-;-;|0,1;|0,1;-;-;|1"),
@@ -1471,6 +1608,13 @@ fn regex_search_20() -> Result[(), ()] {
         ("a^{2}", "", 0, 1, "n-;-;|||0"),
         ("ab*b|ab*c", "abbc", 0, 1, "y0,3;0,3;|0,3;|0,3;|1"),
         ("ab?|$", "az", 0, 1, "y0,1;0,1;|0,1;2,2;|0,1;2,2;|2"),
+        ("abc", "xxxxxab", 0, 1, "n-;-;|||0"),
+        ("abc|.*?", "abcz", 0, 1, "y0,3;0,3;|0,3;4,4;|0,3;4,4;|2"),
+        ("abc|.*?", "abczabc", 0, 1, "y0,3;0,3;|0,3;4,7;|0,3;4,7;|2"),
+        ("abc|.*?", "abczzabc", 0, 1, "y0,3;0,3;|0,3;4,4;5,8;|0,3;4,4;5,8;|3"),
+        ("abc|.*?", "abczzz", 0, 1, "y0,3;0,3;|0,3;4,4;5,5;6,6;|0,3;4,4;5,5;6,6;|4"),
+        ("b|", "abc", 0, 1, "y0,0;0,0;|0,0;1,2;3,3;|0,0;1,2;3,3;|3"),
+        ("b|(?:)", "abc", 0, 1, "y0,0;0,0;|0,0;1,2;3,3;|0,0;1,2;3,3;|3"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1479,15 +1623,8 @@ fn regex_search_20() -> Result[(), ()] {
 }
 
 @test
-fn regex_search_21() -> Result[(), ()] {
+fn regex_search_24() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
-        ("abc", "xxxxxab", 0, 1, "n-;-;|||0"),
-        ("abc|.*?", "abcz", 0, 1, "y0,3;0,3;|0,3;4,4;|0,3;4,4;|2"),
-        ("abc|.*?", "abczabc", 0, 1, "y0,3;0,3;|0,3;4,7;|0,3;4,7;|2"),
-        ("abc|.*?", "abczzabc", 0, 1, "y0,3;0,3;|0,3;4,4;5,8;|0,3;4,4;5,8;|3"),
-        ("abc|.*?", "abczzz", 0, 1, "y0,3;0,3;|0,3;4,4;5,5;6,6;|0,3;4,4;5,5;6,6;|4"),
-        ("b|", "abc", 0, 1, "y0,0;0,0;|0,0;1,2;3,3;|0,0;1,2;3,3;|3"),
-        ("b|(?:)", "abc", 0, 1, "y0,0;0,0;|0,0;1,2;3,3;|0,0;1,2;3,3;|3"),
         ("b|(?:)+", "abc", 0, 1, "y0,0;0,0;|0,0;1,2;3,3;|0,0;1,2;3,3;|3"),
         ("b|ab", "xab", 0, 1, "y1,3;1,3;|1,3;|1,3;|1"),
         ("b|ab", "xab", 1, 1, "y1,3;1,3;|1,3;|1,3;|1"),
@@ -1514,6 +1651,13 @@ fn regex_search_21() -> Result[(), ()] {
         ("||z", "abc", 0, 1, "y0,0;0,0;|0,0;1,1;2,2;3,3;|0,0;1,1;2,2;3,3;|4"),
         ("é(?<body>a*?)界", "xé界éaaa界", 0, 2, "y1,6;1,6;3,3;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
         ("é(?<body>a*?)界", "xé界éaaa界", 1, 2, "y1,6;1,6;3,3;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
+        ("é(?<body>a*?)界", "xé界éaaa界", 3, 2, "y6,14;6,14;8,11;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
+        ("é(?<body>a*?)界", "xé界éaaa界", 6, 2, "y6,14;6,14;8,11;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
+        ("é(?<body>a*?)界", "xé界éaaa界", 8, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
+        ("é(?<body>a*?)界", "xé界éaaa界", 9, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
+        ("é(?<body>a*?)界", "xé界éaaa界", 10, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
+        ("é(?<body>a*?)界", "xé界éaaa界", 11, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
+        ("é(?<body>a*?)界", "xé界éaaa界", 14, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
     ]
     for (p, s, at, n, expected) in cases {
         holds(oracle_match(p, s, at, n, expected))?
@@ -1522,15 +1666,8 @@ fn regex_search_21() -> Result[(), ()] {
 }
 
 @test
-fn regex_search_22() -> Result[(), ()] {
+fn regex_search_25() -> Result[(), ()] {
     let cases: Inline[(String, String, u64, u64, String), 32] =[
-        ("é(?<body>a*?)界", "xé界éaaa界", 3, 2, "y6,14;6,14;8,11;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
-        ("é(?<body>a*?)界", "xé界éaaa界", 6, 2, "y6,14;6,14;8,11;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
-        ("é(?<body>a*?)界", "xé界éaaa界", 8, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
-        ("é(?<body>a*?)界", "xé界éaaa界", 9, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
-        ("é(?<body>a*?)界", "xé界éaaa界", 10, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
-        ("é(?<body>a*?)界", "xé界éaaa界", 11, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
-        ("é(?<body>a*?)界", "xé界éaaa界", 14, 2, "n-;-;-;|1,6;6,14;|1,6;3,3;6,14;8,11;|2"),
         ("é(?<body>a*?)界|z", "xé界zéaaa界", 0, 2,
             "y1,6;1,6;3,3;|1,6;6,7;7,15;|1,6;3,3;6,7;-;7,15;9,12;|3"),
         ("é(?<body>a*?)界|z", "xé界zéaaa界", 1, 2,
@@ -1565,16 +1702,6 @@ fn regex_search_22() -> Result[(), ()] {
         ("字+字?", "x\n3🐑é🐑🐑", 0, 1, "n-;-;|||0"),
         ("字+字?", "x\n3🐑é🐑🐑", 1, 1, "n-;-;|||0"),
         ("字+🐑?", "x字🐑字\naa", 0, 1, "y1,8;1,8;|1,8;8,11;|1,8;8,11;|2"),
-    ]
-    for (p, s, at, n, expected) in cases {
-        holds(oracle_match(p, s, at, n, expected))?
-    }
-    Ok(())
-}
-
-@test
-fn regex_search_23() -> Result[(), ()] {
-    let cases: Inline[(String, String, u64, u64, String), 7] =[
         ("字+🐑?", "x字🐑字\naa", 1, 1, "y1,8;1,8;|1,8;8,11;|1,8;8,11;|2"),
         ("🐑+🐑?", "xa字a🐑é字", 0, 1, "y6,10;6,10;|6,10;|6,10;|1"),
         ("🐑+🐑?", "xa字a🐑é字", 1, 1, "y6,10;6,10;|6,10;|6,10;|1"),

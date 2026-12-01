@@ -1,0 +1,210 @@
+// Six workloads of hirsel.ai/regex: compile time and throughput, the median of seven
+// timed runs after one warm run with the same cache. See bench/README.md.
+const RUNS: u64 = 7
+
+const MIB: u64 = 1048576
+
+fn line(out: Stdout, row: String) waits {
+    result.unwrap(stdout.write(out, row))
+}
+
+// The words of spec, which separates them with `|`.
+fn words(spec: String) -> List[String] {
+    let mut w: List[String] = list.new()
+    let mut cur = string.new()
+    let mut at: u64 = 0
+    loop {
+        match string.next_scalar(spec, at) {
+            Some((c, next)) => {
+                if c == '|' {
+                    list.push(mut w, take cur)
+                    cur = string.new()
+                } else {
+                    string.push_char(mut cur, c)
+                }
+                at = next
+            },
+            None => {
+                break
+            },
+        }
+    }
+    list.push(mut w, take cur)
+    take w
+}
+
+// Repeats the words of spec in a fixed order until the text holds n bytes.
+fn text(spec: String, n: u64) -> String {
+    let ws = words(spec)
+    let mut s = string.new()
+    let mut i: u64 = 0
+    while string.byte_len(s) < n {
+        string.push(mut s, ws[(i * 7 + i / 5) % list.len(ws)])
+        string.push(mut s, if i % 13 == 12 {
+            "\n"
+        } else {
+            " "
+        })
+        i += 1
+    }
+    take s
+}
+
+fn prose() -> String {
+    text(
+        "the|detective|said|that|Sherlock|was|in|London|with|a|pipe|and|Watson|wrote|it|all|down|while|rain|fell|on|Baker|Street|Holmes|smiled|Moriarty|waited",
+        MIB)
+}
+
+fn mixed() -> String {
+    text("word|naïve|café|привет|мир|字|漢字です|λόγος|مرحبا|🐑|Straße|x1", MIB)
+}
+
+fn han() -> String {
+    text("漢字|中文文本|日本語|かな|東京都|、|。", MIB)
+}
+
+fn cyrillic() -> String {
+    text("привет|Здравствуй|мир|дом|ПРИВЕТ|книга|здравствуйте", MIB)
+}
+
+fn logs() -> String {
+    text("ERROR: 42|WARN: 7|INFO: 1003|request|id=17|path=/api|INFO: 5|took|12ms", MIB)
+}
+
+fn dated() -> String {
+    let mut s = string.from("x")
+    string.push(mut s, text("2024-01-02|level|ok|line", MIB))
+    take s
+}
+
+fn error_first() -> String {
+    let mut s = string.from("ERROR: boot")
+    string.push(mut s, text("2024-01-02|level|ok|line", MIB))
+    take s
+}
+
+fn sort(mut xs: List[u64]) {
+    let n = list.len(xs)
+    for i in 1u64 .. n {
+        let mut j = i
+        while j > 0 && xs[j - 1] > xs[j] {
+            let t = xs[j]
+            xs[j] = xs[j - 1]
+            xs[j - 1] = t
+            j -= 1
+        }
+    }
+}
+
+fn median(mut xs: List[u64]) -> u64 {
+    sort(mut xs)
+    xs[list.len(xs) / 2]
+}
+
+fn report(out: Stdout, name: String, op: String, len: u64, ns: u64, answer: u64) waits {
+    let mut row = string.from(name)
+    string.push(mut row, "\t")
+    string.push(mut row, op)
+    string.push(mut row, "\tns=")
+    string.push_u64(mut row, ns)
+    if len > 0 {
+        string.push(mut row, "\tMB/s=")
+        string.push_u64(mut row, if ns == 0 {
+            0
+        } else {
+            len * 1000 / ns
+        })
+    }
+    string.push(mut row, "\tanswer=")
+    string.push_u64(mut row, answer)
+    string.push(mut row, "\n")
+    line(out, row)
+}
+
+fn compile_ns(clock: Clock, pattern: String) -> u64 {
+    let mut times: List[u64] = list.new()
+    for _ in 0u64 .. RUNS {
+        let start = host.mono_ns(clock)
+        let compiled = regex.new(pattern)
+        let elapsed = host.mono_ns(clock) - start
+        if let Error(_) = compiled {
+            return 0
+        }
+        list.push(mut times, elapsed)
+    }
+    median(mut times)
+}
+
+// op 0 counts matches, 1 finds from 0, 2 walks captures, 3 replaces with [$0].
+fn timed(clock: Clock, re: regex.Regex, s: String, op: u64) -> (u64, u64) {
+    let mut c = regex.cache(re)
+    let mut g = regex.groups(re)
+    let mut times: List[u64] = list.new()
+    let mut answer: u64 = 0
+    for run in 0u64 .. RUNS + 1 {
+        let start = host.mono_ns(clock)
+        answer = if op == 0 {
+            regex.count(re, mut c, s)
+        } else if op == 1 {
+            match regex.find(re, mut c, s, 0) {
+                Some(m) => m.end,
+                None => 0,
+            }
+        } else if op == 2 {
+            let mut k = regex.cursor(0)
+            let mut n: u64 = 0
+            while regex.next_captures(re, mut c, s, mut k, mut g) {
+                n += 1
+            }
+            n
+        } else {
+            string.byte_len(regex.replace(re, mut c, s, "[$0]"))
+        }
+        let elapsed = host.mono_ns(clock) - start
+        if run > 0 {
+            list.push(mut times, elapsed)
+        }
+    }
+    (median(mut times), answer)
+}
+
+fn workload(clock: Clock, out: Stdout, name: String, pattern: String, s: String, op: u64) waits {
+    let ops: Inline[String, 4] =["count", "find", "captures", "replace"]
+    match regex.new(pattern) {
+        Ok(re) => {
+            report(out, name, "compile", 0, compile_ns(clock, pattern), regex.size(re))
+            let (ns, answer) = timed(clock, re, s, op)
+            report(out, name, ops[op], string.byte_len(s), ns, answer)
+        },
+        Error(_) => {
+            let mut row = string.from(name)
+            string.push(mut row, "\trefused\n")
+            line(out, row)
+        },
+    }
+}
+
+pub fn main(clock: Clock, out: Stdout) -> Result[(), Exit] waits {
+    let english = prose()
+    workload(clock, out, "1 literals", "Sherlock|Holmes|Watson|Moriarty", english, 0)
+    let utf8 = mixed()
+    workload(clock, out, "2 word", "\\w+", utf8, 0)
+    let cjk = han()
+    workload(clock, out, "3a han", "\\p{Han}+", cjk, 0)
+    workload(clock, out, "3b han-range", "[\\x{4E00}-\\x{9FFF}]+", cjk, 0)
+    let ru = cyrillic()
+    workload(clock, out, "3c cyrillic", "(?i)привет|здравствуй", ru, 0)
+    workload(clock, out, "4a date-miss", "^\\d{4}-\\d{2}-\\d{2}", dated(), 1)
+    workload(clock, out, "4b error-hit", "\\AERROR:", error_first(), 1)
+    let structured = logs()
+    let levels = "(?P<lvl>ERROR|WARN|INFO): ([0-9]+)"
+    workload(clock, out, "5a levels", levels, structured, 0)
+    workload(clock, out, "5b levels", levels, structured, 2)
+    workload(clock, out, "5c levels", levels, structured, 3)
+    let mut a = string.new()
+    string.push_repeat(mut a, "a", 10240)
+    workload(clock, out, "6a optional", "a?{25}a{25}", a, 0)
+    workload(clock, out, "6b nested", "(a+)+b", a, 0)
+    Ok(())
+}

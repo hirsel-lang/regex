@@ -64,6 +64,6 @@ jobs:
       - name: Publish the release
         run: |
           hirsel registry publish \
-            --oidc-subject subject.json \
-            --oidc-token-command ./oidc-token.sh \
+            --oidc-subject .github/publish/subject.json \
+            --oidc-token-command ./.github/publish/oidc-token.sh \
             --source-commit "$GITHUB_SHA"
