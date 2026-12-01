@@ -66,11 +66,11 @@ Use `unicode_property_message(p, e)` for an unsupported property's name and the 
   - capturing, non-capturing and named groups;
   - the flags `i m s U u R x`, set inline or scoped;
   - the assertions `^ $ \A \z \b \B \< \>`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}`.
-- **Unicode.** Under the `u` flag, which is on by default, `\d`, `\s` and `\w` are the crate's Unicode tables, and `i` uses the crate's Unicode simple case folding.
+- **Unicode.** Under the `u` flag, which is on by default, `\d` is Decimal_Number, `\s` is White_Space and `\w` is the word class below, and `i` uses Unicode simple case folding (CaseFolding.txt statuses C and S).
   The Unicode word class is the UTS #18 simple word class: Alphabetic, marks (M), decimal digits (Nd), connector punctuation (Pc) and Join_Control. It includes U+0301 COMBINING ACUTE ACCENT and U+2167 ROMAN NUMERAL EIGHT, an alphabetic letter number. `[^\W_]` uses the same class with ASCII underscore removed. So `(?i)k` matches the Kelvin sign, `(?i)[^k]` does not, and `(?i)ss` does not match `ß`. The tables are package constants ([LANG-20](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/language.md#lang-20-constants)) and are never charged.
-- **Unicode properties.** `\p{..}`, `\P{..}` and the one-letter forms are looked up as the crate looks them up. The name is normalized (UAX44-LM3: case, spaces, `_`, `-` and a leading `is` are ignored), then resolved through the crate's property-name and property-value alias tables, with its special cases for `cf`, `sc` and `lc`.
-  - A query that resolves to the general category `Decimal_Number` or the binary property `White_Space` is accepted. These are the only properties this build has data for, and they are the `\d` and `\s` tables. So `\p{Nd}`, `\p{digit}`, `\p{gc=Nd}`, `\P{Nd}`, `\p{gc!=Nd}`, `\p{White_Space}` and `\p{space}` are accepted.
-  - Every other query is refused with the crate's error: `UnicodePropertyValueNotFound` when the crate cannot resolve a value (`\p{gc=Nope}`, `\p{sc=Nope}`), and `UnicodePropertyNotFound` otherwise (`\pL`, `\pN`, `\p{Greek}`, `\p{sc=Greek}`, `\p{Any}`, `\p{Alphabetic}`, `\p{Nope}`).
+- **Unicode properties.** `\p{..}`, `\P{..}` and the one-letter forms are looked up as the crate looks them up. The name is normalized (UAX44-LM3: case, spaces, `_`, `-` and a leading `is` are ignored), then resolved in the crate's order: a bare name is a binary property (unless it is `cf`, `sc` or `lc`), then a General_Category value, then a Script value; `K=V`, `K:V` and `K!=V` take a General_Category or Script value. The data is the Unicode 18.0.0 Character Database itself ([UNI-1](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/unicode.md#uni-1-one-pinned-unicode-version)).
+  - Accepted: every General_Category value with `Any`, `Assigned` and `ASCII` (`\pL`, `\p{Lu}`, `\p{gc=Nd}`, `\p{gc!=Nd}`, `\p{cf}`, `\p{lc}`, `\p{sc}`), every Script value (`\p{Greek}`, `\p{sc=Grek}`, `\p{sc=Unknown}`), and the binary properties `White_Space`, `Alphabetic`, `Lowercase`, `Uppercase`, `ID_Start`, `ID_Continue`, `XID_Start`, `XID_Continue`, `Default_Ignorable_Code_Point`, `Math`, `ASCII_Hex_Digit`, `Hex_Digit`, `Join_Control`, `Dash`, `Diacritic`, `Extender`, `Ideographic`, `Unified_Ideograph`, `Quotation_Mark`, `Soft_Dotted`, `Terminal_Punctuation`, `Pattern_Syntax`, `Pattern_White_Space`, `Variation_Selector`, `Noncharacter_Code_Point` and the `Other_*` contributory properties.
+  - Every other query is refused with the crate's error: `UnicodePropertyValueNotFound` when the crate cannot resolve a value (`\p{gc=Nope}`, `\p{sc=Nope}`, `\p{wspace=y}`), and `UnicodePropertyNotFound` otherwise (`\p{Nope}`, `\p{age=3.0}`, `\p{wb=ALetter}`).
 - **Always refused**, as the crate refuses them:
   - backreferences and look-around: `UnsupportedBackreference` and `UnsupportedLookAround`;
   - a pattern that could match bytes that are not UTF-8, such as `(?-u:\xFF)` or `(?-u:\W)`: `InvalidUtf8`;
@@ -105,7 +105,7 @@ fn backreference() -> Result[regex.Regex, regex.Error] {
   regex.new("(a)\\1")                                           // Error(Syntax(SyntaxError(at: 3, kind: UnsupportedBackreference)))
 }
 fn property() -> Result[regex.Regex, regex.Error] {
-  regex.new("\\p{Greek}")                                       // Error(Syntax(SyntaxError(at: 0, kind: UnicodePropertyNotFound)))
+  regex.new("\\p{Nope}")                                        // Error(Syntax(SyntaxError(at: 0, kind: UnicodePropertyNotFound)))
 }
 ```
 
@@ -216,7 +216,7 @@ The package is user code to [MEM-30](https://github.com/hirsel-lang/hirsel/blob/
     - Eligible searches pay the ordinary whole-match steps, with `h = 1` if the search falls back. Publishing groups pays its normal call step under MEM-30. Writing the two fixed offsets takes no calls or loop back edges and adds no steps. The evaluator, Cranelift, LLVM and replay charge the same calls and loop back edges.
   - So one search takes O((n + 1) × N × (G + 1)) steps at most, with `n = string.byte_len(s)`.
 - **Iteration is not linear.** Each search of an iteration starts where the previous match ended, and may inspect bytes that the previous search already inspected. So `count` and a walk of `next` take the sum of their searches' steps, which is O((n + 1)² × N × (G + 1)) in the worst case. For example, `a+z|a` over `n` bytes of `a` makes `n` searches, each of which reads every byte to its right: Θ(n²) steps. The crate has the same worst case. A pattern whose matches are decided a bounded distance past their end takes linear steps.
-- **`new(p)`** takes O(L × 3,900 + k² + size(re)) steps, where `L` is the pattern's byte length and `k` the number of named groups. A class escape materializes at most 817 table ranges, and Unicode case folding scans at most 526 runs and adds at most 3,134 mapped scalars per class. Each name is compared with every earlier one.
+- **`new(p)`** takes O(L × 3,900 + k² + size(re)) steps, where `L` is the pattern's byte length and `k` the number of named groups. A class escape materializes at most 821 ranges (`XID_Continue`), and Unicode case folding makes three passes over at most 450 runs per class. Each name is compared with every earlier one.
 - **Under `bound steps`.** A cache declared outside a `bound steps` scope cannot be lent `mut` into it (MEM-30, "Places outside"). To run a search under a bound, make the cache inside the body, or move a prepared cache in and return it with the result.
 - **Failures.** The operations fail only with:
   - `Fail`, for a cache or groups of another regex (RE-1);

@@ -4,7 +4,8 @@ pkg_v1.Package(
     min_hirsel: "0.4.4",
     description: Some("Regular expressions over UTF-8 strings with the syntax and leftmost-first semantics of Rust's regex crate, bounded caches and exact charges."),
     charge: ChargeV1,
-    sources: [("regex.hirsel", "regex")],
+    sources: [("ucd.hirsel", "regex"), ("syntax.hirsel", "regex"), ("hir.hirsel", "regex"),
+        ("regex.hirsel", "regex")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(sources: [("laws.hirsel", "regex"), ("corpus.hirsel", "regex")], root_limit: Some(67108864), grants: [Tasks], runs: [
         ("hirsel.ai/regex@1/regex/re6_cache_refusal", TestRun(root_limit: Some(207000000000))),

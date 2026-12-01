@@ -1,0 +1,1139 @@
+// Pattern syntax: the parser from pattern text to the AST arena. Syntax follows
+// regex-syntax at fde4946. Scratch belongs to the caller's byte limit. The AST
+// and HIR use one 64-byte node per source token.
+pub type SyntaxKind: key = CaptureLimitExceeded | ClassEscapeInvalid | ClassRangeInvalid
+    | ClassRangeLiteral | ClassUnclosed | DecimalEmpty | DecimalInvalid | EscapeHexEmpty
+    | EscapeHexInvalid | EscapeHexInvalidDigit | EscapeUnexpectedEof | EscapeUnrecognized
+    | FlagDanglingNegation | FlagDuplicate | FlagRepeatedNegation | FlagUnexpectedEof
+    | FlagUnrecognized | GroupNameDuplicate | GroupNameEmpty | GroupNameInvalid
+    | GroupNameUnexpectedEof | GroupUnclosed | GroupUnopened | NestLimitExceeded
+    | RepetitionCountInvalid | RepetitionCountDecimalEmpty | RepetitionCountUnclosed
+    | RepetitionMissing | SpecialWordBoundaryUnclosed | SpecialWordBoundaryUnrecognized
+    | SpecialWordOrRepetitionUnexpectedEof | UnicodeClassInvalid | UnsupportedBackreference
+    | UnsupportedLookAround | UnicodeNotAllowed | InvalidUtf8 | UnicodePropertyNotFound
+    | UnicodePropertyValueNotFound
+
+pub type SyntaxError: key {
+    at: u64,
+    kind: SyntaxKind
+}
+
+pub type Error = Syntax(SyntaxError) | TooBig(u64)
+
+// One AST node kind per source token. Translation rewrites atoms in place to
+// Literal, CharSet or Empty, so the HIR shares the arena and its indices.
+type NodeKind: key = Root | Arm | Capture | Scoped | Flags | Repeat | Literal | FixedByte | Dot
+    | Assert | Perl | Property | Class | Segment | Range | Ascii | Empty | CharSet
+
+const INSENSITIVE: u64 = 1
+
+const MULTILINE: u64 = 2
+
+const DOT_ALL: u64 = 4
+
+const SWAP_GREED: u64 = 8
+
+const UNICODE: u64 = 16
+
+const CRLF: u64 = 32
+
+const FREE_SPACE: u64 = 64
+
+const FLAG_BITS: u64 = 127
+
+const UNBOUNDED: u64 = 4294967296
+
+// first/successor link the contents of one arm; more links arms of a group or
+// the operands of a bracket class. While parsing, b links back to the open
+// enclosing arm. An open capture keeps its name offset in successor. Closing
+// the capture moves that offset to b and frees successor for the next atom.
+// For a repetition, first links to the preceding atom.
+type Node: key {
+    kind: NodeKind,
+    at: u64,
+    end: u64,
+    first: u64,
+    successor: u64,
+    a: u64,
+    b: u64,
+    more: u64
+}
+
+type Parser {
+    ast: List[Node],
+    names: List[u32],
+    at: u64,
+    width: u64,
+    captures: u64,
+    free_space: bool,
+    scope: u64,
+    arm: u64,
+    tail: u64
+}
+
+fn node(kind: NodeKind, at: u64, end: u64, a: u64, b: u64) -> Node {
+    Node(kind, at, end, first: 0, successor: 0, a, b, more: 0)
+}
+
+fn syntax(at: u64, kind: SyntaxKind) -> Error {
+    Syntax(SyntaxError(at, kind))
+}
+
+cold fn read(xs: List[Node], i: u64) -> Node {
+    xs[i]
+}
+
+cold fn write(mut xs: List[Node], i: u64, n: Node) {
+    xs[i] = n
+}
+
+cold fn insert(mut xs: List[Node], n: Node) -> Result[u64, Error] {
+    let i = list.len(xs)
+    list.push(mut xs, n)
+    Ok(i)
+}
+
+fn append(mut p: Parser, n: Node) -> Result[u64, Error] {
+    let i = insert(mut p.ast, n)?
+    if p.tail == 0 {
+        p.ast[p.arm].first = i
+    } else {
+        p.ast[p.tail].successor = i
+    }
+    p.tail = i
+    Ok(i)
+}
+
+fn byte(s: String, at: u64) -> u8 {
+    string.as_bytes(s)[at]
+}
+
+fn starts(s: String, at: u64, text: String) -> bool {
+    let n = string.byte_len(text)
+    if n > string.byte_len(s) - at {
+        return false
+    }
+    let mut i: u64 = 0
+    while i < n {
+        if byte(s, at + i) != byte(text, i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn scalar(s: String, at: u64) -> (u64, u64) {
+    match string.next_scalar(s, at) {
+        Some((c, successor)) => (int.widen(char.to_u32(c)), successor),
+        None => (0, at),
+    }
+}
+
+fn is_space(c: u64) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <=
+        0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+fn advance_space(s: String, at: u64, enabled: bool) -> u64 {
+    let mut successor = at
+    if enabled {
+        while successor < string.byte_len(s) {
+            let (c, end) = scalar(s, successor)
+            if is_space(c) {
+                successor = end
+            } else if c == 0x23 {
+                successor = end
+                while successor < string.byte_len(s) && byte(s, successor) != b'\n' {
+                    successor += 1
+                }
+            } else {
+                break
+            }
+        }
+    }
+    successor
+}
+
+fn skip(s: String, mut p: Parser) {
+    p.at = advance_space(s, p.at, p.free_space)
+}
+
+cold fn ast(s: String) -> Result[Parser, Error] {
+    let width = string.byte_len(s)
+    let arena: List[Node] = list.with_capacity(width + 1)
+    let mut p = Parser(ast: take arena, names: list.new(), at: 0, width, captures: 0,
+        free_space: false, scope: 0, arm: 0, tail: 0)
+    let _ = insert(mut p.ast, node(Root, 0, 0, 0, 0))?
+    loop {
+        skip(s, mut p)
+        if p.at == width {
+            if p.scope != 0 {
+                return Error(syntax(read(p.ast, p.scope).at, GroupUnclosed))
+            }
+            break
+        }
+        match byte(s, p.at) {
+            b'(' => {
+                open_group(s, mut p)?
+            },
+            b')' => {
+                close_group(mut p)?
+            },
+            b'|' => {
+                p.at += 1
+                let arm = insert(mut p.ast, node(Arm, p.at, p.at, p.scope, 0))?
+                p.ast[p.arm].more = arm
+                p.arm = arm
+                p.tail = 0
+            },
+            b'?' => {
+                repetition(s, mut p)?
+            },
+            b'*' => {
+                repetition(s, mut p)?
+            },
+            b'+' => {
+                repetition(s, mut p)?
+            },
+            b'{' => {
+                repetition(s, mut p)?
+            },
+            b'[' => {
+                bracket(s, mut p)?
+            },
+            _ => {
+                let atom = primitive(s, mut p, false)?
+                let _ = append(mut p, atom)?
+            },
+        }
+    }
+    Ok(take p)
+}
+
+fn open_group(s: String, mut p: Parser) -> Result[(), Error] {
+    let start = p.at
+    p.at += 1
+    skip(s, mut p)
+    let inner = p.at
+    if starts(s, inner, "?=") || starts(s, inner, "?!") || starts(s, inner, "?<=") || starts(s,
+        inner, "?<!") {
+        return Error(syntax(start, UnsupportedLookAround))
+    }
+    let mut kind = Capture
+    let mut data: u64 = 0
+    let mut name_start: u64 = 0
+    if starts(s, inner, "?P<") || starts(s, inner, "?<") {
+        p.at += if starts(s, inner, "?P<") {
+            3
+        } else {
+            2
+        }
+        data = capture_index(mut p, start)?
+        name_start = p.at
+        capture_name(s, mut p)?
+    } else if starts(s, inner, "?") {
+        p.at += 1
+        if p.at == p.width {
+            return Error(syntax(start, GroupUnclosed))
+        }
+        data = flags(s, mut p)?
+        let close = byte(s, p.at) == b')'
+        p.at += 1
+        if close {
+            if data == 0 {
+                return Error(syntax(inner, RepetitionMissing))
+            }
+            let flags_node = node(Flags, start, p.at, data, 0)
+            let _ = append(mut p, flags_node)?
+            p.free_space = spacing(p.free_space, data)
+            return Ok(())
+        }
+        kind = Scoped
+    } else {
+        data = capture_index(mut p, start)?
+    }
+    let saved = 2 * p.arm + if p.free_space {
+        1
+    } else {
+        0
+    }
+    let mut opener = node(kind, start, p.at, data, saved)
+    opener.successor = name_start
+    let opened = append(mut p, opener)?
+    if kind == Scoped {
+        p.free_space = spacing(p.free_space, data)
+    }
+    p.scope = opened
+    p.arm = opened
+    p.tail = 0
+    Ok(())
+}
+
+fn close_group(mut p: Parser) -> Result[(), Error] {
+    if p.scope == 0 {
+        return Error(syntax(p.at, GroupUnopened))
+    }
+    let opened = p.scope
+    let mut opener = read(p.ast, opened)
+    let saved = opener.b
+    if opener.kind == Capture {
+        opener.b = opener.successor
+        opener.successor = 0
+        write(mut p.ast, opened, opener)
+    }
+    p.free_space = (saved & 1) != 0
+    p.arm = saved / 2
+    let parent = read(p.ast, p.arm)
+    p.scope = if parent.kind == Arm {
+        parent.a
+    } else {
+        p.arm
+    }
+    p.tail = opened
+    p.at += 1
+    Ok(())
+}
+
+fn capture_index(mut p: Parser, at: u64) -> Result[u64, Error] {
+    if p.captures == 4294967295 {
+        return Error(syntax(at, CaptureLimitExceeded))
+    }
+    p.captures += 1
+    Ok(p.captures)
+}
+
+// A capture name starts with `_` or an alphabetic scalar and continues with those, `.`,
+// `[`, `]` or a numeric scalar, as Rust regex's names do.
+fn capture_char(c: u64, first: bool) -> bool {
+    let Some(ch) = char.from_u32(int.narrow(c)) else {
+        return false
+    }
+    if ch == '_' || char.is_alphabetic(ch) {
+        return true
+    }
+    !first && (ch == '.' || ch == '[' || ch == ']' || char.is_numeric(ch))
+}
+
+fn capture_name(s: String, mut p: Parser) -> Result[(), Error] {
+    let start = p.at
+    while p.at < p.width && byte(s, p.at) != b'>' {
+        let (c, successor) = scalar(s, p.at)
+        if !capture_char(c, p.at == start) {
+            return Error(syntax(p.at, GroupNameInvalid))
+        }
+        p.at = successor
+    }
+    if p.at == p.width {
+        return Error(syntax(p.at, GroupNameUnexpectedEof))
+    }
+    if p.at == start {
+        return Error(syntax(start, GroupNameEmpty))
+    }
+    let end = p.at
+    let width = end - start
+    let mut i: u64 = 0
+    while i < list.len(p.names) {
+        let low: u64 = int.widen(p.names[i])
+        let high: u64 = int.widen(p.names[i + 1])
+        let prior = (high << 32) | low
+        if width < p.width - prior && byte(s, prior + width) == b'>' && string.slice(s, prior,
+            prior + width) == string.slice(s, start, end) {
+            return Error(syntax(start, GroupNameDuplicate))
+        }
+        i += 2
+    }
+    // A parsed name ends at the first '>'. Store its start in two words
+    // so positions stay exact for any String length.
+    push_u32(mut p.names, int.narrow(start & 0xFFFFFFFF))?
+    push_u32(mut p.names, int.narrow(start >> 32))?
+    p.at += 1
+    Ok(())
+}
+
+fn flag(c: u8) -> u64 {
+    match c {
+        b'i' => INSENSITIVE,
+        b'm' => MULTILINE,
+        b's' => DOT_ALL,
+        b'U' => SWAP_GREED,
+        b'u' => UNICODE,
+        b'R' => CRLF,
+        b'x' => FREE_SPACE,
+        _ => 0,
+    }
+}
+
+// Low seven bits set flags, next seven clear flags.
+fn flags(s: String, mut p: Parser) -> Result[u64, Error] {
+    let mut plus: u64 = 0
+    let mut minus: u64 = 0
+    let mut negative = false
+    let mut dangling = false
+    let mut marker: u64 = 0
+    loop {
+        if p.at == p.width {
+            return Error(syntax(p.at, FlagUnexpectedEof))
+        }
+        let c = byte(s, p.at)
+        if c == b')' || c == b':' {
+            break
+        }
+        if c == b'-' {
+            if negative {
+                return Error(syntax(p.at, FlagRepeatedNegation))
+            }
+            marker = p.at
+            negative = true
+            dangling = true
+        } else {
+            let bit = flag(c)
+            if bit == 0 {
+                return Error(syntax(p.at, FlagUnrecognized))
+            }
+            if ((plus | minus) & bit) != 0 {
+                return Error(syntax(p.at, FlagDuplicate))
+            }
+            if negative {
+                minus |= bit
+            } else {
+                plus |= bit
+            }
+            dangling = false
+        }
+        p.at += 1
+    }
+    if dangling {
+        return Error(syntax(marker, FlagDanglingNegation))
+    }
+    Ok(plus | (minus << 7))
+}
+
+fn spacing(previous: bool, change: u64) -> bool {
+    let current = if previous {
+        FREE_SPACE
+    } else {
+        0
+    }
+    (apply_flags(current, change) & FREE_SPACE) != 0
+}
+
+fn apply_flags(current: u64, change: u64) -> u64 {
+    (current | (change & FLAG_BITS)) & (FLAG_BITS ^ (change >> 7))
+}
+
+fn decimal(s: String, mut p: Parser) -> Result[u64, Error] {
+    while p.at < p.width {
+        let (c, successor) = scalar(s, p.at)
+        if !is_space(c) {
+            break
+        }
+        p.at = successor
+    }
+    let start = p.at
+    let mut n: Option[u64] = Some(0)
+    while p.at < p.width {
+        let c = byte(s, p.at)
+        if c < b'0' || c > b'9' {
+            break
+        }
+        if let Some(prefix) = n {
+            n = int.accumulate_digit(prefix, 10, c - b'0', 4294967295)
+        }
+        p.at += 1
+        skip(s, mut p)
+    }
+    if p.at == start {
+        return Error(syntax(start, RepetitionCountDecimalEmpty))
+    }
+    while p.at < p.width {
+        let (c, successor) = scalar(s, p.at)
+        if !is_space(c) {
+            break
+        }
+        p.at = advance_space(s, successor, p.free_space)
+    }
+    match n {
+        Some(value) => Ok(value),
+        None => Error(syntax(start, DecimalInvalid)),
+    }
+}
+
+fn counted(s: String, mut p: Parser, start: u64) -> Result[(u64, u64), Error] {
+    skip(s, mut p)
+    if p.at == p.width {
+        return Error(syntax(start, RepetitionCountUnclosed))
+    }
+    let low = decimal(s, mut p)
+    if p.at == p.width {
+        return Error(syntax(start, RepetitionCountUnclosed))
+    }
+    if byte(s, p.at) == b',' {
+        p.at += 1
+        skip(s, mut p)
+        if p.at == p.width {
+            return Error(syntax(start, RepetitionCountUnclosed))
+        }
+        let lo = low?
+        if byte(s, p.at) == b'}' {
+            return Ok((lo, UNBOUNDED))
+        }
+        let hi = decimal(s, mut p)?
+        Ok((lo, hi))
+    } else {
+        let lo = low?
+        Ok((lo, lo))
+    }
+}
+
+fn repetition(s: String, mut p: Parser) -> Result[(), Error] {
+    let start = p.at
+    if p.tail == 0 || read(p.ast, p.tail).kind == Flags {
+        return Error(syntax(start, RepetitionMissing))
+    }
+    let op = byte(s, p.at)
+    p.at += 1
+    let (lo, hi) = match op {
+        b'?' => (0u64, 1u64),
+        b'*' => (0u64, UNBOUNDED),
+        b'+' => (1u64, UNBOUNDED),
+        _ => {
+            let bounds = counted(s, mut p, start)?
+            if p.at == p.width || byte(s, p.at) != b'}' {
+                return Error(syntax(start, RepetitionCountUnclosed))
+            }
+            p.at += 1
+            skip(s, mut p)
+            bounds
+        },
+    }
+    let lazy = p.at < p.width && byte(s, p.at) == b'?'
+    if lazy {
+        p.at += 1
+    }
+    if hi < lo {
+        return Error(syntax(start, RepetitionCountInvalid))
+    }
+    let child = read(p.ast, p.tail)
+    let i = insert(mut p.ast, child)?
+    let mut repeat = node(Repeat, child.at, p.at, lo, hi)
+    repeat.first = i
+    repeat.more = if lazy {
+        1
+    } else {
+        0
+    }
+    write(mut p.ast, p.tail, repeat)
+    Ok(())
+}
+
+const START_LINE: u64 = 1
+
+const END_LINE: u64 = 2
+
+const START_TEXT: u64 = 3
+
+const END_TEXT: u64 = 4
+
+const WORD: u64 = 5
+
+const NOT_WORD: u64 = 6
+
+const WORD_START: u64 = 7
+
+const WORD_END: u64 = 8
+
+const WORD_START_HALF: u64 = 9
+
+const WORD_END_HALF: u64 = 10
+
+fn primitive(s: String, mut p: Parser, in_class: bool) -> Result[Node, Error] {
+    let start = p.at
+    let (c, successor) = scalar(s, start)
+    p.at = successor
+    if c >= 128 {
+        return Ok(node(Literal, start, successor, c, 0))
+    }
+    let b: u8 = int.narrow(c)
+    if b == b'\\' {
+        return escape(s, mut p, start)
+    }
+    if !in_class {
+        match b {
+            b'.' => return Ok(node(Dot, start, successor, 0, 0)),
+            b'^' => return Ok(node(Assert, start, successor, START_LINE, 0)),
+            b'$' => return Ok(node(Assert, start, successor, END_LINE, 0)),
+            _ => {},
+        }
+    }
+    Ok(node(Literal, start, successor, c, 0))
+}
+
+// The Perl class a Perl node names in its a field; b is 1 when negated.
+const PERL_DECIMAL: u64 = 0
+
+const PERL_SPACE: u64 = 1
+
+const PERL_WORD: u64 = 2
+
+fn escape(s: String, mut p: Parser, start: u64) -> Result[Node, Error] {
+    if p.at == p.width {
+        return Error(syntax(start, EscapeUnexpectedEof))
+    }
+    let (c, successor) = scalar(s, p.at)
+    p.at = successor
+    if c >= 128 {
+        return Error(syntax(start, EscapeUnrecognized))
+    }
+    let b: u8 = int.narrow(c)
+    if int.is_ascii_digit(b) {
+        return Error(syntax(start, UnsupportedBackreference))
+    }
+    if !int.is_ascii_alpha(b) && b != b'<' && b != b'>' {
+        return Ok(node(Literal, start, successor, c, 0))
+    }
+    match b {
+        b'x' => hexadecimal(s, mut p, start, 2),
+        b'u' => hexadecimal(s, mut p, start, 4),
+        b'U' => hexadecimal(s, mut p, start, 8),
+        b'p' => property(s, mut p, start, false),
+        b'P' => property(s, mut p, start, true),
+        b'd' => Ok(node(Perl, start, successor, PERL_DECIMAL, 0)),
+        b's' => Ok(node(Perl, start, successor, PERL_SPACE, 0)),
+        b'w' => Ok(node(Perl, start, successor, PERL_WORD, 0)),
+        b'D' => Ok(node(Perl, start, successor, PERL_DECIMAL, 1)),
+        b'S' => Ok(node(Perl, start, successor, PERL_SPACE, 1)),
+        b'W' => Ok(node(Perl, start, successor, PERL_WORD, 1)),
+        b'a' => Ok(node(Literal, start, successor, 0x07, 0)),
+        b'f' => Ok(node(Literal, start, successor, 0x0C, 0)),
+        b't' => Ok(node(Literal, start, successor, 0x09, 0)),
+        b'n' => Ok(node(Literal, start, successor, 0x0A, 0)),
+        b'r' => Ok(node(Literal, start, successor, 0x0D, 0)),
+        b'v' => Ok(node(Literal, start, successor, 0x0B, 0)),
+        b'A' => Ok(node(Assert, start, successor, START_TEXT, 0)),
+        b'z' => Ok(node(Assert, start, successor, END_TEXT, 0)),
+        b'b' => {
+            let kind = word_boundary(s, mut p, start)?
+            Ok(node(Assert, start, p.at, kind, 0))
+        },
+        b'B' => Ok(node(Assert, start, successor, NOT_WORD, 0)),
+        b'<' => Ok(node(Assert, start, successor, WORD_START, 0)),
+        b'>' => Ok(node(Assert, start, successor, WORD_END, 0)),
+        _ => Error(syntax(start, EscapeUnrecognized)),
+    }
+}
+
+// \\x takes two digits, \\u four and \\U eight unless braced. Only an unbraced \\x
+// names a byte rather than a scalar.
+fn hexadecimal(s: String, mut p: Parser, escape_at: u64, digits: u64) -> Result[Node, Error] {
+    skip(s, mut p)
+    if p.at == p.width {
+        return Error(syntax(p.at, EscapeUnexpectedEof))
+    }
+    let brace = p.at
+    let braced = byte(s, p.at) == b'{'
+    if braced {
+        p.at += 1
+        skip(s, mut p)
+    }
+    let start = if braced {
+        brace + 1
+    } else {
+        p.at
+    }
+    let mut seen: u64 = 0
+    let mut value: u64 = 0
+    while braced || seen < digits {
+        if p.at == p.width {
+            return Error(syntax(if braced {
+                brace
+            } else {
+                p.at
+            }, EscapeUnexpectedEof))
+        }
+        let c = byte(s, p.at)
+        if braced && c == b'}' {
+            break
+        }
+        let Some(digit) = int.ascii_digit(c, 16) else {
+            return Error(syntax(p.at, EscapeHexInvalidDigit))
+        }
+        if value <= 0x10FFFF {
+            value = value * 16 + int.widen(digit)
+        }
+        seen += 1
+        p.at += 1
+        skip(s, mut p)
+    }
+    if braced {
+        p.at += 1
+        skip(s, mut p)
+        if seen == 0 {
+            return Error(syntax(brace, EscapeHexEmpty))
+        }
+    }
+    if value > 0x10FFFF || (0xD800 <= value && value <= 0xDFFF) {
+        return Error(syntax(start, EscapeHexInvalid))
+    }
+    Ok(node(if !braced && digits == 2 {
+        FixedByte
+    } else {
+        Literal
+    }, escape_at, p.at, value, 0))
+}
+
+fn property(s: String, mut p: Parser, start: u64, negated: bool) -> Result[Node, Error] {
+    skip(s, mut p)
+    if p.at == p.width {
+        return Error(syntax(p.at, EscapeUnexpectedEof))
+    }
+    let mut lo = p.at
+    let mut hi = p.at
+    if byte(s, p.at) == b'{' {
+        p.at += 1
+        lo = p.at
+        skip(s, mut p)
+        while p.at < p.width && byte(s, p.at) != b'}' {
+            let (_, successor) = scalar(s, p.at)
+            p.at = successor
+            skip(s, mut p)
+        }
+        if p.at == p.width {
+            return Error(syntax(p.at, EscapeUnexpectedEof))
+        }
+        hi = p.at
+        p.at += 1
+    } else {
+        if byte(s, p.at) == b'\\' {
+            return Error(syntax(p.at, UnicodeClassInvalid))
+        }
+        let (_, successor) = scalar(s, p.at)
+        hi = successor
+        p.at = successor
+        skip(s, mut p)
+    }
+    let mut n = node(Property, start, p.at, lo, hi)
+    n.more = (if negated {
+        1u64
+    } else {
+        0u64
+    }) + (if p.free_space {
+        2u64
+    } else {
+        0u64
+    })
+    Ok(n)
+}
+
+fn word_boundary(s: String, mut p: Parser, start: u64) -> Result[u64, Error] {
+    if p.at == p.width || byte(s, p.at) != b'{' {
+        return Ok(WORD)
+    }
+    let brace = p.at
+    p.at += 1
+    skip(s, mut p)
+    if p.at == p.width {
+        return Error(syntax(start, SpecialWordOrRepetitionUnexpectedEof))
+    }
+    let body = p.at
+    let mut token: Inline[u8, 10] =[0; 10]
+    let mut total_count: u64 = 0
+    while p.at < p.width {
+        let c = byte(s, p.at)
+        if !int.is_ascii_alpha(c) && c != b'-' {
+            break
+        }
+        if total_count < 10 {
+            token[total_count] = c
+        }
+        total_count += 1
+        p.at += 1
+        skip(s, mut p)
+    }
+    if total_count == 0 {
+        p.at = brace
+        return Ok(WORD)
+    }
+    if p.at == p.width || byte(s, p.at) != b'}' {
+        return Error(syntax(brace, SpecialWordBoundaryUnclosed))
+    }
+    p.at += 1
+    if total_count == 5 && word_is(token, "start") {
+        return Ok(WORD_START)
+    }
+    if total_count == 3 && word_is(token, "end") {
+        return Ok(WORD_END)
+    }
+    if total_count == 10 && word_is(token, "start-half") {
+        return Ok(WORD_START_HALF)
+    }
+    if total_count == 8 && word_is(token, "end-half") {
+        return Ok(WORD_END_HALF)
+    }
+    Error(syntax(body, SpecialWordBoundaryUnrecognized))
+}
+
+fn word_is(token: Inline[u8, 10], text: String) -> bool {
+    let mut i: u64 = 0
+    while i < string.byte_len(text) {
+        if token[i] != byte(text, i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+const INTERSECTION: u64 = 1
+
+const DIFFERENCE: u64 = 2
+
+const SYMMETRIC_DIFFERENCE: u64 = 3
+
+// Each operator owns the following implicit union. The first union is
+// embedded in its bracket node. This mirrors the upstream class stack's
+// left-associative reduction without allocating separate union nodes.
+fn bracket(s: String, mut p: Parser) -> Result[(), Error] {
+    let opening = open_class(s, mut p, 0)?
+    let root = append(mut p, opening)?
+    let mut class = root
+    let mut segment = root
+    let mut tail = class_leading(s, mut p, root)?
+    loop {
+        skip(s, mut p)
+        if p.at == p.width {
+            return Error(syntax(read(p.ast, class).at, ClassUnclosed))
+        }
+        let c = byte(s, p.at)
+        if c == b']' {
+            p.at += 1
+            if class == root {
+                return Ok(())
+            }
+            let parent = read(p.ast, class).b
+            tail = class
+            segment = parent
+            let n = read(p.ast, segment)
+            class = if n.kind == Class {
+                segment
+            } else {
+                n.b
+            }
+        } else if c == b'[' {
+            match ascii_class(s, p.at) {
+                Some(n) => {
+                    p.at = n.end
+                    tail = append_set(mut p, segment, tail, n)?
+                },
+                None => {
+                    let nested = open_class(s, mut p, segment)?
+                    class = append_set(mut p, segment, tail, nested)?
+                    segment = class
+                    tail = class_leading(s, mut p, class)?
+                },
+            }
+        } else {
+            let op = class_operator(s, p.at, c)
+            if op != 0 {
+                p.at += 2
+                let successor = insert(mut p.ast, node(Segment, p.at, p.at, op, class))?
+                p.ast[segment].more = successor
+                segment = successor
+                tail = 0
+            } else {
+                let opened_at = read(p.ast, class).at
+                let item = set_item(s, mut p, opened_at)?
+                tail = append_set(mut p, segment, tail, item)?
+            }
+        }
+    }
+}
+
+fn open_class(s: String, mut p: Parser, parent: u64) -> Result[Node, Error] {
+    let start = p.at
+    p.at += 1
+    skip(s, mut p)
+    if p.at == p.width {
+        return Error(syntax(start, ClassUnclosed))
+    }
+    let negated: u64 = if byte(s, p.at) == b'^' {
+        1
+    } else {
+        0
+    }
+    if negated == 1 {
+        p.at += 1
+        skip(s, mut p)
+    }
+    if p.at == p.width {
+        return Error(syntax(start, ClassUnclosed))
+    }
+    Ok(node(Class, start, p.at, negated, parent))
+}
+
+fn class_leading(s: String, mut p: Parser, class: u64) -> Result[u64, Error] {
+    let mut tail: u64 = 0
+    while p.at < p.width && byte(s, p.at) == b'-' {
+        let start = p.at
+        p.at += 1
+        tail = append_set(mut p, class, tail, node(Literal, start, start + 1, 45, 0))?
+        skip(s, mut p)
+    }
+    if tail == 0 && p.at < p.width && byte(s, p.at) == b']' {
+        let start = p.at
+        p.at += 1
+        tail = append_set(mut p, class, tail, node(Literal, start, start + 1, 93, 0))?
+    }
+    Ok(tail)
+}
+
+fn append_set(mut p: Parser, segment: u64, tail: u64, item: Node) -> Result[u64, Error] {
+    let i = insert(mut p.ast, item)?
+    if tail == 0 {
+        p.ast[segment].first = i
+    } else {
+        p.ast[tail].successor = i
+    }
+    Ok(i)
+}
+
+fn class_operator(s: String, at: u64, c: u8) -> u64 {
+    if at + 1 == string.byte_len(s) || byte(s, at + 1) != c {
+        return 0
+    }
+    match c {
+        b'&' => INTERSECTION,
+        b'-' => DIFFERENCE,
+        b'~' => SYMMETRIC_DIFFERENCE,
+        _ => 0,
+    }
+}
+
+// The crate's class-range lookahead skips whitespace and the first '#'
+// marker. It does not consume a whole comment the way advance_space does.
+fn range_peek(s: String, start: u64, free: bool) -> u8 {
+    let len = string.byte_len(s)
+    let mut i = start
+    let mut comment = false
+    while i < len {
+        if !free {
+            return byte(s, i)
+        }
+        let (c, successor) = scalar(s, i)
+        if c == 0x23 && !comment {
+            comment = true
+        } else if !is_space(c) {
+            return byte(s, i)
+        }
+        i = successor
+    }
+    0
+}
+
+fn set_item(s: String, mut p: Parser, opening: u64) -> Result[Node, Error] {
+    let first = primitive(s, mut p, true)?
+    skip(s, mut p)
+    if p.at == p.width {
+        return Error(syntax(opening, ClassUnclosed))
+    }
+    if byte(s, p.at) == b'-' {
+        let c = range_peek(s, p.at + 1, p.free_space)
+        if c != b']' && c != b'-' {
+            p.at += 1
+            skip(s, mut p)
+            if p.at == p.width {
+                return Error(syntax(opening, ClassUnclosed))
+            }
+            let last = primitive(s, mut p, true)?
+            if first.kind != Literal && first.kind != FixedByte {
+                return Error(syntax(first.at, ClassRangeLiteral))
+            }
+            if last.kind != Literal && last.kind != FixedByte {
+                return Error(syntax(last.at, ClassRangeLiteral))
+            }
+            if first.a > last.a {
+                return Error(syntax(first.at, ClassRangeInvalid))
+            }
+            let mut range = node(Range, first.at, last.end, first.a, last.a)
+            range.more = last.at
+            range.first = if first.kind == FixedByte {
+                1
+            } else {
+                0
+            }
+            range.first += if last.kind == FixedByte {
+                2
+            } else {
+                0
+            }
+            return Ok(range)
+        }
+    }
+    if first.kind == Assert {
+        return Error(syntax(first.at, ClassEscapeInvalid))
+    }
+    Ok(first)
+}
+
+fn ascii_class(s: String, at: u64) -> Option[Node] {
+    if !starts(s, at, "[:") {
+        return None
+    }
+    let negated = starts(s, at, "[:^")
+    let lo = at + if negated {
+        3
+    } else {
+        2
+    }
+    let mut hi = lo
+    while hi < string.byte_len(s) && hi - lo < 7 {
+        if byte(s, hi) == b':' {
+            break
+        }
+        if !int.is_ascii_alpha(byte(s, hi)) {
+            return None
+        }
+        hi += 1
+    }
+    if !starts(s, hi, ":]") {
+        return None
+    }
+    let name = string.slice(s, lo, hi)
+    let kind: u64 = if name == "alnum" {
+        1
+    } else if name == "alpha" {
+        2
+    } else if name == "ascii" {
+        3
+    } else if name == "blank" {
+        4
+    } else if name == "cntrl" {
+        5
+    } else if name == "digit" {
+        6
+    } else if name == "graph" {
+        7
+    } else if name == "lower" {
+        8
+    } else if name == "print" {
+        9
+    } else if name == "punct" {
+        10
+    } else if name == "space" {
+        11
+    } else if name == "upper" {
+        12
+    } else if name == "word" {
+        13
+    } else if name == "xdigit" {
+        14
+    } else {
+        return None
+    }
+    Some(node(Ascii, at, hi + 2, kind, if negated {
+        1
+    } else {
+        0
+    }))
+}
+
+const WALK_EXPR: u64 = 1
+
+const WALK_ARMS: u64 = 0
+
+const WALK_CLASS: u64 = 2
+
+const WALK_CLASS_ITEMS: u64 = 3
+
+type Walk: key {
+    kind: u64,
+    i: u64,
+    depth: u64
+}
+
+fn descent(depth: u64, at: u64) -> Result[u64, Error] {
+    if depth == 250 {
+        return Error(syntax(at, NestLimitExceeded))
+    }
+    Ok(depth + 1)
+}
+
+cold fn check_depth(xs: List[Node]) -> Result[(), Error] {
+    let mut pending: Inline[Walk, 503] =[Walk(kind: WALK_ARMS, i: 0, depth: 0); 503]
+    let mut used: u64 = 1
+    while used != 0 {
+        used -= 1
+        let task = pending[used]
+        let n = read(xs, task.i)
+        let mut d = task.depth
+        if task.kind == WALK_EXPR || task.kind == WALK_CLASS_ITEMS {
+            if n.successor != 0 {
+                pending[used] = Walk(kind: task.kind, i: n.successor, depth: d)
+                used += 1
+            }
+            if n.kind == Repeat {
+                d = descent(d, n.at)?
+                pending[used] = Walk(kind: WALK_EXPR, i: n.first, depth: d)
+                used += 1
+            } else if n.kind == Capture || n.kind == Scoped {
+                d = descent(d, n.at)?
+                pending[used] = Walk(kind: WALK_ARMS, i: task.i, depth: d)
+                used += 1
+            } else if n.kind == Class {
+                d = descent(d, n.at)?
+                pending[used] = Walk(kind: WALK_CLASS, i: task.i, depth: d)
+                used += 1
+            }
+        } else if task.kind == WALK_ARMS {
+            let start = if n.kind == Arm {
+                n.at
+            } else {
+                n.end
+            }
+            if n.more != 0 {
+                if n.kind != Arm {
+                    d = descent(d, start)?
+                }
+                pending[used] = Walk(kind: WALK_ARMS, i: n.more, depth: d)
+                used += 1
+            }
+            if n.first != 0 {
+                if read(xs, n.first).successor != 0 {
+                    d = descent(d, start)?
+                }
+                pending[used] = Walk(kind: WALK_EXPR, i: n.first, depth: d)
+                used += 1
+            }
+        } else {
+            if n.kind == Class {
+                let mut successor = n.more
+                let start = if n.first != 0 && read(xs, n.first).successor == 0 {
+                    read(xs, n.first).at
+                } else {
+                    n.end
+                }
+                while successor != 0 {
+                    d = descent(d, start)?
+                    successor = read(xs, successor).more
+                }
+            }
+            if n.more != 0 {
+                let remaining = if n.kind == Class {
+                    d
+                } else {
+                    d - 1
+                }
+                pending[used] = Walk(kind: WALK_CLASS, i: n.more, depth: remaining)
+                used += 1
+            }
+            if n.first != 0 {
+                if read(xs, n.first).successor != 0 {
+                    d = descent(d, n.end)?
+                }
+                pending[used] = Walk(kind: WALK_CLASS_ITEMS, i: n.first, depth: d)
+                used += 1
+            }
+        }
+    }
+    Ok(())
+}

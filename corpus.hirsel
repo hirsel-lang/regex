@@ -22,8 +22,8 @@ fn regex_corpus_0() -> Result[(), ()] {
     holds(oracle_syntax("$*{2}{2}|", None))?
     holds(oracle_syntax("$.\\b{2}\\b", None))?
     holds(oracle_syntax("$[\\pL\\x00)", Some(SyntaxError(at: 1, kind: ClassUnclosed))))?
-    holds(oracle_syntax("$\\x00$\\pL$", Some(SyntaxError(at: 6, kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("$^$\\pL[a-z]", Some(SyntaxError(at: 3, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("$\\x00$\\pL$", None))?
+    holds(oracle_syntax("$^$\\pL[a-z]", None))?
     holds(oracle_syntax("$^.\\w\\b", None))?
     holds(oracle_syntax("${2}\\w|\\w", None))?
     holds(oracle_syntax("${2}{2}π字", None))?
@@ -94,11 +94,11 @@ fn regex_corpus_1() -> Result[(), ()] {
 fn regex_corpus_2() -> Result[(), ()] {
     holds(oracle_syntax("(?R-m:^a$)", None))?
     holds(oracle_syntax("(?i", Some(SyntaxError(at: 3, kind: FlagUnexpectedEof))))?
-    holds(oracle_syntax("(?i)$\\pL{2}^", Some(SyntaxError(at: 5, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("(?i)$\\pL{2}^", None))?
     holds(oracle_syntax("(?i)(?-i)a", None))?
     holds(oracle_syntax("(?i)(?i)(?i)πa", None))?
     holds(oracle_syntax("(?i)*", Some(SyntaxError(at: 4, kind: RepetitionMissing))))?
-    holds(oracle_syntax("(?i)\\b🐑|\\pL", Some(SyntaxError(at: 11, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("(?i)\\b🐑|\\pL", None))?
     holds(oracle_syntax("(?i){2}][a-z]{2}", Some(SyntaxError(at: 4, kind: RepetitionMissing))))?
     holds(oracle_syntax("(?i){2}|\\pL\\w", Some(SyntaxError(at: 4, kind: RepetitionMissing))))?
     holds(oracle_syntax("(?i)ππ))", Some(SyntaxError(at: 8, kind: GroupUnopened))))?
@@ -208,8 +208,7 @@ fn regex_corpus_5() -> Result[(), ()] {
     holds(oracle_syntax("[a-z](?i)*π(?i)", Some(SyntaxError(at: 9, kind: RepetitionMissing))))?
     holds(oracle_syntax("[a-z]\\bπ字.", None))?
     holds(oracle_syntax("[a-z]\\pL)a\\w", Some(SyntaxError(at: 8, kind: GroupUnopened))))?
-    holds(oracle_syntax("[a-z]\\x00\\pL字{2}", Some(SyntaxError(at: 9,
-        kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("[a-z]\\x00\\pL字{2}", None))?
     holds(oracle_syntax("[a-z]^^|π", None))?
     holds(oracle_syntax("[a-z]字[a-z]字🐑", None))?
     holds(oracle_syntax("[a\\w(?i)*", Some(SyntaxError(at: 0, kind: ClassUnclosed))))?
@@ -230,11 +229,10 @@ fn regex_corpus_6() -> Result[(), ()] {
     holds(oracle_syntax("\\P{gc!=Nd}", None))?
     holds(oracle_syntax("\\U0001F419", None))?
     holds(oracle_syntax("\\UD8000000", Some(SyntaxError(at: 2, kind: EscapeHexInvalid))))?
-    holds(oracle_syntax("\\b$\\b\\pL\\x00", Some(SyntaxError(at: 5,
-        kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\b$\\b\\pL\\x00", None))?
     holds(oracle_syntax("\\b.(?i))^", Some(SyntaxError(at: 7, kind: GroupUnopened))))?
     holds(oracle_syntax("\\b[a-z]*|^", None))?
-    holds(oracle_syntax("\\b\\x00\\pL|$", Some(SyntaxError(at: 6, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\b\\x00\\pL|$", None))?
     holds(oracle_syntax("\\ba[[a-z]字", Some(SyntaxError(at: 3, kind: ClassUnclosed))))?
     holds(oracle_syntax("\\b{", Some(SyntaxError(at: 0,
         kind: SpecialWordOrRepetitionUnexpectedEof))))?
@@ -255,28 +253,25 @@ fn regex_corpus_7() -> Result[(), ()] {
     holds(oracle_syntax("\\bπ^(?i)(?i)", None))?
     holds(oracle_syntax("\\d+\\.\\d+\\.\\d+\\.35", None))?
     holds(oracle_syntax("\\p", Some(SyntaxError(at: 2, kind: EscapeUnexpectedEof))))?
-    holds(oracle_syntax("\\pL", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\pL", None))?
     holds(oracle_syntax("\\pL$(?i){2}*", Some(SyntaxError(at: 8, kind: RepetitionMissing))))?
-    holds(oracle_syntax("\\pL()*(?i)", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\pL()*(?i)", None))?
     holds(oracle_syntax("\\pL(?i)*\\x00(", Some(SyntaxError(at: 7, kind: RepetitionMissing))))?
-    holds(oracle_syntax("\\pL\\pL|\\w{2}", Some(SyntaxError(at: 0,
-        kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\pL🐑[a-z]\\pL$", Some(SyntaxError(at: 0,
-        kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\pN", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\pL\\pL|\\w{2}", None))?
+    holds(oracle_syntax("\\pL🐑[a-z]\\pL$", None))?
+    holds(oracle_syntax("\\pN", None))?
     holds(oracle_syntax("\\p\\", Some(SyntaxError(at: 2, kind: UnicodeClassInvalid))))?
-    holds(oracle_syntax("\\p{ASCII}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\p{Alphabetic}", Some(SyntaxError(at: 0,
-        kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\p{Any}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{ASCII}", None))?
+    holds(oracle_syntax("\\p{Alphabetic}", None))?
+    holds(oracle_syntax("\\p{Any}", None))?
     holds(oracle_syntax("\\p{Decimal_Number}", None))?
-    holds(oracle_syntax("\\p{Greek}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{Greek}", None))?
     holds(oracle_syntax("\\p{Nd!=x}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
     holds(oracle_syntax("\\p{Nd}", None))?
     holds(oracle_syntax("\\p{Nope=x}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
     holds(oracle_syntax("\\p{Nope}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
     holds(oracle_syntax("\\p{White_Space}", None))?
-    holds(oracle_syntax("\\p{XID_Start}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{XID_Start}", None))?
     Ok(())
 }
 
@@ -285,17 +280,17 @@ fn regex_corpus_8() -> Result[(), ()] {
     holds(oracle_syntax("\\p{^Nd}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
     holds(oracle_syntax("\\p{a", Some(SyntaxError(at: 4, kind: EscapeUnexpectedEof))))?
     holds(oracle_syntax("\\p{age=3.0}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\p{cf}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{cf}", None))?
     holds(oracle_syntax("\\p{digit}", None))?
     holds(oracle_syntax("\\p{gc!=Nd}", None))?
-    holds(oracle_syntax("\\p{gc=Any}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{gc=Any}", None))?
     holds(oracle_syntax("\\p{gc=Nd}", None))?
     holds(oracle_syntax("\\p{isNd}", None))?
-    holds(oracle_syntax("\\p{lc}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
-    holds(oracle_syntax("\\p{sc=Greek}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{lc}", None))?
+    holds(oracle_syntax("\\p{sc=Greek}", None))?
     holds(oracle_syntax("\\p{sc=Nope}", Some(SyntaxError(at: 0,
         kind: UnicodePropertyValueNotFound))))?
-    holds(oracle_syntax("\\p{sc}", Some(SyntaxError(at: 0, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\p{sc}", None))?
     holds(oracle_syntax("\\p{space}", None))?
     holds(oracle_syntax("\\p{wb=ALetter}", Some(SyntaxError(at: 0,
         kind: UnicodePropertyNotFound))))?
@@ -308,7 +303,7 @@ fn regex_corpus_8() -> Result[(), ()] {
     holds(oracle_syntax("\\t\\n\\r\\f\\v\\a", None))?
     holds(oracle_syntax("\\u00E9", None))?
     holds(oracle_syntax("\\w|(🐑*", Some(SyntaxError(at: 3, kind: GroupUnclosed))))?
-    holds(oracle_syntax("\\w字\\pL\\b|", Some(SyntaxError(at: 5, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\w字\\pL\\b|", None))?
     holds(oracle_syntax("\\w🐑])\\b", Some(SyntaxError(at: 7, kind: GroupUnopened))))?
     Ok(())
 }
@@ -316,8 +311,7 @@ fn regex_corpus_8() -> Result[(), ()] {
 @test
 fn regex_corpus_9() -> Result[(), ()] {
     holds(oracle_syntax("\\x", Some(SyntaxError(at: 2, kind: EscapeUnexpectedEof))))?
-    holds(oracle_syntax("\\x00$[a-z]\\pL\\pL", Some(SyntaxError(at: 10,
-        kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("\\x00$[a-z]\\pL\\pL", None))?
     holds(oracle_syntax("\\x00(?i)^(\\x00", Some(SyntaxError(at: 9, kind: GroupUnclosed))))?
     holds(oracle_syntax("\\x00[.{2}π", Some(SyntaxError(at: 4, kind: ClassUnclosed))))?
     holds(oracle_syntax("\\x00\\pL字[{2}", Some(SyntaxError(at: 10, kind: ClassUnclosed))))?
@@ -351,8 +345,7 @@ fn regex_corpus_10() -> Result[(), ()] {
     holds(oracle_syntax("^$π||", None))?
     holds(oracle_syntax("^[\\w\\w[", Some(SyntaxError(at: 6, kind: ClassUnclosed))))?
     holds(oracle_syntax("^[a-z](|]", Some(SyntaxError(at: 6, kind: GroupUnclosed))))?
-    holds(oracle_syntax("^[a-z]{2}\\pL\\w", Some(SyntaxError(at: 9,
-        kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("^[a-z]{2}\\pL\\w", None))?
     holds(oracle_syntax("a**", None))?
     holds(oracle_syntax(
         "a+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++",
@@ -425,7 +418,7 @@ fn regex_corpus_12() -> Result[(), ()] {
     holds(oracle_syntax("{2}🐑[a-z]a\\b", Some(SyntaxError(at: 0, kind: RepetitionMissing))))?
     holds(oracle_syntax("|", None))?
     holds(oracle_syntax("|\\b^πa", None))?
-    holds(oracle_syntax("|\\pL\\b{2}^", Some(SyntaxError(at: 1, kind: UnicodePropertyNotFound))))?
+    holds(oracle_syntax("|\\pL\\b{2}^", None))?
     holds(oracle_syntax("|a", None))?
     holds(oracle_syntax("π(.]\\x00", Some(SyntaxError(at: 2, kind: GroupUnclosed))))?
     holds(oracle_syntax("π字\\b)[a-z]", Some(SyntaxError(at: 7, kind: GroupUnopened))))?

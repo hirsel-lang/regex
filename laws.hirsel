@@ -204,7 +204,7 @@ fn unsupported_unicode_property_names_query() -> bool {
         return false
     }
     message ==
-        "Unsupported Unicode property `gc=Greek`. Supported properties are Decimal_Number (Nd) and White_Space."
+        "Unsupported Unicode property `gc=Greek`. Supported are General_Category values, Unicode 18.0.0 Script values and the core binary properties."
 }
 
 fn simple_unicode_word_includes_marks_and_letter_numbers() -> bool {
@@ -633,38 +633,152 @@ fn regex_groups_finalizer() -> bool {
     true
 }
 
-fn unicode_char_word(c: char) -> bool {
-    if char.is_alphabetic(c) || c == '\u{200c}' || c == '\u{200d}' {
-        return true
+// The scalar ranges the only atom of pattern translates to, empty when it fails.
+fn class_ranges(pattern: String) -> List[u32] {
+    let mut out: List[u32] = list.new()
+    let Ok(take h) = compile_hir(pattern) else {
+        return take out
     }
-    match char.category(c) {
-        Mn => true,
-        Mc => true,
-        Me => true,
-        Nd => true,
-        Pc => true,
-        _ => false,
+    for n in h.nodes {
+        if n.kind == CharSet {
+            for i in 2 * n.a .. 2 * n.b {
+                list.push(mut out, h.ranges[i])
+            }
+        } else if n.kind == Literal {
+            // A one-scalar class, such as \p{Zl}, translates to its scalar.
+            let point: u32 = int.narrow(n.a)
+            list.push(mut out, point)
+            list.push(mut out, point)
+        }
+    }
+    take out
+}
+
+fn in_ranges(ranges: List[u32], code: u32) -> bool {
+    let mut i: u64 = 0
+    while i < list.len(ranges) {
+        if ranges[i] <= code && code <= ranges[i + 1] {
+            return true
+        }
+        i += 2
+    }
+    false
+}
+
+// A std.char fact a class must agree with on every scalar.
+type Probe: key = Leaf(char.Category) | Letter | Numeric | Assigned | Alphabetic | Lowercase
+    | Uppercase | WhiteSpace | Decimal | Word | Every
+
+fn holds_for(p: Probe, c: char) -> bool {
+    match p {
+        Leaf(category) => char.category(c) == category,
+        Letter => char.is_letter(c),
+        Numeric => char.is_numeric(c),
+        Assigned => char.category(c) != Cn,
+        Alphabetic => char.is_alphabetic(c),
+        Lowercase => char.is_lowercase(c),
+        Uppercase => char.is_uppercase(c),
+        WhiteSpace => char.is_whitespace(c),
+        Decimal => char.is_decimal(c),
+        Word => word_char(c),
+        Every => true,
     }
 }
 
-// The first scalar where the regex tables and std char disagree, or 0x110000.
-fn unicode_regex_agreement() -> u64 {
+// The first scalar where the class pattern translates to and p (or its complement when
+// inverted) disagree, or 0x110000.
+fn first_disagreement(pattern: String, p: Probe, inverted: bool) -> u64 {
+    let ranges = class_ranges(pattern)
+    let mut at: u64 = 0
     for code in 0u64 .. 0x110000 {
-        let Some(c) = char.from_u32(int.narrow(code)) else {
+        let point: u32 = int.narrow(code)
+        let Some(c) = char.from_u32(point) else {
             continue
         }
-        if table_contains(WORD_LO, WORD_HI, code) != unicode_char_word(c) || table_contains(
-            DECIMAL_LO, DECIMAL_HI, code) != char.is_decimal(c) || table_contains(SPACE_LO,
-            SPACE_HI, code) != char.is_whitespace(c) {
+        while at < list.len(ranges) && ranges[at + 1] < point {
+            at += 2
+        }
+        let member = at < list.len(ranges) && ranges[at] <= point
+        if member != (holds_for(p, c) != inverted) {
             return code
         }
     }
     0x110000
 }
 
-/// RE-2. The `\w`, `\d` and `\s` tables agree with `std.char` on every scalar, so both
-/// use the one pinned Unicode version (UNI-1).
+fn agrees(pattern: String, p: Probe) -> bool {
+    first_disagreement(pattern, p, false) == 0x110000
+}
+
+fn agrees_not(pattern: String, p: Probe) -> bool {
+    first_disagreement(pattern, p, true) == 0x110000
+}
+
+/// RE-2. The `\w`, `\d` and `\s` classes, decoded from the UCD tables, agree on every
+/// scalar with `std.char` and with the word test `\b` runs, so all three use the one
+/// pinned Unicode version (UNI-1).
 @test
 fn re2_unicode_tables_agree_with_char() -> Result[(), ()] {
-    holds(unicode_regex_agreement() == 0x110000)
+    holds(agrees("\\w", Word) && agrees("\\d", Decimal) && agrees("\\s", WhiteSpace))
+}
+
+fn categories_agree() -> bool {
+    agrees("\\p{Lu}", Leaf(Lu)) && agrees("\\p{Ll}", Leaf(Ll)) && agrees("\\p{Lt}", Leaf(Lt)) &&
+        agrees("\\p{Lm}", Leaf(Lm)) && agrees("\\p{Lo}", Leaf(Lo)) && agrees("\\p{Mn}", Leaf(Mn)) &&
+        agrees("\\p{Mc}", Leaf(Mc)) && agrees("\\p{Me}", Leaf(Me)) && agrees("\\p{Nd}", Leaf(Nd)) &&
+        agrees("\\p{Nl}", Leaf(Nl)) && agrees("\\p{No}", Leaf(No)) && agrees("\\p{Pc}", Leaf(Pc)) &&
+        agrees("\\p{Pd}", Leaf(Pd)) && agrees("\\p{Ps}", Leaf(Ps)) && agrees("\\p{Pe}", Leaf(Pe)) &&
+        agrees("\\p{Pi}", Leaf(Pi)) && agrees("\\p{Pf}", Leaf(Pf)) && agrees("\\p{Po}", Leaf(Po)) &&
+        agrees("\\p{Sm}", Leaf(Sm)) && agrees("\\p{Sc}", Leaf(Sc)) && agrees("\\p{Sk}", Leaf(Sk)) &&
+        agrees("\\p{So}", Leaf(So)) && agrees("\\p{Zs}", Leaf(Zs)) && agrees("\\p{Zl}", Leaf(Zl)) &&
+        agrees("\\p{Zp}", Leaf(Zp)) && agrees("\\p{Cc}", Leaf(Cc)) && agrees("\\p{Cf}", Leaf(Cf)) &&
+        agrees("\\p{Co}", Leaf(Co)) && agrees("\\p{Cn}", Leaf(Cn))
+}
+
+fn same_class(a: String, b: String) -> bool {
+    let x = class_ranges(a)
+    let y = class_ranges(b)
+    if list.len(x) == 0 || list.len(x) != list.len(y) {
+        return false
+    }
+    for i in 0u64 .. list.len(x) {
+        if x[i] != y[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn has(pattern: String, code: u32) -> bool {
+    in_ranges(class_ranges(pattern), code)
+}
+
+// Points read from Scripts.txt, PropList.txt, DerivedCoreProperties.txt and CaseFolding.txt
+// of Unicode 18.0.0.
+fn ucd_points() -> bool {
+    let theta = class_ranges("(?i)\\x{3F4}")
+    has("\\p{Greek}", 0x370) && has("\\p{Greek}", 0x37A) && !has("\\p{Greek}", 0x374) && has(
+        "\\p{Common}", 0x374) && has("\\p{sc=Unknown}", 0x378) && has("\\p{Latin}", 0x41) && has(
+        "\\p{Cyrillic}", 0x416) && has("\\p{Han}", 0x4E00) && has("\\p{Hiragana}", 0x3042) && has(
+        "\\p{Katakana}", 0x30A2) && has("\\p{Arabic}", 0x627) && has("\\p{Hebrew}", 0x5D0) && has(
+        "\\p{Dash}", 0x2015) && !has("\\p{Dash}", 0x2016) && has("\\p{Diacritic}", 0x374) && has(
+        "\\p{ASCII_Hex_Digit}", 0x66) && !has("\\p{ASCII_Hex_Digit}", 0x67) && has("\\p{ID_Start}",
+        0x2118) && !has("\\p{ID_Start}", 0x2E2F) && !has("\\p{ID_Start}", 0x5F) && has(
+        "\\p{ID_Continue}", 0x5F) && same_class("\\p{sc=Grek}", "\\p{Greek}") && same_class(
+        "\\p{is_General_Category : Lowercase-Letter}", "\\p{Ll}") && list.len(theta) == 8 &&
+        in_ranges(theta, 0x398) && in_ranges(theta, 0x3B8) && in_ranges(theta, 0x3D1) && in_ranges(
+        theta, 0x3F4)
+}
+
+/// RE-2. `\p` resolves every General_Category leaf and the Alphabetic, Lowercase,
+/// Uppercase and White_Space properties to the sets `std.char` holds on every scalar;
+/// scripts, other booleans, `K=V`/`!=` forms, loose names and case-folding classes give
+/// the members the Unicode 18.0.0 files list.
+@test
+fn re2_unicode_properties() -> Result[(), ()] {
+    holds(categories_agree() && agrees("\\p{L}", Letter) && agrees("\\p{N}", Numeric) && agrees(
+        "\\p{Assigned}", Assigned) && agrees("\\p{Any}", Every) && agrees_not("\\p{gc!=Nd}",
+        Decimal) && agrees("\\p{Alphabetic}", Alphabetic) && agrees_not("\\P{Alphabetic}",
+        Alphabetic) && agrees("\\p{Lowercase}", Lowercase) && agrees("\\p{Uppercase}", Uppercase) &&
+        agrees("\\p{White_Space}", WhiteSpace) && ucd_points())
 }
