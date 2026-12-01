@@ -1,0 +1,333 @@
+// A scalar class as a minimal acyclic byte automaton over its UTF-8 encodings, built
+// incrementally from the class's sorted byte rectangles (Daciuk et al., "Incremental
+// Construction of Minimal Acyclic Finite-State Automata", 2000). Shared lead bytes and
+// shared continuation tails are each stored once. The reverse automaton is the same
+// graph with every edge turned around, so both directions have the same node count.
+fn utf8_width(c: u64) -> u64 {
+    if c < 0x80 {
+        1
+    } else if c < 0x800 {
+        2
+    } else if c < 0x10000 {
+        3
+    } else {
+        4
+    }
+}
+
+fn byte_scalar(c: u64, n: u64, i: u64) -> u32 {
+    if n == 1 {
+        return int.narrow(c)
+    }
+    let shift = 6 * (n - i - 1)
+    if i == 0 {
+        let prefix: u64 = if n == 2 {
+            0xC0
+        } else if n == 3 {
+            0xE0
+        } else {
+            0xF0
+        }
+        return int.narrow(prefix | (c >> shift))
+    }
+    int.narrow(0x80 | ((c >> shift) & 63))
+}
+
+// A UTF-8 scalar interval is a sorted sequence of byte rectangles. Split where
+// the width changes or a partial low-bit range crosses a higher-bit boundary.
+// The source range pool already separates the surrogate interval. A rectangle is
+// single bytes, then at most one partial range, then full continuation ranges, so
+// two rectangles of one class agree on a leading byte range or are disjoint there.
+fn rectangle_end(lo: u64, hi: u64, n: u64) -> u64 {
+    let limit = if n == 1 {
+        0x7Fu64
+    } else if n == 2 {
+        0x7FFu64
+    } else if n == 3 {
+        0xFFFFu64
+    } else {
+        0x10FFFFu64
+    }
+    let mut end = if hi < limit {
+        hi
+    } else {
+        limit
+    }
+    let mut i: u64 = 1
+    while i < n {
+        let mask = (1u64 << (6 * i)) - 1
+        let lower = lo & (0xFFFFFFFF ^ mask)
+        let upper = end & (0xFFFFFFFF ^ mask)
+        if lower != upper {
+            if (lo & mask) != 0 {
+                end = lo | mask
+            } else if (end & mask) != mask {
+                end = upper - 1
+            }
+        }
+        i += 1
+    }
+    end
+}
+
+// The edge target that leaves the class: whatever follows it in the pattern.
+const DAG_ACCEPT: u32 = 0xFFFFFFFF
+
+// An open node holds at most one transition per byte value.
+const DAG_FANOUT: u64 = 256
+
+type DagNode: key {
+    offset: u32,
+    len: u32
+}
+
+// One class. Its forward nodes are nodes[forward .. forward + len], children before
+// parents and the root last. Its reverse nodes are nodes[reverse .. reverse + len]:
+// slot i turns around forward node forward + i, except the last slot, which is the
+// reverse root and holds the edges that entered DAG_ACCEPT. A sparse count is the
+// edges of the nodes that have more than one.
+type DagSet: key {
+    forward: u64,
+    reverse: u64,
+    len: u64,
+    forward_sparse: u64,
+    reverse_sparse: u64
+}
+
+// Compilation scratch for every non-ASCII class of one pattern, dropped before new
+// returns. cells hash-conses the nodes of the class being built: a cell names a node
+// by id + 1 and is live only when that node belongs to the current class.
+type DagPool {
+    nodes: List[DagNode],
+    edges: List[NfaEdge],
+    sets: List[DagSet],
+    cells: List[u32],
+    open: List[NfaEdge],
+    widest: u64
+}
+
+// The open path: node d has counts[d] finished transitions in open[d * DAG_FANOUT ..]
+// and, when d < depth, a pending byte range last[d] (lo | hi << 8) into node d + 1, or
+// into DAG_ACCEPT from the deepest.
+type DagPath: key {
+    counts: Inline[u64, 4],
+    last: Inline[u32, 4],
+    depth: u64,
+    base: u64,
+    sparse: u64
+}
+
+fn dag_pool() -> DagPool {
+    DagPool(nodes: list.new(), edges: list.new(), sets: list.new(), cells: list.new(),
+        open: list.new(), widest: 0)
+}
+
+fn dag_append(mut pool: DagPool, mut path: DagPath, d: u64, range: u32, target: u32) {
+    let at = d * DAG_FANOUT
+    let n = path.counts[d]
+    let lo = range & 255
+    let hi = range >> 8
+    if n != 0 {
+        let prev = pool.open[at + n - 1]
+        if prev.target == target && prev.hi + 1 == lo {
+            pool.open[at + n - 1] = NfaEdge(lo: prev.lo, hi, target)
+            return
+        }
+    }
+    pool.open[at + n] = NfaEdge(lo, hi, target)
+    path.counts[d] = n + 1
+}
+
+fn dag_hash(edges: List[NfaEdge], at: u64, n: u64) -> u64 {
+    let mut hash: u64 = 0xCBF29CE484222325
+    for i in at .. (at + n) {
+        let e = edges[i]
+        let word: u64 = int.widen(e.lo | (e.hi << 8))
+        let target: u64 = int.widen(e.target)
+        hash = int.wrapping_mul(hash ^ (word | (target << 16)), 0x100000001B3)
+    }
+    hash ^ (hash >> 29)
+}
+
+// Doubles the cell table and re-enters the current class's nodes.
+fn dag_grow(mut pool: DagPool, base: u64) {
+    let cap = if list.len(pool.cells) < 64 {
+        64u64
+    } else {
+        2 * list.len(pool.cells)
+    }
+    let mut cells: List[u32] = list.with_capacity(cap)
+    list.fill(mut cells, cap, 0)
+    for id in base .. list.len(pool.nodes) {
+        let entry = pool.nodes[id]
+        let mut slot = dag_hash(pool.edges, int.widen(entry.offset), int.widen(entry.len)) & (cap -
+            1)
+        while cells[slot] != 0 {
+            slot = (slot + 1) & (cap - 1)
+        }
+        cells[slot] = int.narrow(id + 1)
+    }
+    pool.cells = take cells
+}
+
+// Returns the node with open node d's transitions, adding it if the class has none.
+fn dag_intern(mut pool: DagPool, mut path: DagPath, d: u64) -> u32 {
+    let at = d * DAG_FANOUT
+    let n = path.counts[d]
+    if 2 * (list.len(pool.nodes) - path.base + 1) > list.len(pool.cells) {
+        dag_grow(mut pool, path.base)
+    }
+    let mask = list.len(pool.cells) - 1
+    let mut slot = dag_hash(pool.open, at, n) & mask
+    loop {
+        let cell: u64 = int.widen(pool.cells[slot])
+        if cell <= path.base {
+            break
+        }
+        let entry = pool.nodes[cell - 1]
+        let offset: u64 = int.widen(entry.offset)
+        let len: u64 = int.widen(entry.len)
+        if len == n {
+            let mut i: u64 = 0
+            while i < n && pool.edges[offset + i] == pool.open[at + i] {
+                i += 1
+            }
+            if i == n {
+                return int.narrow(cell - 1)
+            }
+        }
+        slot = (slot + 1) & mask
+    }
+    let id = list.len(pool.nodes)
+    list.push(mut pool.nodes, DagNode(offset: int.narrow(list.len(pool.edges)), len: int.narrow(n)))
+    for i in 0u64 .. n {
+        list.push(mut pool.edges, pool.open[at + i])
+    }
+    pool.cells[slot] = int.narrow(id + 1)
+    if n > 1 {
+        path.sparse += n
+    }
+    int.narrow(id)
+}
+
+// Finishes every open node below depth keep and turns node keep's pending range into
+// a transition to the finished subtree.
+fn dag_freeze(mut pool: DagPool, mut path: DagPath, keep: u64) {
+    let mut target = DAG_ACCEPT
+    let mut d = path.depth - 1
+    while d > keep {
+        dag_append(mut pool, mut path, d, path.last[d], target)
+        target = dag_intern(mut pool, mut path, d)
+        d -= 1
+    }
+    dag_append(mut pool, mut path, keep, path.last[keep], target)
+}
+
+// Adds one rectangle of n byte ranges. Rectangles arrive in scalar order.
+fn dag_add(mut pool: DagPool, mut path: DagPath, seq: Inline[u32, 4], n: u64) {
+    let mut shared: u64 = 0
+    while shared < path.depth && shared < n && path.last[shared] == seq[shared] {
+        shared += 1
+    }
+    if path.depth != 0 {
+        dag_freeze(mut pool, mut path, shared)
+    }
+    for i in shared .. n {
+        path.last[i] = seq[i]
+        if i > shared {
+            path.counts[i] = 0
+        }
+    }
+    path.depth = n
+}
+
+// Turns the edges of forward nodes base .. base + len around. Walking the forward
+// nodes in order leaves each reverse node's edges sorted by target and then by byte,
+// and the forward build already joined the adjacent ranges of one node pair.
+fn dag_reverse(mut pool: DagPool, base: u64, len: u64) -> (u64, u64) {
+    let reverse = list.len(pool.nodes)
+    let root = base + len - 1
+    for _ in 0u64 .. len {
+        list.push(mut pool.nodes, DagNode(offset: 0, len: 0))
+    }
+    let forward_edges = list.len(pool.edges)
+    let first: u64 = int.widen(pool.nodes[base].offset)
+    for i in first .. forward_edges {
+        let target = pool.edges[i].target
+        let slot = if target == DAG_ACCEPT {
+            reverse + len - 1
+        } else {
+            reverse + int.widen(target) - base
+        }
+        pool.nodes[slot].len += 1
+        list.push(mut pool.edges, NfaEdge(lo: 0, hi: 0, target: 0))
+    }
+    let mut at = forward_edges
+    let mut sparse: u64 = 0
+    for slot in reverse .. (reverse + len) {
+        let n: u64 = int.widen(pool.nodes[slot].len)
+        if n > 1 {
+            sparse += n
+        }
+        pool.nodes[slot] = DagNode(offset: int.narrow(at), len: 0)
+        at += n
+    }
+    for u in base .. (base + len) {
+        let entry = pool.nodes[u]
+        let offset: u64 = int.widen(entry.offset)
+        let back: u32 = if u == root {
+            DAG_ACCEPT
+        } else {
+            int.narrow(reverse + u - base)
+        }
+        for i in offset .. (offset + int.widen(entry.len)) {
+            let e = pool.edges[i]
+            let slot = if e.target == DAG_ACCEPT {
+                reverse + len - 1
+            } else {
+                reverse + int.widen(e.target) - base
+            }
+            let into = pool.nodes[slot]
+            pool.edges[int.widen(into.offset + into.len)] = NfaEdge(lo: e.lo, hi: e.hi,
+                target: back)
+            pool.nodes[slot].len = into.len + 1
+        }
+    }
+    (reverse, sparse)
+}
+
+// Builds the automata of the non-empty class ranges[2 * start .. 2 * end] and returns
+// its index in pool.sets.
+fn dag_build(mut pool: DagPool, ranges: List[u32], start: u64, end: u64) -> u64 {
+    if list.len(pool.open) == 0 {
+        let mut open: List[NfaEdge] = list.with_capacity(4 * DAG_FANOUT)
+        list.fill(mut open, 4 * DAG_FANOUT, NfaEdge(lo: 0, hi: 0, target: 0))
+        pool.open = take open
+    }
+    let base = list.len(pool.nodes)
+    let mut path = DagPath(counts: [0; 4], last: [0; 4], depth: 0, base, sparse: 0)
+    for i in start .. end {
+        let mut lo: u64 = int.widen(ranges[2 * i])
+        let hi: u64 = int.widen(ranges[2 * i + 1])
+        while lo <= hi {
+            let n = utf8_width(lo)
+            let last = rectangle_end(lo, hi, n)
+            let mut seq: Inline[u32, 4] =[0; 4]
+            for p in 0u64 .. n {
+                seq[p] = byte_scalar(lo, n, p) | (byte_scalar(last, n, p) << 8)
+            }
+            dag_add(mut pool, mut path, seq, n)
+            lo = last + 1
+        }
+    }
+    dag_freeze(mut pool, mut path, 0)
+    let _ = dag_intern(mut pool, mut path, 0)
+    let len = list.len(pool.nodes) - base
+    let (reverse, reverse_sparse) = dag_reverse(mut pool, base, len)
+    if len > pool.widest {
+        pool.widest = len
+    }
+    list.push(mut pool.sets, DagSet(forward: base, reverse, len, forward_sparse: path.sparse,
+        reverse_sparse))
+    list.len(pool.sets) - 1
+}

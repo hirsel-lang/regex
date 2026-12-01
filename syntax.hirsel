@@ -527,6 +527,25 @@ fn repetition(s: String, mut p: Parser) -> Result[(), Error] {
     Ok(())
 }
 
+// A look-around assertion. An Assert node and an AssertOp state hold its code.
+type AssertKind: key = StartLine | EndLine | StartText | EndText | WordBoundary | NotWordBoundary
+    | WordStart | WordEnd | WordStartHalf | WordEndHalf
+
+fn assert_kind(code: u64) -> AssertKind {
+    match code {
+        1 => StartLine,
+        2 => EndLine,
+        3 => StartText,
+        4 => EndText,
+        5 => WordBoundary,
+        6 => NotWordBoundary,
+        7 => WordStart,
+        8 => WordEnd,
+        9 => WordStartHalf,
+        _ => WordEndHalf,
+    }
+}
+
 const START_LINE: u64 = 1
 
 const END_LINE: u64 = 2

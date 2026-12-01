@@ -8,7 +8,7 @@ semantics of Rust's `regex` crate. The package is `hirsel.ai/regex@1`: pure Hirs
 
 ```hirsel
 let re = regex.new("(?<key>[a-z]+)=(?<value>[0-9]+)")?
-let mut cache = regex.cache(re, 0)
+let mut cache = regex.cache(re)
 let mut groups = regex.groups(re)
 let mut cursor = regex.cursor(0)
 while regex.next_captures(re, mut cache, text, mut cursor, mut groups) {
@@ -24,7 +24,8 @@ of the first syntax error, or `Error(TooBig(10485760))` when the compiled progra
 exceed the size limit. A `Regex` never changes after `new` and is `shareable`, so many
 tasks can search with one regex.
 
-Each search borrows a mutable `Cache` made for that regex by `cache(re, budget)`. Use
+Each search borrows a mutable `Cache` made for that regex by `cache(re)`, or by
+`cache_with_budget(re, budget)` when the caller chooses its size. Use
 `is_match` and `find` for one search from an offset, `captures` with a `Groups` for capture
 spans, `cursor` with `next` or `next_captures` to iterate, and `count` for the number of
 non-overlapping matches. Searches need no byte admission after the cache and groups are
@@ -44,7 +45,8 @@ syntax error. Pass the pattern that produced the error.
 
 ## Charges and steps
 
-`cache_bytes(re, budget)` is the exact size of a cache, so a caller can admit it ahead.
+`cache_bytes(re)` and `cache_bytes_with_budget(re, budget)` are the exact size of a
+cache, so a caller can admit it ahead.
 Compilation scratch is charged to the caller's limit and refuses with `Capacity`. Every
 call and loop inside the package takes a step, and a warm cache saves steps. See
 [SPEC.md](SPEC.md) for the full contract, rules RE-1 to RE-8.

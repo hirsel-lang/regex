@@ -1,0 +1,835 @@
+// The lazy DFA: one determinized state per set of NFA states, built on the first input
+// that reaches it and kept in the caller's Cache. Every transition is cached, for
+// ASCII and for each byte of a multi-byte scalar alike, in both directions.
+//
+// A transition is one u32. 0 is the dead state. 1 through 0x3FFF_FFFF is a live state.
+// Bit 31 marks a match at the offset the transition leaves. Bit 30 sends the search
+// loop to its slow path: with a live target it marks a return to the unanchored start,
+// where a prefilter can skip ahead, and the two largest values under bit 31 are a
+// transition not built yet and a byte the DFA cannot decide.
+const DFA_DEAD: u32 = 0
+
+const DFA_MATCH: u32 = 0x80000000
+
+const DFA_SPECIAL: u32 = 0x40000000
+
+const DFA_START: u32 = 0x40000000
+
+const DFA_QUIT: u32 = 0x7FFFFFFE
+
+const DFA_UNKNOWN: u32 = 0x7FFFFFFF
+
+const DFA_TARGET: u32 = 0x3FFFFFFF
+
+const DFA_LIVE_LIMIT: u64 = 0x3FFFFFFF
+
+const DFA_INPUT_END: u64 = 256
+
+// What a state knows about the byte beside it: the byte behind a forward state, the
+// byte ahead of a reverse one. A reverse state behind a continuation byte stands
+// inside a scalar, where no match may start; assertions read DFA_CONT as DFA_OTHER.
+const DFA_EDGE: u32 = 0
+
+const DFA_OTHER: u32 = 1
+
+const DFA_WORD: u32 = 2
+
+const DFA_LF: u32 = 3
+
+const DFA_CR: u32 = 4
+
+const DFA_CONT: u32 = 5
+
+// The second word of a key: the context, and whether the key is packed.
+const DFA_CONTEXT: u32 = 0xFF
+
+const DFA_PACKED: u32 = 0x100
+
+// The Cache header. Each direction has eight words at 0 (forward) and 8 (reverse):
+// states in the table, key arena units in use, clears in the thrashing window (at most
+// 3), states built and input bytes seen since the last clear, searches still to skip,
+// and the backoff exponent. Two counters follow, then six start states per direction.
+const HEADER_WORDS: u64 = 32
+
+const H_USED: u64 = 0
+
+const H_ARENA: u64 = 1
+
+const H_CLEARS: u64 = 2
+
+const H_BUILT: u64 = 3
+
+const H_SEEN_LO: u64 = 4
+
+const H_SEEN_HI: u64 = 5
+
+const H_COOLDOWN: u64 = 6
+
+const H_BACKOFF: u64 = 7
+
+// Transitions built, and searches handed to the PikeVM, over the Cache's life.
+const H_MISSES: u64 = 16
+
+const H_FALLBACKS: u64 = 17
+
+const MAX_BACKOFF: u32 = 6
+
+type DfaLayout: key {
+    header: u64,
+    starts: u64,
+    states: u64,
+    columns: u64,
+    transitions: u64,
+    spans: u64,
+    hash: u64,
+    keys: u64,
+    scratch: u64,
+    width: u64,
+    has_look: bool,
+    quit: bool,
+    start_bit: u32,
+    start_entry: u32,
+    reverse: bool,
+}
+
+fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
+    let nf = list.len(re.forward)
+    let nr = list.len(re.reverse)
+    let s = c.slices.states
+    let columns = re.class_count + 1
+    let table = s * (columns + 20)
+    let base = if reverse {
+        HEADER_WORDS + table
+    } else {
+        HEADER_WORDS
+    }
+    let scratch = HEADER_WORDS + 2 * table
+    DfaLayout(
+        header: if reverse {
+            8
+        } else {
+            0
+        },
+        starts: if reverse {
+            24
+        } else {
+            18
+        },
+        states: s,
+        columns,
+        transitions: base,
+        spans: base + s * columns,
+        hash: base + s * (columns + 2),
+        keys: base + s * (columns + 4),
+        scratch: if reverse {
+            scratch + 3 * nf
+        } else {
+            scratch
+        },
+        width: if reverse {
+            nr
+        } else {
+            nf
+        },
+        has_look: re.has_look,
+        quit: re.quit_non_ascii,
+        start_bit: if !reverse && scans_prefix(re.pref_plan.kind) {
+            DFA_START
+        } else {
+            0
+        },
+        start_entry: int.narrow(re.start),
+        reverse,
+    )
+}
+
+fn dfa_misses(c: Cache) -> u32 {
+    c.work[H_MISSES]
+}
+
+fn dfa_fallbacks(c: Cache) -> u32 {
+    c.work[H_FALLBACKS]
+}
+
+fn dfa_context(ch: u64) -> u32 {
+    if ch == DFA_INPUT_END {
+        return DFA_EDGE
+    }
+    if ch == 10 {
+        return DFA_LF
+    }
+    if ch == 13 {
+        return DFA_CR
+    }
+    if ascii_word(int.narrow(ch)) {
+        return DFA_WORD
+    }
+    DFA_OTHER
+}
+
+// The context a state takes from the byte ch it stands beside.
+fn dfa_beside(d: DfaLayout, ch: u64) -> u32 {
+    if d.reverse && (ch & 0xC0) == 0x80 {
+        DFA_CONT
+    } else if d.has_look {
+        dfa_context(ch)
+    } else {
+        DFA_EDGE
+    }
+}
+
+fn dfa_look(kind: AssertKind, mode: u64, left: u32, right: u32) -> bool {
+    if kind == StartText {
+        return left == DFA_EDGE
+    }
+    if kind == EndText {
+        return right == DFA_EDGE
+    }
+    if kind == StartLine || kind == EndLine {
+        let crlf = (mode & CRLF) != 0
+        let lines = (mode & MULTILINE) != 0
+        if kind == StartLine {
+            return left == DFA_EDGE || (lines && (left == DFA_LF || (crlf && left == DFA_CR &&
+                right != DFA_LF)))
+        }
+        return right == DFA_EDGE || (lines && ((right == DFA_LF && (!crlf || left != DFA_CR)) ||
+            (crlf && right == DFA_CR)))
+    }
+    word_assertion(kind, left == DFA_WORD, right == DFA_WORD)
+}
+
+fn dfa_hash_step(hash: u64, word: u32) -> u64 {
+    let x: u64 = int.widen(word)
+    int.wrapping_mul(hash ^ x, 0x100000001B3)
+}
+
+fn dfa_key_hash(work: List[u32], base: u64, len: u64, context: u32) -> u64 {
+    let mut hash = dfa_hash_step(0xCBF29CE484222325, context)
+    for i in 0u64 .. len {
+        hash = dfa_hash_step(hash, work[base + i])
+    }
+    hash
+}
+
+// A state is named two ways. Its index is one-based and orders spans, hash
+// cells and keys. Its id, the value held in transitions, starts and tagged
+// edges, is index * columns: the offset of its transition row plus one row,
+// so the search loop steps with `transitions - columns + id + class` and no
+// multiply (regex-automata premultiplies its lazy DFA ids the same way).
+// DFA_DEAD stays 0.
+fn dfa_id(d: DfaLayout, index: u64) -> u32 {
+    int.narrow(index * d.columns)
+}
+
+fn dfa_index(d: DfaLayout, id: u32) -> u64 {
+    let wide: u64 = int.widen(id)
+    wide / d.columns
+}
+
+fn dfa_row(d: DfaLayout, id: u32) -> u64 {
+    let wide: u64 = int.widen(id)
+    d.transitions + (wide - d.columns)
+}
+
+fn dfa_key(work: List[u32], d: DfaLayout, id: u32) -> u64 {
+    let offset: u64 = int.widen(work[d.spans + 2 * (dfa_index(d, id) - 1)])
+    d.keys + 8 * offset
+}
+
+// A hash cell is current only when the corresponding state's backlink
+// points here. Resetting the used length invalidates all old cells.
+fn dfa_slot(work: List[u32], d: DfaLayout, used: u64, base: u64, len: u64, context: u32) -> (u64,
+    u32) {
+    let slots = 2 * d.states
+    let mut slot = dfa_key_hash(work, base, len, context) % slots
+    // A full probe window clears the hash section. Bounded probes keep
+    // the cost of building a state linear in its NFA key size.
+    for _ in 0u64 .. 16 {
+        let candidate = work[d.hash + slot]
+        let id: u64 = int.widen(candidate)
+        if id == 0 || id > used || work[d.spans + 2 * (id - 1) + 1] != int.narrow(slot) {
+            return (slot, DFA_DEAD)
+        }
+        let offset: u64 = int.widen(work[d.spans + 2 * (id - 1)])
+        let key = d.keys + 8 * offset
+        if work[key] == int.narrow(len) && work[key + 1] == context {
+            let mut i: u64 = 0
+            while i < len && work[key + 2 + i] == work[base + i] {
+                i += 1
+            }
+            if i == len {
+                return (slot, dfa_id(d, id))
+            }
+        }
+        slot += 1
+        if slot == slots {
+            slot = 0
+        }
+    }
+    (slots, DFA_DEAD)
+}
+
+fn dfa_key_units(len: u64) -> u64 {
+    (len + 9) / 8
+}
+
+fn dfa_add(mut work: List[u32], d: DfaLayout, start: u64, len: u64, context: u32, slot: u64) ->
+    u32 {
+    let used: u64 = int.widen(work[d.header + H_USED])
+    let arena_at: u64 = int.widen(work[d.header + H_ARENA])
+    let key = d.keys + 8 * arena_at
+    work[key] = int.narrow(len)
+    work[key + 1] = context
+    // Clear may move a retained key toward the start of the same arena.
+    for i in 0u64 .. len {
+        work[key + 2 + i] = work[start + i]
+    }
+    let id: u32 = int.narrow(used + 1)
+    work[d.spans + 2 * used] = int.narrow(arena_at)
+    work[d.spans + 2 * used + 1] = int.narrow(slot)
+    work[d.hash + slot] = id
+    work[d.header + H_USED] = id
+    work[d.header + H_ARENA] = int.narrow(arena_at + dfa_key_units(len))
+    work[d.header + H_BUILT] += 1
+    for c in 0u64 .. d.columns {
+        work[d.transitions + used * d.columns + c] = DFA_UNKNOWN
+    }
+    dfa_id(d, used + 1)
+}
+
+fn dfa_seen_bytes(work: List[u32], d: DfaLayout) -> u64 {
+    let hi: u64 = int.widen(work[d.header + H_SEEN_HI])
+    let lo: u64 = int.widen(work[d.header + H_SEEN_LO])
+    (hi << 32) | lo
+}
+
+fn dfa_bytes(mut work: List[u32], d: DfaLayout, n: u64) {
+    let total = int.saturating_add(dfa_seen_bytes(work, d), n)
+    work[d.header + H_SEEN_HI] = int.narrow(total >> 32)
+    work[d.header + H_SEEN_LO] = int.truncate(total)
+}
+
+// Forgets every state. clears is the new thrashing window.
+fn dfa_empty(mut work: List[u32], d: DfaLayout, clears: u32) {
+    work[d.header + H_USED] = 0
+    work[d.header + H_ARENA] = 0
+    work[d.header + H_CLEARS] = clears
+    work[d.header + H_BUILT] = 0
+    work[d.header + H_SEEN_LO] = 0
+    work[d.header + H_SEEN_HI] = 0
+    for i in 0u64 .. 6 {
+        work[d.starts + i] = 0
+    }
+}
+
+// Makes room for a key of next_units by forgetting every state but keep. It refuses
+// when the table is thrashing, three clears with fewer than ten input bytes for each
+// state built since the last, or when keep and the new key cannot share the arena.
+fn dfa_clear(mut work: List[u32], d: DfaLayout, keep: u32, next_units: u64) -> bool {
+    let clears = work[d.header + H_CLEARS]
+    let built: u64 = int.widen(work[d.header + H_BUILT])
+    if clears == 3 && dfa_seen_bytes(work, d) < 10 * built {
+        return false
+    }
+    let mut old: u64 = 0
+    let mut len: u64 = 0
+    let has_key = keep != DFA_DEAD
+    if has_key {
+        old = dfa_key(work, d, keep)
+        len = int.widen(work[old])
+        if dfa_key_units(len) + next_units > 2 * d.states {
+            return false
+        }
+    }
+    dfa_empty(mut work, d, if clears < 3 {
+        clears + 1
+    } else {
+        clears
+    })
+    if has_key {
+        let context = work[old + 1]
+        let (slot, _) = dfa_slot(work, d, 0, old + 2, len, context)
+        let _ = dfa_add(mut work, d, old + 2, len, context, slot)
+    }
+    true
+}
+
+// Returns the state for the key at base, building it if the table lacks it, with the
+// id of from, which a clear renumbers. When the key cannot be kept, the answer is
+// DFA_UNKNOWN: the table is left empty and usable, and the direction sits out a number
+// of searches that doubles each time this happens before a search completes healthily.
+fn dfa_intern(mut work: List[u32], d: DfaLayout, from: u32, base: u64, len: u64, context: u32,
+    mut clears: u64) -> (u32, u32) {
+    let units = dfa_key_units(len)
+    if units <= 2 * d.states {
+        let used: u64 = int.widen(work[d.header + H_USED])
+        let (slot, known) = dfa_slot(work, d, used, base, len, context)
+        if known != DFA_DEAD {
+            return (from, known)
+        }
+        let key_end: u64 = int.widen(work[d.header + H_ARENA])
+        if used + 1 < d.states && slot != 2 * d.states && key_end + units <= 2 * d.states {
+            return (from, dfa_add(mut work, d, base, len, context, slot))
+        }
+        if dfa_clear(mut work, d, from, units) {
+            clears += 1
+            let remaining: u64 = if from == DFA_DEAD {
+                0
+            } else {
+                1
+            }
+            let (cleared_slot, _) = dfa_slot(work, d, remaining, base, len, context)
+            return (dfa_id(d, remaining), dfa_add(mut work, d, base, len, context, cleared_slot))
+        }
+    }
+    dfa_empty(mut work, d, 0)
+    let shift = work[d.header + H_BACKOFF]
+    let backoff = if shift < MAX_BACKOFF {
+        shift + 1
+    } else {
+        shift
+    }
+    work[d.header + H_BACKOFF] = backoff
+    work[d.header + H_COOLDOWN] = 1 << (backoff - 1)
+    (from, DFA_UNKNOWN)
+}
+
+fn dfa_start(mut work: List[u32], d: DfaLayout, entry: u64, ch: u64, ordinary: bool,
+    mut clears: u64) -> u32 {
+    let context = dfa_beside(d, ch)
+    // Without look assertions, the anchored prefilter entry can use an
+    // otherwise unused context slot. There is one such entry per direction.
+    let kind: u64 = if !d.has_look && !ordinary {
+        1
+    } else {
+        int.widen(context)
+    }
+    let remember = (ordinary || !d.has_look) && context != DFA_CONT
+    if remember {
+        let stored = work[d.starts + kind]
+        if stored != 0 {
+            return stored
+        }
+    }
+    work[d.scratch] = int.narrow(entry)
+    let (_, start) = dfa_intern(mut work, d, DFA_DEAD, d.scratch, 1, context, mut clears)
+    if remember && start != DFA_UNKNOWN {
+        work[d.starts + kind] = start
+    }
+    start
+}
+
+type DfaVisit: key {
+    len_out: u64,
+    matched: bool,
+}
+
+// Appends target to the next key unless it is there already.
+fn dfa_reach(mut work: List[u32], d: DfaLayout, len_out: u64, target: u32) -> u64 {
+    let cell = d.scratch + d.width + int.widen(target)
+    let visit = work[cell]
+    if (visit & 2) != 0 {
+        return len_out
+    }
+    work[cell] = visit | 2
+    work[d.scratch + len_out] = target
+    len_out + 1
+}
+
+// Follows the epsilon closure of one state of a key and steps each consuming state it
+// reaches over ch. It answers true when the walk is over: a forward walk stops at the
+// first match, because leftmost-first drops every thread after it.
+fn dfa_follow(
+    program: List[NfaState],
+    edges: List[NfaEdge],
+    mut work: List[u32],
+    d: DfaLayout,
+    seed: u32,
+    ch: u64,
+    left: u32,
+    right: u32,
+    valid: bool,
+    mut visit: DfaVisit,
+) -> bool {
+    let seen = d.scratch + d.width
+    let stack = seen + d.width
+    let unit: u32 = int.truncate(ch)
+    let mut filled: u64 = 1
+    work[stack] = seed
+    while filled != 0 {
+        filled -= 1
+        let mut state: u64 = int.widen(work[stack + filled])
+        loop {
+            let marks = work[seen + state]
+            if (marks & 1) != 0 {
+                break
+            }
+            work[seen + state] = marks | 1
+            let inst = program[state]
+            let op = inst.op
+            if op == SplitOp {
+                work[stack + filled] = inst.b
+                filled += 1
+                state = int.widen(inst.a)
+            } else if op == SaveOp {
+                state = int.widen(inst.b)
+            } else if op == AssertOp && dfa_look(assert_kind(int.widen(inst.a)), int.widen(inst.b),
+                left, right) {
+                state = int.widen(inst.c)
+            } else {
+                if op == MatchOp && valid {
+                    visit.matched = true
+                    if !d.reverse {
+                        return true
+                    }
+                } else if ch == DFA_INPUT_END {} else if op == ByteOp {
+                    if (inst.a & 255) <= unit && unit <= (inst.a >> 8) {
+                        visit.len_out = dfa_reach(mut work, d, visit.len_out, inst.b)
+                    }
+                } else if op == SparseOp {
+                    let first: u64 = int.widen(inst.a)
+                    for j in first .. (first + int.widen(inst.b)) {
+                        let edge = edges[j]
+                        if edge.lo <= unit && unit <= edge.hi {
+                            visit.len_out = dfa_reach(mut work, d, visit.len_out, edge.target)
+                            // Only a reverse class has edges that overlap.
+                            if !d.reverse {
+                                break
+                            }
+                        }
+                    }
+                }
+                break
+            }
+        }
+    }
+    false
+}
+
+// Steps the key at work[key .. key + len] over ch, leaving the next key's states in
+// the scratch. A key lists its NFA states in priority order, or, when packed, holds one
+// bit for each. valid says whether a match may be reported here, which is false inside
+// a scalar.
+fn dfa_walk(
+    program: List[NfaState],
+    edges: List[NfaEdge],
+    mut work: List[u32],
+    d: DfaLayout,
+    key: u64,
+    len: u64,
+    packed: bool,
+    ch: u64,
+    left: u32,
+    right: u32,
+    valid: bool,
+) -> DfaVisit {
+    let seen = d.scratch + d.width
+    for i in 0u64 .. d.width {
+        work[seen + i] = 0
+    }
+    let mut visit = DfaVisit(len_out: 0, matched: false)
+    if packed {
+        for word in 0u64 .. len {
+            let mut bits = work[key + word]
+            let mut seed: u32 = int.narrow(32 * word)
+            while bits != 0 {
+                if (bits & 1) != 0 {
+                    let _ = dfa_follow(program, edges, mut work, d, seed, ch, left, right, valid,
+                        mut visit)
+                }
+                bits = bits >> 1
+                seed += 1
+            }
+        }
+        return visit
+    }
+    for i in 0u64 .. len {
+        let seed = work[key + i]
+        if dfa_follow(program, edges, mut work, d, seed, ch, left, right, valid, mut visit) {
+            break
+        }
+    }
+    visit
+}
+
+// A reverse key has no priority order, so one with more states than a bit for every
+// reverse NFA state takes is stored as those bits. The states of a class's reversed
+// byte automaton that share a last byte make such keys.
+fn dfa_pack(mut work: List[u32], d: DfaLayout, len_out: u64) -> u64 {
+    let words = (d.width + 31) / 32
+    if !d.reverse || len_out <= words {
+        return 0
+    }
+    let bits = d.scratch + 2 * d.width
+    for i in 0u64 .. words {
+        work[bits + i] = 0
+    }
+    for i in 0u64 .. len_out {
+        let state: u64 = int.widen(work[d.scratch + i])
+        let bit: u32 = 1
+        let shift: u32 = int.narrow(state % 32)
+        work[bits + state / 32] |= bit << shift
+    }
+    for i in 0u64 .. words {
+        work[d.scratch + i] = work[bits + i]
+    }
+    words
+}
+
+// Builds and caches the transition of state over the bytes of class col, of which ch
+// is one. Whether a match may be reported is the same for every byte of the class: a
+// forward state stands at a scalar boundary unless ch is a continuation byte, and a
+// reverse state unless the byte it last consumed was one.
+fn dfa_transition(
+    program: List[NfaState],
+    edges: List[NfaEdge],
+    mut work: List[u32],
+    d: DfaLayout,
+    state: u32,
+    col: u64,
+    ch: u64,
+    mut clears: u64,
+) -> u32 {
+    work[H_MISSES] = int.wrapping_add(work[H_MISSES], 1)
+    if d.quit && ch >= 128 && ch != DFA_INPUT_END {
+        work[dfa_row(d, state) + col] = DFA_QUIT
+        return DFA_QUIT
+    }
+    let key = dfa_key(work, d, state)
+    let len: u64 = int.widen(work[key])
+    let behind = work[key + 1] & DFA_CONTEXT
+    let packed = (work[key + 1] & DFA_PACKED) != 0
+    let ahead = dfa_beside(d, ch)
+    let at_boundary = if d.reverse {
+        behind != DFA_CONT
+    } else {
+        (ch & 0xC0) != 0x80
+    }
+    let (left, right) = if d.reverse {
+        (ahead, behind)
+    } else {
+        (behind, ahead)
+    }
+    let found = dfa_walk(program, edges, mut work, d, key + 2, len, packed, ch, left, right,
+        at_boundary)
+    let start_tag = if d.start_bit != 0 && found.len_out == 1 && work[d.scratch] == d.start_entry {
+        d.start_bit
+    } else {
+        0
+    }
+    let (from, target) = if found.len_out == 0 {
+        (state, DFA_DEAD)
+    } else {
+        let words = dfa_pack(mut work, d, found.len_out)
+        if words == 0 {
+            dfa_intern(mut work, d, state, d.scratch, found.len_out, ahead, mut clears)
+        } else {
+            dfa_intern(mut work, d, state, d.scratch, words, ahead | DFA_PACKED, mut clears)
+        }
+    }
+    if target == DFA_UNKNOWN {
+        return DFA_UNKNOWN
+    }
+    let edge = if found.matched {
+        target | DFA_MATCH | start_tag
+    } else {
+        target | start_tag
+    }
+    work[dfa_row(d, from) + col] = edge
+    edge
+}
+
+type Half: key = Found(u64) | Missing | Retry
+
+type DfaQuery: key {
+    begin: u64,
+    limit: u64,
+    entry: u64,
+    ordinary_entry: bool,
+    skip_enabled: bool,
+}
+
+type DfaRun: key {
+    half: Half,
+    stopped_at: u64,
+}
+
+fn dfa_initial_byte(data: Bytes, width: u64, pos: u64, reverse: bool) -> u64 {
+    if reverse {
+        if pos == width {
+            DFA_INPUT_END
+        } else {
+            int.widen(data[pos])
+        }
+    } else if pos == 0 {
+        DFA_INPUT_END
+    } else {
+        int.widen(data[pos - 1])
+    }
+}
+
+// Hands the search to the PikeVM.
+fn dfa_retry(mut work: List[u32], pos: u64) -> DfaRun {
+    work[H_FALLBACKS] = int.wrapping_add(work[H_FALLBACKS], 1)
+    DfaRun(half: Retry, stopped_at: pos)
+}
+
+// Runs one direction from query.begin to query.limit and reports the last offset a
+// match was seen at: the end of the leftmost-first match forward, its start in reverse.
+fn dfa_search(re: Regex, program: List[NfaState], mut work: List[u32], d: DfaLayout,
+    query: DfaQuery, s: String) -> DfaRun {
+    let data = string.as_bytes(s)
+    let width = list.len(data)
+    let reverse = d.reverse
+    let mut pos = query.begin
+    let cooldown = work[d.header + H_COOLDOWN]
+    if cooldown != 0 {
+        work[d.header + H_COOLDOWN] = cooldown - 1
+        return dfa_retry(mut work, pos)
+    }
+    let skip_enabled = query.skip_enabled && d.start_bit != 0
+    let mut behind = dfa_initial_byte(data, width, pos, reverse)
+    if d.quit && behind >= 128 && behind != DFA_INPUT_END {
+        return dfa_retry(mut work, pos)
+    }
+    let mut clears: u64 = 0
+    let mut state = dfa_start(mut work, d, query.entry, behind, query.ordinary_entry, mut clears)
+    if state == DFA_UNKNOWN {
+        return dfa_retry(mut work, pos)
+    }
+    let mut matched: Option[u64] = None
+    let mut at_start = skip_enabled && query.entry == re.start
+    let mut scanned: u64 = 0
+    loop {
+        if at_start {
+            match prefilter_at(data, re.prefilter, re.pref_plan, pos) {
+                None => {
+                    scanned += width - pos
+                    pos = width
+                    break
+                },
+                Some(hit) => {
+                    if hit != pos {
+                        scanned += hit - pos
+                        pos = hit
+                        if d.has_look {
+                            behind = dfa_initial_byte(data, width, pos, false)
+                            dfa_bytes(mut work, d, scanned)
+                            scanned = 0
+                            if d.quit && behind >= 128 && behind != DFA_INPUT_END {
+                                return dfa_retry(mut work, pos)
+                            }
+                            state = dfa_start(mut work, d, query.entry, behind, true, mut clears)
+                            if state == DFA_UNKNOWN {
+                                return dfa_retry(mut work, pos)
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        // Follow cached transitions between live states, recording matches. Anything
+        // else, and the byte at the limit, goes through the step below.
+        let begin = pos
+        if reverse {
+            while pos > query.limit {
+                let col: u64 = int.widen(re.class_map[data[pos - 1]])
+                let edge = work[dfa_row(d, state) + col]
+                if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
+                    state = edge
+                } else if (edge & (DFA_MATCH | DFA_SPECIAL)) == DFA_MATCH && edge != DFA_MATCH {
+                    matched = Some(pos)
+                    state = edge ^ DFA_MATCH
+                } else {
+                    break
+                }
+                pos -= 1
+            }
+            scanned += begin - pos
+        } else {
+            while pos < query.limit {
+                let col: u64 = int.widen(re.class_map[data[pos]])
+                let edge = work[dfa_row(d, state) + col]
+                if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
+                    state = edge
+                } else if (edge & (DFA_MATCH | DFA_SPECIAL)) == DFA_MATCH && edge != DFA_MATCH {
+                    matched = Some(pos)
+                    state = edge ^ DFA_MATCH
+                } else {
+                    break
+                }
+                pos += 1
+            }
+            scanned += pos - begin
+        }
+        let ch: u64 = if reverse {
+            if pos == 0 {
+                DFA_INPUT_END
+            } else {
+                int.widen(data[pos - 1])
+            }
+        } else if pos == width {
+            DFA_INPUT_END
+        } else {
+            int.widen(data[pos])
+        }
+        let col: u64 = if ch == DFA_INPUT_END {
+            d.columns - 1
+        } else {
+            int.widen(re.class_map[ch])
+        }
+        let mut edge = work[dfa_row(d, state) + col]
+        if edge == DFA_UNKNOWN {
+            dfa_bytes(mut work, d, scanned)
+            scanned = 0
+            edge = dfa_transition(program, re.edges, mut work, d, state, col, ch, mut clears)
+            if edge == DFA_UNKNOWN {
+                return dfa_retry(mut work, pos)
+            }
+        }
+        if edge == DFA_QUIT {
+            dfa_bytes(mut work, d, scanned)
+            return dfa_retry(mut work, pos)
+        }
+        if (edge & DFA_MATCH) != 0 {
+            matched = Some(pos)
+        }
+        state = edge & DFA_TARGET
+        if pos == query.limit || state == DFA_DEAD {
+            break
+        }
+        at_start = skip_enabled && (edge & DFA_START) != 0
+        pos = if reverse {
+            pos - 1
+        } else {
+            pos + 1
+        }
+        scanned += 1
+    }
+    dfa_bytes(mut work, d, scanned)
+    if work[d.header + H_BACKOFF] != 0 {
+        let built: u64 = int.widen(work[d.header + H_BUILT])
+        if clears == 0 || dfa_seen_bytes(work, d) >= 4 * built {
+            work[d.header + H_BACKOFF] = 0
+        }
+    }
+    let half = match matched {
+        Some(at) => Found(at),
+        None => Missing,
+    }
+    DfaRun(half, stopped_at: pos)
+}
+
+fn forward_end(re: Regex, mut c: Cache, s: String, at: u64) -> Half {
+    let d = dfa_layout(re, c, false)
+    let q = DfaQuery(begin: at, limit: string.byte_len(s), entry: re.start, ordinary_entry: true,
+        skip_enabled: true)
+    dfa_search(re, re.forward, mut c.work, d, q, s).half
+}
+
+fn reverse_start(re: Regex, mut c: Cache, s: String, end: u64, limit: u64) -> Half {
+    let d = dfa_layout(re, c, true)
+    let q = DfaQuery(begin: end, limit, entry: re.reverse_start, ordinary_entry: true,
+        skip_enabled: false)
+    dfa_search(re, re.reverse, mut c.work, d, q, s).half
+}

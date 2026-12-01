@@ -1,0 +1,311 @@
+const ABSENT: u64 = 0xFFFFFFFFFFFFFFFF
+
+fn read_slot(work: List[u32], i: u64) -> u64 {
+    let lo: u64 = int.widen(work[i])
+    let hi: u64 = int.widen(work[i + 1])
+    (hi << 32) | lo
+}
+
+fn store_slot(mut work: List[u32], i: u64, value: u64) {
+    work[i] = int.narrow(value & OFFSET_LIMIT)
+    work[i + 1] = int.narrow(value >> 32)
+}
+
+fn copy_slots(mut work: List[u32], dest: u64, src: u64, slots: u64) {
+    let mut i: u64 = 0
+    while i < 2 * slots {
+        work[dest + i] = work[src + i]
+        i += 1
+    }
+}
+
+fn clear_slots(mut work: List[u32], first: u64, slots: u64) {
+    let mut i: u64 = 0
+    while i < 2 * slots {
+        work[first + i] = 0xFFFFFFFF
+        i += 1
+    }
+}
+
+fn boundary(s: String, at: u64) -> bool {
+    at == string.byte_len(s) || (byte(s, at) & 0xC0) != 0x80
+}
+
+fn ascii_word(c: u8) -> bool {
+    int.is_ascii_alpha(c) || int.is_ascii_digit(c) || c == b'_'
+}
+
+fn unicode_word(s: String, at: u64) -> bool {
+    match string.next_scalar(s, at) {
+        Some((c, _)) => word_char(c),
+        None => false,
+    }
+}
+
+// \w under Unicode: Alphabetic, Mark, Decimal_Number, Connector_Punctuation and
+// Join_Control (UTS #18 Annex C), the set UCD_TABLE_PERL_WORD stores.
+fn word_char(c: char) -> bool {
+    if char.is_alphabetic(c) || c == '\u{200c}' || c == '\u{200d}' {
+        return true
+    }
+    match char.category(c) {
+        Mn => true,
+        Mc => true,
+        Me => true,
+        Nd => true,
+        Pc => true,
+        _ => false,
+    }
+}
+
+// A word assertion between a scalar that is (left) or is not a word scalar and the
+// next (right); the ends of the text are not word scalars.
+fn word_assertion(kind: AssertKind, left: bool, right: bool) -> bool {
+    match kind {
+        WordBoundary => left != right,
+        NotWordBoundary => left == right,
+        WordStart => !left && right,
+        WordEnd => left && !right,
+        WordStartHalf => !left,
+        _ => !right,
+    }
+}
+
+// Whether an assertion holds at byte offset at of s. Unicode word assertions decode the
+// scalars on both sides and fail inside a scalar.
+fn assertion(kind: AssertKind, mode: u64, s: String, at: u64) -> bool {
+    let width = string.byte_len(s)
+    if kind == StartText {
+        return at == 0
+    }
+    if kind == EndText {
+        return at == width
+    }
+    let prev: u8 = if at != 0 {
+        byte(s, at - 1)
+    } else {
+        0
+    }
+    let successor: u8 = if at != width {
+        byte(s, at)
+    } else {
+        0
+    }
+    if kind == StartLine || kind == EndLine {
+        let crlf = (mode & CRLF) != 0
+        let lines = (mode & MULTILINE) != 0
+        if kind == StartLine {
+            return at == 0 || (lines && (prev == 10 || (crlf && prev == 13 && successor != 10)))
+        }
+        return at == width || (lines && ((successor == 10 && (!crlf || prev != 13)) || (crlf &&
+            successor == 13)))
+    }
+    let mut left = ascii_word(prev)
+    let mut right = ascii_word(successor)
+    if (mode & UNICODE) != 0 {
+        if !boundary(s, at) {
+            return false
+        }
+        if at != 0 {
+            let mut before = at - 1
+            while !boundary(s, before) {
+                before -= 1
+            }
+            left = unicode_word(s, before)
+        }
+        if at != width {
+            right = unicode_word(s, at)
+        }
+    }
+    word_assertion(kind, left, right)
+}
+
+type Frontier: key {
+    offset: u64,
+    extent: u64,
+    ready: u64
+}
+
+fn slot_row(f: Frontier, capacity: u64, slots: u64, rank: u64) -> u64 {
+    f.offset + 2 * capacity + 2 * slots * rank
+}
+
+type Pike: key {
+    width: u64,
+    slots: u64,
+    row: u64,
+    saved: u64,
+    stack: u64
+}
+
+fn pike_config(re: Regex, c: Cache, groups_wanted: u64) -> Pike {
+    Pike(width: list.len(re.forward), slots: 2 * groups_wanted, row: c.slices.row,
+        saved: c.slices.saved, stack: c.slices.stack)
+}
+
+fn closure(re: Regex, flow: Pike, mut work: List[u32], mut into: Frontier, s: String, at: u64,
+    entry: u64) {
+    let mut filled: u64 = 1
+    work[flow.stack] = 0
+    work[flow.stack + 1] = int.narrow(entry)
+    while filled != 0 {
+        filled -= 1
+        let head = flow.stack + 4 * filled
+        let mode = work[head]
+        if mode != 0 {
+            let hi: u64 = int.widen(mode - 1)
+            let lo: u64 = int.widen(work[head + 1])
+            let value = read_slot(work, head + 2)
+            store_slot(mut work, flow.row + 2 * ((hi << 32) | lo), value)
+        } else {
+            let mut state: u64 = int.widen(work[head + 1])
+            loop {
+                let rank: u64 = int.widen(work[into.offset + flow.width + state])
+                let id: u32 = int.narrow(state)
+                if rank < into.extent && work[into.offset + rank] == id {
+                    break
+                }
+                let inst = re.forward[state]
+                let op = inst.op
+                let left: u64 = int.widen(inst.a)
+                let right: u64 = int.widen(inst.b)
+                let third: u64 = int.widen(inst.c)
+                if op == ByteOp || op == SparseOp || op == MatchOp {
+                    // Keep consuming and match states first in priority order.
+                    // The remaining dense entries deduplicate epsilon paths.
+                    let position = into.ready
+                    if position < into.extent {
+                        let displaced = work[into.offset + position]
+                        let displaced_id: u64 = int.widen(displaced)
+                        work[into.offset + into.extent] = displaced
+                        work[into.offset + flow.width + displaced_id] = int.narrow(into.extent)
+                    }
+                    work[into.offset + position] = id
+                    work[into.offset + flow.width + state] = int.narrow(position)
+                    into.ready += 1
+                    into.extent += 1
+                    copy_slots(mut work, slot_row(into, flow.width, flow.slots, position), flow.row,
+                        flow.slots)
+                    break
+                }
+                work[into.offset + into.extent] = id
+                work[into.offset + flow.width + state] = int.narrow(into.extent)
+                into.extent += 1
+                if op == SplitOp {
+                    let pending = flow.stack + 4 * filled
+                    work[pending] = 0
+                    work[pending + 1] = int.narrow(right)
+                    filled += 1
+                    state = left
+                } else if op == SaveOp {
+                    let slot = 2 * left + third
+                    if slot < flow.slots {
+                        let pending = flow.stack + 4 * filled
+                        work[pending] = int.narrow((slot >> 32) + 1)
+                        work[pending + 1] = int.narrow(slot & OFFSET_LIMIT)
+                        let old = read_slot(work, flow.row + 2 * slot)
+                        store_slot(mut work, pending + 2, old)
+                        store_slot(mut work, flow.row + 2 * slot, at)
+                        filled += 1
+                    }
+                    state = right
+                } else if op == AssertOp && assertion(assert_kind(left), right, s, at) {
+                    state = third
+                } else {
+                    break
+                }
+            }
+        }
+    }
+}
+
+fn nfa_advance(inst: NfaState, edges: List[NfaEdge], ch: u32) -> Option[u64] {
+    if inst.op == ByteOp {
+        let interval = inst.a
+        if (interval & 255) <= ch && ch <= (interval >> 8) {
+            return Some(int.widen(inst.b))
+        }
+    } else if inst.op == SparseOp {
+        let start: u64 = int.widen(inst.a)
+        let len: u64 = int.widen(inst.b)
+        for j in start .. (start + len) {
+            let edge = edges[j]
+            if edge.lo <= ch && ch <= edge.hi {
+                return Some(int.widen(edge.target))
+            }
+        }
+    }
+    None
+}
+
+fn pike_search(re: Regex, mut c: Cache, s: String, at: u64, width: u64, entry: u64,
+    groups_wanted: u64) -> Option[Match] {
+    let flow = pike_config(re, c, groups_wanted)
+    let mut now = Frontier(offset: c.slices.front, extent: 0, ready: 0)
+    let mut later = Frontier(offset: c.slices.back, extent: 0, ready: 0)
+    let mut pos = at
+    let pref = re.pref_plan
+    let skip_enabled = entry == re.start && scans_prefix(pref.kind)
+    if skip_enabled {
+        let Some(hit) = prefilter_at(string.as_bytes(s), re.prefilter, pref, pos) else {
+            return None
+        }
+        pos = hit
+    }
+    let mut found: Option[Match] = None
+    clear_slots(mut c.work, flow.row, flow.slots)
+    closure(re, flow, mut c.work, mut now, s, pos, entry)
+    while now.ready != 0 {
+        let mut rank: u64 = 0
+        let mut next_pos = pos
+        let ch: u32 = if pos < width {
+            next_pos += 1
+            int.widen(byte(s, pos))
+        } else {
+            0
+        }
+        while rank < now.ready {
+            let state: u64 = int.widen(c.work[now.offset + rank])
+            let row = slot_row(now, flow.width, flow.slots, rank)
+            let inst = re.forward[state]
+            if inst.op == MatchOp {
+                if boundary(s, pos) {
+                    let lo = read_slot(c.work, row)
+                    let hi = read_slot(c.work, row + 2)
+                    found = Some(Match(start: lo, end: hi))
+                    copy_slots(mut c.work, flow.saved, row, flow.slots)
+                    break
+                }
+            } else if pos < width {
+                match nfa_advance(inst, re.edges, ch) {
+                    Some(successor) => {
+                        // Only the lowest-priority scan thread returns to the
+                        // unanchored entry. Preserve any threads already advanced.
+                        if skip_enabled && successor == entry && later.ready == 0 {
+                            let Some(hit) = prefilter_at(string.as_bytes(s), re.prefilter, pref,
+                                next_pos) else {
+                                return found
+                            }
+                            if hit != next_pos {
+                                next_pos = hit
+                                later.extent = 0
+                            }
+                        }
+                        copy_slots(mut c.work, flow.row, row, flow.slots)
+                        closure(re, flow, mut c.work, mut later, s, next_pos, successor)
+                    },
+                    None => {},
+                }
+            }
+            rank += 1
+        }
+        if pos == width {
+            break
+        }
+        let previous_offset = now.offset
+        now = later
+        later = Frontier(offset: previous_offset, extent: 0, ready: 0)
+        pos = next_pos
+    }
+    found
+}

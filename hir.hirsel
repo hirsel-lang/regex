@@ -694,3 +694,74 @@ fn fixed_capture_offsets(h: Hir, highest_group: u64) -> Option[CaptureOffsets] {
         None
     }
 }
+
+// Whether an atom can match one or more bytes. An empty class never matches; it counts
+// as consuming, which only ever denies the anchoring below.
+fn consumes(h: Hir, id: u64) -> bool {
+    let n = read(h.nodes, id)
+    if n.kind == Literal || n.kind == CharSet {
+        return true
+    }
+    if n.kind == Repeat {
+        return n.b != 0 && consumes(h, n.first)
+    }
+    (n.kind == Capture || n.kind == Scoped) && arms_consume(h, id)
+}
+
+cold fn arms_consume(h: Hir, id: u64) -> bool {
+    let mut arm = id
+    loop {
+        let branch = read(h.nodes, arm)
+        let mut at = branch.first
+        while at != 0 {
+            if consumes(h, at) {
+                return true
+            }
+            at = read(h.nodes, at).successor
+        }
+        if branch.more == 0 {
+            return false
+        }
+        arm = branch.more
+    }
+}
+
+fn anchored_atom(h: Hir, id: u64) -> bool {
+    let n = read(h.nodes, id)
+    if n.kind == Assert {
+        let kind = assert_kind(n.a)
+        return kind == StartText || (kind == StartLine && (n.b & MULTILINE) == 0)
+    }
+    if n.kind == Repeat {
+        return n.a >= 1 && anchored_atom(h, n.first)
+    }
+    (n.kind == Capture || n.kind == Scoped) && is_start_anchored(h, id)
+}
+
+// Whether every match of the root or group at id starts at offset 0: each arm reaches
+// `\A`, or `^` outside multi-line mode, before anything that can consume input. A
+// false answer is always safe; it only forgoes the anchored search.
+cold fn is_start_anchored(h: Hir, id: u64) -> bool {
+    let mut arm = id
+    loop {
+        let branch = read(h.nodes, arm)
+        let mut at = branch.first
+        let mut anchored = false
+        while at != 0 && !anchored {
+            if anchored_atom(h, at) {
+                anchored = true
+            } else if consumes(h, at) {
+                break
+            } else {
+                at = read(h.nodes, at).successor
+            }
+        }
+        if !anchored {
+            return false
+        }
+        if branch.more == 0 {
+            return true
+        }
+        arm = branch.more
+    }
+}

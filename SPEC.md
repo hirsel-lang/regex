@@ -28,13 +28,18 @@ pub type Error = Syntax(SyntaxError) | TooBig(u64)
 - A **`Cursor`** holds the state of an iteration: where the next search starts, whether a match ended there, and whether the iteration is finished (RE-4).
 - A **`Match`** is a byte range `[start, end)` of the haystack. `start` and `end` are always scalar boundaries.
 
-Each `Regex` holds an identity from `unique.new()` ([MEM-18](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-18-pools-are-library-code)), made by `new`. `cache(re, ..)` and `groups(re)` record it, and `clone` of a regex, cache or groups keeps it. Two regexes compiled separately from equal patterns have different identities. **Passing a `Cache` or `Groups` made for another regex is a failure** with primary cause `Fail` (RE-7).
+Each `Regex` holds an identity from `unique.new()` ([MEM-18](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-18-pools-are-library-code)), made by `new`. `cache(re)`, `cache_with_budget(re, ..)` and `groups(re)` record it, and `clone` of a regex, cache or groups keeps it. Two regexes compiled separately from equal patterns have different identities. **Passing a `Cache` or `Groups` made for another regex is a failure** with primary cause `Fail` (RE-7).
 
 ```hirsel
 pub fn new(pattern: String) -> Result[Regex, Error]
 pub fn size(re: Regex) -> u64
-pub fn cache(re: Regex, budget: u64) -> Cache
-pub fn cache_bytes(re: Regex, budget: u64) -> u64
+pub fn cache(re: Regex) -> Cache
+pub fn cache_with_budget(re: Regex, budget: u64) -> Cache
+pub fn cache_bytes(re: Regex) -> u64
+pub fn cache_bytes_with_budget(re: Regex, budget: u64) -> u64
+pub const DEFAULT_CACHE_BUDGET: u64 = 262144
+pub const MIN_DFA_STATES: u64 = 16
+pub const SIZE_LIMIT: u64 = 10485760
 pub fn groups(re: Regex) -> Groups
 pub fn group_len(re: Regex) -> u64
 pub fn group_index(re: Regex, name: String) -> Option[u64]
@@ -121,7 +126,7 @@ A search of `s` from `at` gives the crate's `find_at(s, at)` answer: the **leftm
 
 ```hirsel
 fn leftmost_first(re: regex.Regex) -> Option[regex.Match] {   // re from new("ab|abc")
-  let mut c = regex.cache(re, 0)
+  let mut c = regex.cache(re)
   regex.find(re, mut c, "xabc", 0)                                 // Some(Match(start: 1, end: 3))
 }
 ```
@@ -139,7 +144,7 @@ A `Cursor` walks the non-overlapping matches of `s` in order, as the crate's `fi
 
 ```hirsel
 fn errors(re: regex.Regex, log: String) -> u64 {   // re from new(" [5][0-9]{2} | [4][0-9]{2} ")
-  let mut c = regex.cache(re, 1048576)
+  let mut c = regex.cache_with_budget(re, 1048576)
   regex.count(re, mut c, log)
 }
 ```
@@ -157,7 +162,7 @@ A `Groups` holds one span or none for each group of its regex. `groups(re)` make
 
 ```hirsel
 fn names(re: regex.Regex, t: String) -> u64 {   // re from new("\\{\\{(.*?)\\}\\}")
-  let mut c = regex.cache(re, 0)
+  let mut c = regex.cache(re)
   let mut g = regex.groups(re)
   let mut k = regex.cursor(0)
   let mut total: u64 = 0
@@ -180,25 +185,26 @@ The package is ordinary Hirsel code: it has no bodiless function and adds no cor
   2. while parsing, the group-name list, a `List[u32]` of two words per named group, grown by `list.push`;
   3. after a successful parse, the translation arena, one list of `L + 1` 64-byte nodes, in one admission of `64 × (L + 1)` bytes;
   4. while translating, the class-range pool, a `List[u32]` of two words per scalar range, grown by `list.push`;
-  5. after translation, the parse arena is refunded, and a counting pass sums the program's size without admitting anything. It stops as soon as its running total exceeds `SIZE_LIMIT`; then `new` refunds everything and returns `Error(TooBig(SIZE_LIMIT))` (RE-8);
-  6. otherwise the program's lists, each in one admission at its exact size; their total is `size(re)`, a function of `p` alone. Then the translation arena, the range pool and the name list are refunded, and `new` returns `Ok(re)`.
+  5. after translation, the parse arena is refunded, and a counting pass sums the program's size. For each class with a scalar above U+007F it builds the class's UTF-8 byte automaton in a scratch pool: a node list, an edge list, a list of classes and a hash table, each grown by `list.push` or replaced by a larger list, and one 12,288-byte list of open edges made at the first such class. The pass admits nothing else. It stops as soon as its running total exceeds `SIZE_LIMIT`; then `new` refunds everything and returns `Error(TooBig(SIZE_LIMIT))` (RE-8);
+  6. otherwise the program's lists, each in one admission at its exact size; their total is `size(re)`, a function of `p` alone. One more scratch list, four bytes for each node of the largest class automaton, is admitted with them. Then the translation arena, the range pool, the automaton pool, that list and the name list are refunded, and `new` returns `Ok(re)`.
 
-  Growth is charged as [MEM-26](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/budgets.md#mem-26-growth-charges-the-current-limit) says. Steps 1 to 4 are ordinary admissions under the current limit and have no size limit of their own. When the current limit refuses any admission, the refusal raises `Capacity` ([MEM-21](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/budgets.md#mem-21-admission)) and the cleanup refunds everything `new` admitted. On `Syntax` everything is refunded too.
-- **`cache(re, budget)`** makes one `List[u32]` of exactly `W` words, every word written, and admits it in one admission: `cache_bytes(re, budget)` = `round8(4 × W)` bytes. On refusal it raises `Capacity(requested: cache_bytes(re, budget), available: a)`, where `a` is what the current limit had, and admits nothing. `W` is the layout for `S` automaton states per direction:
-  - `W(S) = 2 × S × (C + 20) + F`, with `F = 24 + 3 × (Nf + Nr) + 12 × Nf + 8 × G × (Nf + 1)`;
+  Growth is charged as [MEM-26](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/budgets.md#mem-26-growth-charges-the-current-limit) says. Steps 1 to 4 and the automaton pool of step 5 are ordinary admissions under the current limit and have no size limit of their own. When the current limit refuses any admission, the refusal raises `Capacity` ([MEM-21](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/budgets.md#mem-21-admission)) and the cleanup refunds everything `new` admitted. On `Syntax` everything is refunded too.
+- **`cache_with_budget(re, budget)`** makes one `List[u32]` of exactly `W` words, every word written, and admits it in one admission: `cache_bytes_with_budget(re, budget)` = `round8(4 × W)` bytes. On refusal it raises `Capacity(requested: cache_bytes_with_budget(re, budget), available: a)`, where `a` is what the current limit had, and admits nothing. `W` is the layout for `S` automaton states per direction:
+  - `W(S) = 2 × S × (C + 20) + F`, with `F = 32 + 3 × (Nf + Nr) + 12 × Nf + 8 × G × (Nf + 1)`;
   - `C` is the number of byte classes of `re` plus one, `Nf` and `Nr` the states of its forward and reverse automata, and `G = group_len(re)`;
-  - `S` is the largest whole number with `W(S) ≤ budget / 4` (rounded down), but never below 8 and never above `(2^32 − 1) / C`.
+  - `S` is the largest whole number with `W(S) ≤ budget / 4` (rounded down), but never below `MIN_DFA_STATES` (16) and never above `(2^30 − 1) / C`.
 
-  So `cache_bytes(re, 0)` is the smallest cache, `W(8)`, and the cache also holds the full two-frontier scratch of the fallback engine, for every group. `cache_bytes` is a pure function, so `budget = 2^64 − 1` gives the largest layout, which a real limit refuses.
+  So `cache_bytes_with_budget(re, 0)` is the smallest cache, `W(16)`, and the cache also holds the full two-frontier scratch of the fallback engine, for every group. `cache_bytes_with_budget` is a pure function, so `budget = 2^64 − 1` gives the largest layout, which a real limit refuses.
+- **`cache(re)`** is `cache_with_budget(re, b)`, and `cache_bytes(re)` is `cache_bytes_with_budget(re, b)`, for the budget `b` the pattern asks for: `4 × W(S)` bytes with `S = 16 × Nf`, at least 64 and at most 512, or `DEFAULT_CACHE_BUDGET` (262,144) when that is less. The pattern `a` gets 96 states in 20,704 bytes.
 - **`groups(re)`** makes one `List[u64]` of `2 × group_len(re)` words and admits `round8(16 × group_len(re))` bytes in one admission, or raises `Capacity`.
-- **Clones.** Every word of a cache's and a groups' list is written, so a list's length is its capacity, and `clone` admits exactly `cache_bytes(re, budget)` or `round8(16 × group_len(re))` again ([MEM-17](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-17-clone)).
+- **Clones.** Every word of a cache's and a groups' list is written, so a list's length is its capacity, and `clone` admits exactly the cache's `cache_bytes_with_budget(re, budget)` or `round8(16 × group_len(re))` again ([MEM-17](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-17-clone)).
 - **Searching admits nothing.** `is_match`, `find`, `captures`, `next`, `next_captures` and `count` call no allocating operation, on any path: clearing, restarting and falling back included. They write only into the `Cache`, `Groups` and `Cursor` they are lent.
 
-**Answers do not depend on the cache.** When the cache is full, it is cleared and keeps the state the search is in. When a state cannot fit even in a cleared cache, or clearing does not pay (RE-7), or a word boundary meets a non-ASCII byte, the search starts again from its own `at` on the fallback engine. So a completed search returns the same answer whatever the cache's size and whatever it held before. Steps are not covered by this: RE-7 says how they depend on the cache.
+**Answers do not depend on the cache.** When one direction's table is full, it is cleared and keeps the state the search is in. When a state cannot fit even in a cleared table, or clearing does not pay (RE-7), or a Unicode word boundary meets a non-ASCII byte, the search starts again from its own `at` on the fallback engine. Every other byte, each byte of a multi-byte scalar included, is a transition of the automaton. So a completed search returns the same answer whatever the cache's size and whatever it held before. Steps are not covered by this: RE-7 says how they depend on the cache.
 
 ```hirsel
 fn exact(re: regex.Regex) -> Result[regex.Cache, Capacity] {
-  bound bytes regex.cache_bytes(re, 0) { regex.cache(re, 0) }   // fits; with one byte less, cache raises Capacity
+  bound bytes regex.cache_bytes(re) { regex.cache(re) }   // fits; with one byte less, cache raises Capacity
 }
 ```
 
@@ -215,21 +221,23 @@ The package is user code to [MEM-30](https://github.com/hirsel-lang/hirsel/blob/
     - The whole-match search still decides the leftmost-first span `[start, end)`. Every successful path for that span consumes the same literal prefix before entering group 1 and the same literal suffix after leaving it. Thus the group always participates and its span is `[start + prefix, end - suffix)`, regardless of the winning path through the group.
     - Eligible searches pay the ordinary whole-match steps, with `h = 1` if the search falls back. Publishing groups pays its normal call step under MEM-30. Writing the two fixed offsets takes no calls or loop back edges and adds no steps. The evaluator, Cranelift, LLVM and replay charge the same calls and loop back edges.
   - So one search takes O((n + 1) × N × (G + 1)) steps at most, with `n = string.byte_len(s)`.
+- **Clearing that does not pay.** A direction's table that fills is cleared, at most three times in a row. When it fills again with fewer than ten inspected bytes for each state built since the last clear, the table is emptied, the search restarts on the fallback engine, and that direction's next searches go straight to the fallback engine: one search the first time, twice as many each time this happens again, at most 32. A search that completes in the automaton without a clear, or with four inspected bytes for each state built since its last clear, ends the doubling. So a cache is never left unusable: after an input that defeats the automaton, ordinary inputs are served by it again.
+- **Anchored patterns.** When every path through a pattern begins with `\A` or a `^` outside multi-line mode, a search from `at > 0` returns no match in O(1) steps, a search from 0 stops at the first byte no match can continue through, and a match's start is 0 without a backward pass.
 - **Iteration is not linear.** Each search of an iteration starts where the previous match ended, and may inspect bytes that the previous search already inspected. So `count` and a walk of `next` take the sum of their searches' steps, which is O((n + 1)² × N × (G + 1)) in the worst case. For example, `a+z|a` over `n` bytes of `a` makes `n` searches, each of which reads every byte to its right: Θ(n²) steps. The crate has the same worst case. A pattern whose matches are decided a bounded distance past their end takes linear steps.
-- **`new(p)`** takes O(L × 3,900 + k² + size(re)) steps, where `L` is the pattern's byte length and `k` the number of named groups. A class escape materializes at most 821 ranges (`XID_Continue`), and Unicode case folding makes three passes over at most 450 runs per class. Each name is compared with every earlier one.
+- **`new(p)`** takes O(L × 9,700 + k² + size(re)) steps, where `L` is the pattern's byte length and `k` the number of named groups. A class escape materializes at most 821 ranges (`XID_Continue`), and Unicode case folding makes three passes over at most 450 runs per class. A class's byte automaton is built from its ranges cut into byte rectangles, at most seven for a range of one UTF-8 width, in a constant number of steps for each rectangle, and its reverse in three passes over its edges. Each name is compared with every earlier one.
 - **Under `bound steps`.** A cache declared outside a `bound steps` scope cannot be lent `mut` into it (MEM-30, "Places outside"). To run a search under a bound, make the cache inside the body, or move a prepared cache in and return it with the result.
 - **Failures.** The operations fail only with:
   - `Fail`, for a cache or groups of another regex (RE-1);
   - `Bounds`, for an `at` or a cursor position past the end or inside a scalar (RE-3, RE-4);
   - `Capacity`, for a refused admission of `new`, `cache` or `groups` (RE-6), the only operations that admit;
   - `OutOfTime`, at a step under an exhausted bound.
-- **Order of checks.** Every search operation checks, in order: the cache's identity, then the groups' identity, then whether the cursor is finished (which ends the call), then `at`. So a cache of another regex is `Fail` even with a bad `at` or a finished cursor.
+- **Order of checks.** `replace` and `split` check the cache's identity before they allocate, so a cache of another regex is `Fail` under any byte limit. A replacement that names no group but the whole match (`$0`) takes no capture pass and allocates only its output. Every search operation checks, in order: the cache's identity, then the groups' identity, then whether the cursor is finished (which ends the call), then `at`. So a cache of another regex is `Fail` even with a bad `at` or a finished cursor.
 - **Sites.** `Fail`, `Bounds` and `Capacity` are sited inside the package operation, at the check or the refused core call that raised them: [FAIL-2](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/failure.md#fail-2-causes) moves sites out of core functions only, and the package is not core. `OutOfTime` is sited where MEM-30 puts it. The step of the call into a std regex operation is the caller's call expression, so a bound exhausted there stops at the caller's call, and a bound exhausted inside stops at the call or loop inside std that took it.
 
 ```hirsel
 fn bounded(re: regex.Regex, s: String) -> Result[u64, OutOfTime] {
   bound steps 1000000 {
-    let mut fresh = regex.cache(re, 0)
+    let mut fresh = regex.cache(re)
     regex.count(re, mut fresh, s)
   }
 }

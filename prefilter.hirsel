@@ -1,0 +1,791 @@
+// How a search skips to candidate matches. Memchr, Memmem and Teddy find a literal
+// every match starts with. ReverseSuffix and ReverseInner find a literal byte every
+// match ends with or contains, and the reverse DFA walks back from it.
+type PrefilterKind: key = NoPrefilter | Memchr | Memmem | Teddy | ReverseSuffix | ReverseInner
+
+fn scans_prefix(kind: PrefilterKind) -> bool {
+    kind == Memchr || kind == Memmem || kind == Teddy
+}
+
+fn scans_reverse(kind: PrefilterKind) -> bool {
+    kind == ReverseSuffix || kind == ReverseInner
+}
+
+const MAX_LITERALS: u64 = 250
+
+const SHARED_LITERAL_WIDTH: u64 = 8
+
+const MAX_LITERAL_WIDTH: u64 = 100
+
+type Needle: key {
+    items: Inline[u8, 8],
+    width: u8,
+    exact: bool
+}
+
+type Needles: key {
+    values: Inline[Needle, 250],
+    linear: Inline[u8, 100],
+    end: u64,
+    full: bool
+}
+
+type Prefilter: key {
+    kind: PrefilterKind,
+    width: u64,
+    literals: u64,
+    rare_a: u64,
+    rare_b: u64,
+    bytes_count: u64,
+    reverse_prev: Option[u8],
+    node_id: u64
+}
+
+fn no_prefilter() -> Prefilter {
+    Prefilter(kind: NoPrefilter, width: 0, literals: 0, rare_a: 0, rare_b: 0, bytes_count: 0,
+        reverse_prev: None, node_id: 0)
+}
+
+fn blank_needle() -> Needle {
+    Needle(items: [0; 8], width: 0, exact: true)
+}
+
+fn needle_width(needle: Needle) -> u64 {
+    int.widen(needle.width)
+}
+
+fn truncate_needle(mut needle: Needle, width: u64) {
+    if needle_width(needle) > width {
+        needle.width = int.narrow(width)
+        needle.exact = false
+    }
+}
+
+fn append_scalar(mut needle: Needle, ch: u64) {
+    if !needle.exact {
+        return
+    }
+    let width = utf8_width(ch)
+    for i in 0u64 .. width {
+        if needle_width(needle) == SHARED_LITERAL_WIDTH {
+            needle.exact = false
+            break
+        }
+        needle.items[needle_width(needle)] = int.narrow(byte_scalar(ch, width, i))
+        needle.width += 1
+    }
+}
+
+fn close_needles(mut needles: Needles, first: u64) {
+    for i in first .. needles.end {
+        needles.values[i].exact = false
+    }
+}
+
+fn any_exact(needles: Needles, first: u64) -> bool {
+    for i in first .. needles.end {
+        if needles.values[i].exact {
+            return true
+        }
+    }
+    false
+}
+
+fn extract_class(h: Hir, n: Node, mut needles: Needles, first: u64, max_end: u64) {
+    let old_width = needles.end - first
+    let mut items: Inline[u64, 10] =[0; 10]
+    let mut used: u64 = 0
+    for i in n.a .. n.b {
+        let lo: u64 = int.widen(h.ranges[2 * i])
+        let hi: u64 = int.widen(h.ranges[2 * i + 1])
+        if hi - lo + 1 > 10 - used {
+            close_needles(mut needles, first)
+            return
+        }
+        for ch in lo .. (hi + 1) {
+            items[used] = ch
+            used += 1
+        }
+    }
+    if used == 0 || old_width * used > max_end - first {
+        close_needles(mut needles, first)
+        return
+    }
+    let mut i = old_width
+    while i != 0 {
+        i -= 1
+        let seed = needles.values[first + i]
+        let dst = first + i * used
+        for j in 0u64 .. used {
+            needles.values[dst + j] = seed
+            append_scalar(mut needles.values[dst + j], items[j])
+        }
+    }
+    needles.end = first + old_width * used
+}
+
+fn extract_atom(h: Hir, id: u64, mut needles: Needles, first: u64, max_end: u64) {
+    let n = read(h.nodes, id)
+    if n.kind == Literal {
+        for i in first .. needles.end {
+            append_scalar(mut needles.values[i], n.a)
+        }
+    } else if n.kind == CharSet {
+        extract_class(h, n, mut needles, first, max_end)
+    } else if n.kind == Repeat {
+        // A zero-minimum repetition preserves the prefix accumulated so far.
+        // Its skip path can continue, but that prefix alone remains mandatory.
+        let mut i: u64 = 0
+        while i < n.a && i < 10 && any_exact(needles, first) {
+            extract_atom(h, n.first, mut needles, first, max_end)
+            i += 1
+        }
+        if (n.more & REPEAT_STOP_PREFIX) != 0 {
+            close_needles(mut needles, first)
+        }
+    } else if n.kind == Capture || n.kind == Scoped {
+        if n.more == 0 {
+            extract_sequence(h, n.first, mut needles, first, max_end)
+        } else {
+            // The caller's prefix survives every nested alternative.
+            close_needles(mut needles, first)
+        }
+    }
+}
+
+fn extract_sequence(h: Hir, first_atom: u64, mut needles: Needles, first: u64, max_end: u64) {
+    let mut node_id = first_atom
+    while node_id != 0 && any_exact(needles, first) {
+        extract_atom(h, node_id, mut needles, first, max_end)
+        node_id = read(h.nodes, node_id).successor
+    }
+}
+
+fn extract_prefixes(h: Hir, mut needles: Needles) {
+    let mut tail = read(h.nodes, 0).more
+    let mut branches: u64 = 1
+    while tail != 0 && branches <= MAX_LITERALS {
+        branches += 1
+        tail = read(h.nodes, tail).more
+    }
+    if branches > MAX_LITERALS {
+        needles.full = true
+        return
+    }
+    // Split the fixed arena among arms so each contributes at least one prefix.
+    let per_arm = MAX_LITERALS / branches
+    let mut arm: u64 = 0
+    loop {
+        let start = needles.end
+        needles.values[start] = blank_needle()
+        needles.end += 1
+        let n = read(h.nodes, arm)
+        extract_sequence(h, n.first, mut needles, start, start + per_arm)
+        if n.more == 0 {
+            break
+        }
+        arm = n.more
+    }
+}
+
+fn same_head(a: Needle, b: Needle, width: u64) -> bool {
+    for i in 0u64 .. width {
+        if a.items[i] != b.items[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn dedup_needles(mut needles: Needles) {
+    let mut keep: u64 = 0
+    for i in 0u64 .. needles.end {
+        let x = needles.values[i]
+        let mut j: u64 = 0
+        while j < keep {
+            let y = needles.values[j]
+            if x.width == y.width && same_head(x, y, needle_width(x)) {
+                break
+            }
+            j += 1
+        }
+        if j == keep {
+            needles.values[keep] = x
+            keep += 1
+        }
+    }
+    needles.end = keep
+}
+
+fn trim_needles(mut needles: Needles, width: u64) {
+    for i in 0u64 .. needles.end {
+        truncate_needle(mut needles.values[i], width)
+    }
+    dedup_needles(mut needles)
+}
+
+fn common_literal_prefix(needles: Needles) -> u64 {
+    let first = needles.values[0]
+    let mut width = needle_width(first)
+    for i in 1u64 .. needles.end {
+        let current = needles.values[i]
+        let other = needle_width(current)
+        let max = if other < width {
+            other
+        } else {
+            width
+        }
+        let mut same: u64 = 0
+        while same < max && first.items[same] == current.items[same] {
+            same += 1
+        }
+        width = same
+    }
+    width
+}
+
+fn byte_rank(ch: u8) -> u8 {
+    let word: u64 = int.widen(ch >> 3)
+    let shift: u64 = int.widen(ch & 7)
+    int.truncate(PREFILTER_RANK[word] >> (8 * shift))
+}
+
+fn rare_pair(needle: Needle) -> (u64, u64) {
+    let mut a: u64 = 0
+    let mut b: u64 = 1
+    if byte_rank(needle.items[b]) < byte_rank(needle.items[a]) {
+        a = 1
+        b = 0
+    }
+    for i in 2u64 .. needle_width(needle) {
+        let rank = byte_rank(needle.items[i])
+        if rank < byte_rank(needle.items[a]) {
+            b = a
+            a = i
+        } else if rank < byte_rank(needle.items[b]) {
+            b = i
+        }
+    }
+    (a, b)
+}
+
+fn choose_prefix(mut needles: Needles) -> Prefilter {
+    if needles.full || needles.end == 0 {
+        return no_prefilter()
+    }
+    let mut min_width = needle_width(needles.values[0])
+    for i in 1u64 .. needles.end {
+        let width = needle_width(needles.values[i])
+        if width < min_width {
+            min_width = width
+        }
+    }
+    if min_width == 0 {
+        return no_prefilter()
+    }
+    dedup_needles(mut needles)
+    let common = common_literal_prefix(needles)
+    if needles.end > 1 && common > 0 && common <= 3 && byte_rank(needles.values[0].items[0]) < 200 {
+        trim_needles(mut needles, 1)
+    } else if common > 4 || (common > 1 && needles.end > 16) {
+        trim_needles(mut needles, common)
+    } else {
+        let attempts: Inline[(u64, u64), 5] =[(5, 10), (4, 10), (3, 64), (2, 64), (1, 10)]
+        for (keep, limit) in attempts {
+            if needles.end <= limit {
+                break
+            }
+            trim_needles(mut needles, keep)
+        }
+    }
+    if needles.end == 1 {
+        let needle = needles.values[0]
+        if needle.width == 1 {
+            return Prefilter(kind: Memchr, width: 1, literals: 1, rare_a: 0, rare_b: 0,
+                bytes_count: 1, reverse_prev: None, node_id: 0)
+        }
+        let (rare_a, rare_b) = rare_pair(needle)
+        return Prefilter(kind: Memmem, width: needle_width(needle), literals: 1, rare_a, rare_b,
+            bytes_count: needle_width(needle), reverse_prev: None, node_id: 0)
+    }
+    if min_width == 1 || needles.values[0].width == 1 {
+        trim_needles(mut needles, 1)
+        if needles.end <= 3 {
+            return Prefilter(kind: Memchr, width: 1, literals: needles.end, rare_a: 0, rare_b: 0,
+                bytes_count: needles.end, reverse_prev: None, node_id: 0)
+        }
+        return no_prefilter()
+    }
+    if needles.end > 64 {
+        return no_prefilter()
+    }
+    let mut width: u64 = 4
+    for i in 0u64 .. needles.end {
+        let other = needle_width(needles.values[i])
+        if other < width {
+            width = other
+        }
+    }
+    trim_needles(mut needles, width)
+    Prefilter(kind: Teddy, width, literals: needles.end, rare_a: 0, rare_b: 0, bytes_count: width *
+        (32 + needles.end), reverse_prev: None, node_id: 0)
+}
+
+fn mark_ascii(mut seen: Inline[bool, 128], lo: u64, hi: u64) {
+    if lo >= 128 {
+        return
+    }
+    let end: u64 = if hi >= 127 {
+        128
+    } else {
+        hi + 1
+    }
+    for c in lo .. end {
+        seen[c] = true
+    }
+}
+
+fn possible_ascii(h: Hir, id: u64, mut seen: Inline[bool, 128]) {
+    let n = read(h.nodes, id)
+    if n.kind == Literal {
+        if n.a < 128 {
+            seen[n.a] = true
+        }
+    } else if n.kind == CharSet {
+        for i in n.a .. n.b {
+            mark_ascii(mut seen, int.widen(h.ranges[2 * i]), int.widen(h.ranges[2 * i + 1]))
+        }
+    } else if n.kind == Repeat {
+        possible_ascii(h, n.first, mut seen)
+    } else if n.kind == Capture || n.kind == Scoped {
+        let mut arm = id
+        loop {
+            let branch = read(h.nodes, arm)
+            let mut node_id = branch.first
+            while node_id != 0 {
+                possible_ascii(h, node_id, mut seen)
+                node_id = read(h.nodes, node_id).successor
+            }
+            if branch.more == 0 {
+                break
+            }
+            arm = branch.more
+        }
+    }
+}
+
+fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
+    let root = read(h.nodes, 0)
+    if root.more != 0 {
+        return no_prefilter()
+    }
+    let mut seen: Inline[bool, 128] =[false; 128]
+    let mut last: u64 = 0
+    let mut previous: Option[u8] = None
+    let mut needle_previous: Option[u8] = None
+    let mut freq: u8 = 255
+    let mut node_id = root.first
+    while node_id != 0 {
+        let n = read(h.nodes, node_id)
+        if node_id != root.first && n.kind == Literal && n.a < 128 && !seen[n.a] {
+            let value = byte_rank(int.narrow(n.a))
+            if last == 0 || value < freq || n.successor == 0 {
+                last = node_id
+                needle_previous = previous
+                freq = value
+            }
+        }
+        possible_ascii(h, node_id, mut seen)
+        previous = if n.kind == Literal && n.a < 128 {
+            Some(int.narrow(n.a))
+        } else {
+            None
+        }
+        node_id = n.successor
+    }
+    if last == 0 {
+        return no_prefilter()
+    }
+    let n = read(h.nodes, last)
+    needles.values[0] = blank_needle()
+    append_scalar(mut needles.values[0], n.a)
+    needles.end = 1
+    Prefilter(kind: if n.successor == 0 {
+        ReverseSuffix
+    } else {
+        ReverseInner
+    }, width: 1, literals: 1, rare_a: 0, rare_b: 0, bytes_count: 1, reverse_prev: needle_previous,
+        node_id: last)
+}
+
+// A single mandatory prefix can keep the extractor's full width. Multiple
+// prefixes share a smaller buffer because only their first lanes select Teddy.
+fn linear_atom(h: Hir, id: u64, mut output: Inline[u8, 100], mut width: u64) -> bool {
+    let n = read(h.nodes, id)
+    if n.kind == Literal {
+        let scalar_width = utf8_width(n.a)
+        for offset in 0u64 .. scalar_width {
+            if width == MAX_LITERAL_WIDTH {
+                return false
+            }
+            output[width] = int.narrow(byte_scalar(n.a, scalar_width, offset))
+            width += 1
+        }
+        return true
+    }
+    if n.kind == Capture || n.kind == Scoped {
+        return n.more == 0 && linear_sequence(h, n.first, mut output, mut width)
+    }
+    if n.kind == Repeat {
+        let mut repeated: u64 = 0
+        while repeated < n.a && repeated < 10 {
+            if !linear_atom(h, n.first, mut output, mut width) {
+                return false
+            }
+            repeated += 1
+        }
+        return (n.more & REPEAT_STOP_PREFIX) == 0
+    }
+    n.kind == Empty || n.kind == Assert
+}
+
+fn linear_sequence(h: Hir, id: u64, mut output: Inline[u8, 100], mut width: u64) -> bool {
+    let mut at = id
+    while at != 0 {
+        if !linear_atom(h, at, mut output, mut width) {
+            return false
+        }
+        at = read(h.nodes, at).successor
+    }
+    true
+}
+
+fn linear_pair(output: Inline[u8, 100], width: u64) -> (u64, u64) {
+    let mut a: u64 = 0
+    let mut b: u64 = 1
+    if byte_rank(output[b]) < byte_rank(output[a]) {
+        a = 1
+        b = 0
+    }
+    for i in 2u64 .. width {
+        let rank = byte_rank(output[i])
+        if rank < byte_rank(output[a]) {
+            b = a
+            a = i
+        } else if rank < byte_rank(output[b]) {
+            b = i
+        }
+    }
+    (a, b)
+}
+
+cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
+    let root = read(h.nodes, 0)
+    if root.more == 0 {
+        let mut width: u64 = 0
+        let _ = linear_sequence(h, root.first, mut needles.linear, mut width)
+        if width > SHARED_LITERAL_WIDTH {
+            let (a, b) = linear_pair(needles.linear, width)
+            return Prefilter(kind: Memmem, width, literals: 1, rare_a: a, rare_b: b,
+                bytes_count: width, reverse_prev: None, node_id: 0)
+        }
+    }
+    extract_prefixes(h, mut needles)
+    let p = choose_prefix(mut needles)
+    if p.kind == NoPrefilter {
+        choose_reverse(h, mut needles)
+    } else {
+        p
+    }
+}
+
+fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
+    if p.kind == Teddy {
+        for i in 0u64 .. p.literals {
+            let shift: u8 = int.narrow(i % 8)
+            let bit: u8 = 1 << shift
+            for j in 0u64 .. p.width {
+                let ch = needles.values[i].items[j]
+                let low: u64 = int.widen(ch & 15)
+                let high: u64 = int.widen(ch >> 4)
+                table[32 * j + low] |= bit
+                table[32 * j + 16 + high] |= bit
+                table[32 * p.width + i * p.width + j] = ch
+            }
+        }
+    } else if p.kind == Memchr {
+        for i in 0u64 .. p.literals {
+            table[i] = needles.values[i].items[0]
+        }
+    } else if p.width > SHARED_LITERAL_WIDTH {
+        for i in 0u64 .. p.width {
+            table[i] = needles.linear[i]
+        }
+    } else {
+        for i in 0u64 .. p.width {
+            table[i] = needles.values[0].items[i]
+        }
+    }
+}
+
+fn literal_at(data: Bytes, table: Bytes, pos: u64, first: u64, width: u64) -> bool {
+    let needle = list.slice(table, first, first + width)
+    list.starts_with_at(data, pos, needle)
+}
+
+fn memchr_at(data: Bytes, table: Bytes, literals: u64, at: u64) -> Option[u64] {
+    let end = list.len(data)
+    let mut pos = at
+    let x = table[0]
+    let y = if literals >= 2 {
+        table[1]
+    } else {
+        x
+    }
+    let z = if literals == 3 {
+        table[2]
+    } else {
+        x
+    }
+    let xs: Simd[u8, 32] = simd.splat(x)
+    let ys: Simd[u8, 32] = simd.splat(y)
+    let zs: Simd[u8, 32] = simd.splat(z)
+    while end - pos >= 32 {
+        let input: Simd[u8, 32] = list.lanes(data, pos)
+        let candidates = simd.bitmask(simd.eq(input, xs) | simd.eq(input, ys) | simd.eq(input, zs))
+        if candidates != 0 {
+            let low: u64 = int.widen(int.trailing_zeros(candidates))
+            return Some(pos + low)
+        }
+        pos += 32
+    }
+    while pos < end {
+        let ch = data[pos]
+        if ch == x || ch == y || ch == z {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn pair_at(data: Bytes, left: u8, right: u8, at: u64) -> Option[u64] {
+    let end = list.len(data)
+    let mut pos = at
+    let lhs: Simd[u8, 32] = simd.splat(left)
+    let rhs: Simd[u8, 32] = simd.splat(right)
+    while end - pos > 32 {
+        let a: Simd[u8, 32] = list.lanes(data, pos)
+        let b: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let hits = simd.bitmask(simd.eq(a, lhs) & simd.eq(b, rhs))
+        if hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            return Some(pos + offset)
+        }
+        pos += 32
+    }
+    while end - pos > 1 {
+        if data[pos] == left && data[pos + 1] == right {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    if p.width == 2 {
+        return pair_at(data, table[0], table[1], at)
+    }
+    let width = list.len(data)
+    if width - at < p.width {
+        return None
+    }
+    let end = width - p.width + 1
+    let mut pos = at
+    let a = p.rare_a
+    let b = p.rare_b
+    let left: Simd[u8, 32] = simd.splat(table[a])
+    let right: Simd[u8, 32] = simd.splat(table[b])
+    while end - pos >= 32 {
+        let lhs: Simd[u8, 32] = list.lanes(data, pos + a)
+        let rhs: Simd[u8, 32] = list.lanes(data, pos + b)
+        let mut hits = simd.bitmask(simd.eq(lhs, left) & simd.eq(rhs, right))
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            let candidate = pos + offset
+            if literal_at(data, table, candidate, 0, p.width) {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        if data[pos + a] == table[a] && data[pos + b] == table[b] && literal_at(data, table, pos, 0,
+            p.width) {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
+    // A surviving bit identifies a bucket, whose literals are eight apart.
+    let mut buckets: u8 = 255
+    for i in 0u64 .. p.width {
+        let ch = data[pos + i]
+        let lo: u64 = int.widen(ch & 15)
+        let hi: u64 = int.widen(ch >> 4)
+        buckets &= table[32 * i + lo] & table[32 * i + 16 + hi]
+        if buckets == 0 {
+            return false
+        }
+    }
+    let first = 32 * p.width
+    while buckets != 0 {
+        let mut i: u64 = int.widen(int.trailing_zeros(buckets))
+        while i < p.literals {
+            if literal_at(data, table, pos, first + i * p.width, p.width) {
+                return true
+            }
+            i += 8
+        }
+        buckets &= int.wrapping_sub(buckets, 1)
+    }
+    false
+}
+
+fn teddy_votes(data: Bytes, at: u64, lo: Simd[u8, 16], hi: Simd[u8, 16]) -> Simd[u8, 32] {
+    let input: Simd[u8, 32] = list.lanes(data, at)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    simd.swizzle(lo, input & mask) & simd.swizzle(hi, input >> 4)
+}
+
+fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    let width = list.len(data)
+    if width - at < p.width {
+        return None
+    }
+    let end = width - p.width + 1
+    let neutral: Simd[u8, 16] = simd.splat(255)
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = if p.width >= 2 {
+        list.lanes(table, 32)
+    } else {
+        neutral
+    }
+    let high1: Simd[u8, 16] = if p.width >= 2 {
+        list.lanes(table, 48)
+    } else {
+        neutral
+    }
+    let low2: Simd[u8, 16] = if p.width >= 3 {
+        list.lanes(table, 64)
+    } else {
+        neutral
+    }
+    let high2: Simd[u8, 16] = if p.width >= 3 {
+        list.lanes(table, 80)
+    } else {
+        neutral
+    }
+    let low3: Simd[u8, 16] = if p.width == 4 {
+        list.lanes(table, 96)
+    } else {
+        neutral
+    }
+    let high3: Simd[u8, 16] = if p.width == 4 {
+        list.lanes(table, 112)
+    } else {
+        neutral
+    }
+    let mut pos = at
+    while end - pos >= 32 {
+        let mut votes = teddy_votes(data, pos, low0, high0)
+        if p.width >= 2 {
+            votes &= teddy_votes(data, pos + 1, low1, high1)
+        }
+        if p.width >= 3 {
+            votes &= teddy_votes(data, pos + 2, low2, high2)
+        }
+        if p.width == 4 {
+            votes &= teddy_votes(data, pos + 3, low3, high3)
+        }
+        let mut hits = simd.bitmask(~simd.eq(votes, simd.splat(0)))
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            let candidate = pos + offset
+            if teddy_confirm(data, table, p, candidate) {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        if teddy_confirm(data, table, p, pos) {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    if p.kind == Memmem {
+        return memmem_at(data, table, p, at)
+    }
+    if p.kind == Teddy {
+        return teddy_at(data, table, p, at)
+    }
+    memchr_at(data, table, p.literals, at)
+}
+
+fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    match p.reverse_prev {
+        Some(left) => match pair_at(data, left, table[0], at) {
+            Some(start) => Some(start + 1),
+            None => None,
+        },
+        None => memchr_at(data, table, 1, at),
+    }
+}
+
+// A byte's rank in ordinary text, 0 the rarest, eight ranks to a word from the low byte up.
+const PREFILTER_RANK: Inline[u64, 32] =[
+    0x2E2F303132333437,
+    0x2B2CE54342F2672D,
+    0x232425262728292A,
+    0x1C1D1E1F20382122,
+    0xAD9BA08895A494FF,
+    0xE0D7CAE87A86DEDD,
+    0xA8B1B3B7BBCCDCD0,
+    0x7EAEB89AC3E2C8B2,
+    0xA1A2BDAAC29DBF78,
+    0xA7B9B0AB898EC196,
+    0x8F8C9CBCC0AF70BA,
+    0xDF72928A9380857B,
+    0xDAE3FDECEED8F997,
+    0xF4F6E9F1B487F7E6,
+    0xC4C9EBFBF3F58BE7,
+    0x1B7FB5CDB698D6F0,
+    0x9FA9C5E4D5D2D3D4,
+    0x516160625069AC83,
+    0x79998290737491CF,
+    0x6C526F7C6E6D846B,
+    0x75A57D7781718D76,
+    0x4F415D6348536A5C,
+    0xCBD1E1BEC7A3EDA6,
+    0xEF9EF8EACEDBD9C6,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+]

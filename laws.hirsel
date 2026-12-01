@@ -25,11 +25,52 @@ fn raised[R](r: Result[Result[R, Causes], Capacity], want: u64) -> bool {
     }
 }
 
-/// RE-3. The lazy DFA clears its table, refuses an oversize state, gives up after repeated
-/// clears and quits on a Unicode word boundary, and each search still finds the match.
+/// RE-3. The lazy DFA clears its table, refuses an oversize state and quits on a Unicode
+/// word boundary, and each search still finds the match.
 @test
 fn re3_dfa_cache_paths() -> Result[(), ()] {
-    holds(regex_dfa_clear() && regex_dfa_oversize() && regex_dfa_give_up() && regex_dfa_quit())
+    holds(regex_dfa_clear() && regex_dfa_oversize() && regex_dfa_quit())
+}
+
+/// RE-3. A second pass over text in six scripts builds no DFA transition and never
+/// leaves the DFA: every byte of a multi-byte scalar is a cached transition, in both
+/// directions.
+@test
+fn re3_utf8_dfa_zero_misses_warm() -> Result[(), ()] {
+    holds(warm_pass("\\w+", 11) && warm_pass("\\p{Han}+", 1) && warm_pass("(?i)café|straße|привет",
+        4) && warm_pass("(?-u:\\B)\\p{Greek}+", 1))
+}
+
+/// RE-8. A Unicode class compiles to a shared byte automaton, not one chain per range.
+@test
+fn re8_utf8_dag_state_ceiling() -> Result[(), ()] {
+    holds(states_below("\\w", 400) && states_below("\\p{L}", 400) && states_below("[^\\W_]", 400) &&
+        states_below("\\d", 50) && states_below("\\s", 50) && states_below("\\p{Han}", 50) &&
+        states_below(".", 50))
+}
+
+/// RE-7. A pattern that can only match at offset 0 answers without scanning the input,
+/// and a match of one needs no search for its start.
+@test
+fn re7_start_anchored_o1() -> Result[(), ()] {
+    holds(regex_start_anchored())
+}
+
+/// RE-7. A cache that thrashed serves later searches from the DFA again, and patterns
+/// that take a backtracker exponential time finish in steps linear in the input.
+@test
+fn re7_redos_linear_and_recovery() -> Result[(), ()] {
+    holds(regex_thrash_recovery() && regex_redos_linear())
+}
+
+/// RE-7. `replace` and `split` refuse another Regex's cache before they allocate.
+@test
+fn re7_replace_split_check_cache_first() -> Result[(), ()] {
+    holds(raised(isolate(fn() -> bool {
+        foreign_cache_replace()
+    }), RAISED_FAIL) && raised(isolate(fn() -> bool {
+        foreign_cache_split()
+    }), RAISED_FAIL))
 }
 
 /// RE-2. An unsupported Unicode property is reported by name with the supported list.
@@ -139,29 +180,31 @@ fn re1_shared_and_moved(tasks: Tasks) -> Result[(), ()] waits {
 }
 
 fn regex_dfa_clear() -> bool {
-    let re = result.unwrap(new("abcdefghij"))
-    let mut c = cache(re, 0)
+    // Twenty-one states are needed and the smallest table holds fifteen.
+    let re = result.unwrap(new("abcdefghijklmnopqrst"))
+    let mut c = cache_with_budget(re, 0)
     let d = dfa_layout(re, c, false)
     let run = bound bytes 0 {
-        forward_end(re, mut c, "xabcdefghij", 0)
+        forward_end(re, mut c, "xabcdefghijklmnopqrst", 0)
     }
-    let end_is_exact = result.unwrap(run) == Found(11)
-    let did_clear = dfa_clear_count(c.work, d) > 0
-    end_is_exact && did_clear && find(re, mut c, "xabcdefghij", 0) == Some(Match(start: 1, end: 11))
+    let end_is_exact = result.unwrap(run) == Found(21)
+    let did_clear = c.work[d.header + H_CLEARS] > 0
+    end_is_exact && did_clear && find(re, mut c, "xabcdefghijklmnopqrst", 0) == Some(Match(start: 1,
+        end: 21))
 }
 
 fn regex_dfa_oversize() -> bool {
     // The second arm prevents a common suffix from bypassing the wide key.
-    let re = result.unwrap(new("a?{130}b|c"))
-    let mut c = cache(re, 0)
+    let re = result.unwrap(new("a?{300}b|c"))
+    let mut c = cache_with_budget(re, 0)
     let d = dfa_layout(re, c, false)
     let outcome = forward_end(re, mut c, "ab", 0)
     let free_keys = 16 * d.states
-    // Before this retry the table holds the single start key and no clears.
+    // The refusal empties the table but leaves the start key's words in place.
     // The step's closure has an outgoing state for every optional a.
     let first_key = d.keys + 2
-    let step = dfa_walk(re.forward, re.edges, mut c.work, d, first_key, 1, 97, DFA_EDGE, DFA_WORD,
-        true)
+    let step = dfa_walk(re.forward, re.edges, mut c.work, d, first_key, 1, false, 97, DFA_EDGE,
+        DFA_WORD, true)
     let found = result.unwrap(bound bytes 0 {
         find(re, mut c, "ab", 0)
     })
@@ -169,30 +212,200 @@ fn regex_dfa_oversize() -> bool {
         end: 2))
 }
 
-fn regex_dfa_give_up() -> bool {
-    let re = result.unwrap(new("abcdefghijklmnop"))
-    let mut c = cache(re, 0)
-    let d = dfa_layout(re, c, false)
-    let s = "abcdefghijklmnop"
-    // A fresh cache succeeds, and retaining its current state spans several clears.
-    if forward_end(re, mut c, s, 0) != Found(16) {
-        return false
-    }
-    for _ in 0u64 .. 8 {
-        if forward_end(re, mut c, s, 0) == Retry {
-            let built: u64 = int.widen(c.work[d.header + 4])
-            return dfa_clear_count(c.work, d) == 3 && dfa_seen_bytes(c.work, d) < 10 * built &&
-                find(re, mut c, s, 0) == Some(Match(start: 0, end: 16))
-        }
-    }
-    false
-}
-
 fn regex_dfa_quit() -> bool {
     let re = result.unwrap(new("\\B.*"))
-    let mut c = cache(re, 0)
+    let mut c = cache(re)
     let s = "!˗"
     forward_end(re, mut c, s, 0) == Retry && find(re, mut c, s, 0) == Some(Match(start: 0, end: 3))
+}
+
+// Latin, Cyrillic, Greek, Arabic, Han, Hiragana and an emoji. By hand: eleven runs of
+// word scalars, one run of Han, four spellings under simple case folding (ß does not
+// fold to SS), and one run of Greek, which no ASCII word byte borders.
+const MIXED_TEXT: String = "Hello Привет, Ελληνικά العربية 漢字 かな 🎉 café STRASSE straße ПРИВЕТ x_1"
+
+fn walk_matches(re: Regex, mut c: Cache, s: String) -> u64 {
+    let mut k = cursor(0)
+    let mut n: u64 = 0
+    while next(re, mut c, s, mut k) != None {
+        n += 1
+    }
+    n
+}
+
+fn warm_pass(pattern: String, expected: u64) -> bool {
+    let re = result.unwrap(new(pattern))
+    let mut c = cache(re)
+    if count(re, mut c, MIXED_TEXT) != expected || walk_matches(re, mut c, MIXED_TEXT) != expected {
+        return false
+    }
+    let misses = dfa_misses(c)
+    let fallbacks = dfa_fallbacks(c)
+    let again = result.unwrap(bound bytes 0 {
+        count(re, mut c, MIXED_TEXT) == expected && walk_matches(re, mut c, MIXED_TEXT) == expected
+    })
+    again && dfa_misses(c) == misses && dfa_fallbacks(c) == fallbacks
+}
+
+fn states_below(pattern: String, ceiling: u64) -> bool {
+    let re = result.unwrap(new(pattern))
+    list.len(re.forward) < ceiling && list.len(re.reverse) < ceiling
+}
+
+// Whether a search of s from at finds nothing within 256 steps. Returns the cache.
+fn bounded_miss(re: Regex, take c: Cache, s: String, at: u64) -> Option[Cache] {
+    let run = bound steps 256 {
+        let mut inside = take c
+        let found = find(re, mut inside, s, at)
+        (take inside, found)
+    }
+    match take run {
+        Ok((take used, None)) => Some(take used),
+        _ => None,
+    }
+}
+
+// A scan of the 100,000-byte input takes at least one step a byte.
+fn anchored_miss(pattern: String, s: String) -> bool {
+    let re = result.unwrap(new(pattern))
+    let Some(take cold) = bounded_miss(re, cache(re), s, 0) else {
+        return false
+    }
+    let Some(take warm) = bounded_miss(re, take cold, s, 50000) else {
+        return false
+    }
+    match bounded_miss(re, take warm, s, 0) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn regex_start_anchored() -> bool {
+    let mut miss = string.new()
+    string.push_repeat(mut miss, "x", 100000)
+    let mut hit = string.new()
+    string.push(mut hit, "12345")
+    string.push_repeat(mut hit, "x", 100000)
+    let re = result.unwrap(new("^\\d+"))
+    let mut c = cache(re)
+    let reverse = dfa_layout(re, c, true)
+    let found = find(re, mut c, hit, 0)
+    // The start of an anchored match is known, so the reverse DFA never runs.
+    anchored_miss("^\\d+", miss) && anchored_miss("\\Afoo", miss) && anchored_miss("(^a|^b)",
+        miss) && found == Some(Match(start: 0, end: 5)) && c.work[reverse.header + H_BUILT] == 0 &&
+        find(re, mut c, hit, 1) == None
+}
+
+// A string of n binary digits with no period the DFA could settle into.
+fn binary_noise(n: u64) -> String {
+    let mut out = string.with_capacity(n)
+    let mut x: u64 = 0x2545F4914F6CDD1D
+    for _ in 0u64 .. n {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        if (x & 1) == 0 {
+            string.push(mut out, "0")
+        } else {
+            string.push(mut out, "1")
+        }
+    }
+    take out
+}
+
+// [01]*1[01]{18} over binary digits matches from 0 through the eighteenth digit after
+// the last 1 that has eighteen digits after it.
+fn last_counted_one(s: String) -> Option[Match] {
+    let n = string.byte_len(s)
+    let mut at = n
+    while at >= 19 {
+        at -= 1
+        if at + 19 <= n && byte(s, at) == b'1' {
+            return Some(Match(start: 0, end: at + 19))
+        }
+    }
+    None
+}
+
+fn regex_thrash_recovery() -> bool {
+    // The pattern's DFA has 2^18 states and the cache holds fifteen, so noise builds a
+    // state for nearly every byte.
+    let re = result.unwrap(new("[01]*1[01]{18}"))
+    let mut c = cache_with_budget(re, 0)
+    let noise = binary_noise(2000)
+    // Zeros keep the DFA in one state.
+    let quiet = "0000000000000000000000000000000000000000"
+    if find(re, mut c, noise, 0) != last_counted_one(noise) || dfa_fallbacks(c) == 0 {
+        return false
+    }
+    // The cooldown after one thrash is one search.
+    for _ in 0u64 .. 2 {
+        if find(re, mut c, quiet, 0) != None {
+            return false
+        }
+    }
+    let fallbacks = dfa_fallbacks(c)
+    for _ in 0u64 .. 8 {
+        if find(re, mut c, quiet, 0) != None {
+            return false
+        }
+    }
+    let forward = dfa_layout(re, c, false)
+    dfa_fallbacks(c) == fallbacks && c.work[forward.header + H_USED] != 0
+}
+
+// Whether the search takes at most per_byte steps for each byte of s.
+fn linear_search(pattern: String, s: String, per_byte: u64, expected: Option[Match]) -> bool {
+    let re = result.unwrap(new(pattern))
+    let c = cache(re)
+    let run = bound steps per_byte * string.byte_len(s) {
+        let mut inside = take c
+        find(re, mut inside, s, 0)
+    }
+    match run {
+        Ok(found) => found == expected,
+        Error(_) => false,
+    }
+}
+
+fn regex_redos_linear() -> bool {
+    let mut short = string.new()
+    string.push_repeat(mut short, "a", 30)
+    let mut long = string.new()
+    string.push_repeat(mut long, "a", 2000)
+    let mut bang = string.new()
+    string.push_repeat(mut bang, "a", 2000)
+    string.push(mut bang, "!")
+    // A backtracker takes 2^30 steps on the first and 2^2000 on the others. The first
+    // pattern has 95 states, and each of its 30 input bytes builds a DFA state.
+    linear_search("a?{30}a{30}", short, 1500, Some(Match(start: 0, end: 30))) && linear_search(
+        "(a+)+b", long, 10, None) && linear_search("(\\w+)+$", bang, 10, None)
+}
+
+fn foreign_cache_replace() -> bool {
+    let re = result.unwrap(new("(a)"))
+    let other = result.unwrap(new("(a)"))
+    let mut c = cache(other)
+    let out = bound bytes 0 {
+        replace(re, mut c, "a", "$1")
+    }
+    match out {
+        Ok(_) => true,
+        Error(_) => false,
+    }
+}
+
+fn foreign_cache_split() -> bool {
+    let re = result.unwrap(new("a"))
+    let other = result.unwrap(new("a"))
+    let mut c = cache(other)
+    let out = bound bytes 0 {
+        split(re, mut c, "a")
+    }
+    match out {
+        Ok(_) => true,
+        Error(_) => false,
+    }
 }
 
 fn unsupported_unicode_property_names_query() -> bool {
@@ -209,7 +422,7 @@ fn unsupported_unicode_property_names_query() -> bool {
 
 fn simple_unicode_word_includes_marks_and_letter_numbers() -> bool {
     let re = result.unwrap(new("[^\\W_]+"))
-    let mut c = cache(re, 0)
+    let mut c = cache(re)
     let text = "é_Ⅷ"
     find(re, mut c, text, 0) == Some(Match(start: 0, end: 3)) && find(re, mut c, text, 3) == Some(
         Match(start: 4, end: 7))
@@ -217,10 +430,10 @@ fn simple_unicode_word_includes_marks_and_letter_numbers() -> bool {
 
 fn micro_regex() -> bool {
     let empty = result.unwrap(new(""))
-    let mut ec = cache(empty, 0)
+    let mut ec = cache(empty)
     let parts = split(empty, mut ec, "éz")
     let caps = result.unwrap(new("(?P<word>[a-z]+)([0-9])?"))
-    let mut cc = cache(caps, 0)
+    let mut cc = cache(caps)
     let rendered = replace(caps, mut cc, "ab3/cd", "${word}:$2:$$:$0:${missing}")
     list.len(parts) == 4 && parts[0] == "" && parts[1] == "é" && parts[2] == "z" && parts[3] ==
         "" && replace(empty, mut ec, "éz", "-") == "-é-z-" && rendered == "ab:3:$:ab3:/cd::$:cd:"
@@ -228,19 +441,32 @@ fn micro_regex() -> bool {
 
 fn oracle_minimum(pattern: String, expected: u64) -> bool {
     match new(pattern) {
-        Ok(re) => cache_bytes(re, 0) == expected,
+        Ok(re) => cache_bytes_with_budget(re, 0) == expected,
+        Error(_) => false,
+    }
+}
+
+fn oracle_default(pattern: String, expected: u64) -> bool {
+    match new(pattern) {
+        Ok(re) => cache_bytes(re) == expected,
         Error(_) => false,
     }
 }
 
 fn regex_exact_layout() -> bool {
-    // a{k}: Nf=k+5, Nr=k+3, C=4, G=1. Substitution gives 104k+2160 bytes.
+    // W(S) = 2S(C+20) + 32 + 3(Nf+Nr) + 12Nf + 8G(Nf+1) words of four bytes.
+    // a{k}: Nf=k+5, Nr=k+1, G=1. Its bytes fall in five classes (below a, a, above a,
+    // continuation, lead), so C=6 and W(16) = 26k+990: 104k+3960 bytes.
     // ab|cd: the two literal branches begin in one sparse state in each
-    // direction. Nf=8, Nr=6, C=7, G=1, so W(8)=666.
+    // direction. Nf=8, Nr=4, C=9, G=1, so W(16)=1164.
     // (a)(b): four extra capture states in the forward direction only.
-    // Nf=11, Nr=5, C=5, G=3, so W(8)=892.
-    oracle_minimum("a", 2264) && oracle_minimum("a{2}", 2368) && oracle_minimum("a{10}", 3200) &&
-        oracle_minimum("ab|cd", 2664) && oracle_minimum("(a)(b)", 3568)
+    // Nf=11, Nr=3, C=7, G=3, so W(16)=1358.
+    // The default holds 16 states for each forward NFA state, at least 64: 96 for a,
+    // W(96)=5176. For a{2000} that would pass DEFAULT_CACHE_BUDGET, whose 65536 words
+    // leave room for floor((65536 - 52158) / 52) = 257 states: W(257)=65522.
+    oracle_minimum("a", 4064) && oracle_minimum("a{2}", 4168) && oracle_minimum("a{10}", 5000) &&
+        oracle_minimum("ab|cd", 4656) && oracle_minimum("(a)(b)", 5432) && oracle_default("a",
+        20704) && oracle_default("a{2000}", 262088)
 }
 
 fn caught_capacity[R](r: Result[Result[R, Causes], Capacity]) -> Option[Capacity] {
@@ -259,13 +485,13 @@ fn caught_capacity[R](r: Result[Result[R, Causes], Capacity]) -> Option[Capacity
 }
 
 fn denied_cache(re: Regex, budget: u64) -> bool {
-    let requested = cache_bytes(re, budget)
+    let requested = cache_bytes_with_budget(re, budget)
     let available = requested - 1
     // The replacement cause cell costs 32 bytes. Leave exactly `available`
     // for the cache and probe the same bound after catching the failure.
     let scoped_result = bound bytes (available + 32) {
         let attempt = caught_capacity(isolate(fn() -> Cache {
-            cache(re, budget)
+            cache_with_budget(re, budget)
         }))
         let unchanged = bound bytes available {
             true
@@ -282,18 +508,18 @@ fn denied_cache(re: Regex, budget: u64) -> bool {
 // allocation, and the nested bound checks that the available bytes survived.
 fn regex_cache_refusal() -> bool {
     let re = result.unwrap(new("a"))
-    // At C=4 the DFA pair uses 48S words and the fixed portion is 182 words.
-    // A state id is S*C and stays below bit 31: S=floor((2^31-1)/4)=536870911.
-    // W=25769803910.
-    cache_bytes(re, 0xFFFFFFFFFFFFFFFF) == 103079215640 && denied_cache(re, 0) && denied_cache(re,
-        16384) && denied_cache(re, 0xFFFFFFFFFFFFFFFF)
+    // At C=6 the DFA pair uses 52S words and the fixed portion is 184 words.
+    // A state id is S*C and stays below bit 30: S=floor((2^30-1)/6)=178956970.
+    // W=9305762624.
+    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 37223050496 && denied_cache(re, 0) &&
+        denied_cache(re, 16384) && denied_cache(re, 0xFFFFFFFFFFFFFFFF)
 }
 
 fn regex_clone_exact_and_search() -> bool {
     let re = result.unwrap(new("(?<g>a)"))
-    let c = cache(re, 0)
+    let c = cache(re)
     let g = groups(re)
-    let cache_charge = cache_bytes(re, 0)
+    let cache_charge = cache_bytes(re)
     let groups_charge = 16 * group_len(re)
     let mut duplicate: Cache = result.unwrap(bound bytes cache_charge {
         let copied: Cache = clone(c)
@@ -329,14 +555,14 @@ fn regex_clone_exact_and_search() -> bool {
 fn regex_wrong_cache_first() -> bool {
     let re = result.unwrap(new("a"))
     let other = result.unwrap(new("a"))
-    let mut c = cache(other, 0)
+    let mut c = cache(other)
     find(re, mut c, "a", 2) != None
 }
 
 fn regex_wrong_cache_finished() -> bool {
     let re = result.unwrap(new("a"))
     let other = result.unwrap(new("a"))
-    let mut c = cache(other, 0)
+    let mut c = cache(other)
     let mut k = cursor(0)
     let _ = next(other, mut c, "", mut k)
     next(re, mut c, "a", mut k) != None
@@ -344,7 +570,7 @@ fn regex_wrong_cache_finished() -> bool {
 
 fn regex_inside_scalar() -> bool {
     let re = result.unwrap(new(""))
-    let mut c = cache(re, 0)
+    let mut c = cache(re)
     is_match(re, mut c, "é", 1)
 }
 
@@ -356,14 +582,14 @@ fn too_big(p: String) -> bool {
 }
 
 fn regex_counting_limit() -> bool {
-    // Two directions contribute 32k bytes plus 128 for their eight fixed
+    // Two directions contribute 32k bytes plus 96 for their six fixed
     // states. The byte map is 256 bytes and the 10-byte prefix rounds to 16.
-    // k=327667 gives 10,485,744; the next k is the first refusal.
-    let within = match new("a{327667}") {
+    // k=327668 gives 10,485,744; the next k is the first refusal.
+    let within = match new("a{327668}") {
         Ok(re) => size(re) == 10485744,
         Error(_) => false,
     }
-    within && too_big("a{327668}") && too_big("a{327669}") && too_big("a{1000}{1000}") && too_big(
+    within && too_big("a{327669}") && too_big("a{327670}") && too_big("a{1000}{1000}") && too_big(
         "a{4294967295}{4294967295}")
 }
 
@@ -394,10 +620,10 @@ fn regex_scratch_is_capacity() -> bool {
 fn regex_literal_ninety_thousand() -> bool {
     let mut p = string.new()
     string.push_repeat(mut p, "a", 90000)
-    // The two automata use (2 * 90000 + 8) * 16 bytes. The byte map uses
+    // The two automata use (2 * 90000 + 6) * 16 bytes. The byte map uses
     // 256 bytes and the 100-byte prefix rounds up to 104.
     match new(p) {
-        Ok(re) => size(re) == 2880488,
+        Ok(re) => size(re) == 2880456,
         Error(_) => false,
     }
 }
@@ -419,11 +645,12 @@ fn regex_zero_width_repeat_build() -> bool {
         let Ok(Ok(re)) = built else {
             return false
         }
-        // One assertion per direction, eight fixed states, and the byte map.
-        if size(re) != 416u64 {
+        // One assertion per direction, the byte map, and four fixed states: the
+        // pattern is anchored, so it has no scan loop.
+        if size(re) != 352u64 {
             return false
         }
-        let mut c = cache(re, 0u64)
+        let mut c = cache(re)
         if find(re, mut c, "xy", 0u64) != Some(Match(start: 0u64, end: 0u64)) || find(re, mut c,
             "xy", 1u64) != None {
             return false
@@ -453,7 +680,7 @@ fn move_cache(take c: Cache) -> Cache {
 
 fn threshold_trial(re: Regex, input: String, first: Match, probe: String, next_span: Match,
     history: u64, budget: u64) -> Option[bool] {
-    let mut c = cache(re, 0)
+    let mut c = cache_with_budget(re, 0)
     if history != 0 {
         if find(re, mut c, input, 0) != Some(first) {
             return None
@@ -531,7 +758,7 @@ fn regex_dfa_steps() -> bool {
 }
 
 fn fixed_capture_trial(re: Regex, budget: u64) -> Option[bool] {
-    let c = cache(re, 0)
+    let c = cache(re)
     let g = groups(re)
     let start = cursor(0)
     let subject = "xé界éaaa界"
@@ -596,7 +823,7 @@ fn regex_fixed_capture_steps() -> bool {
 }
 
 fn regex_worker(take input: Arc[Regex]) -> Option[Match] {
-    let mut local = cache(input, 0)
+    let mut local = cache(input)
     find(input, mut local, "xa", 0)
 }
 
@@ -611,7 +838,7 @@ fn regex_shared_and_moved(tasks: Tasks) -> bool waits {
     let a = task.spawn(tasks, bytes 65536, arc.share(shared), regex_worker)
     let b = task.spawn(tasks, bytes 65536, arc.share(shared), regex_worker)
     let re = result.unwrap(new("a"))
-    let mut c = cache(re, 0)
+    let mut c = cache(re)
     let _ = find(re, mut c, "xa", 0)
     let moved = task.spawn(tasks, bytes 65536, (take re, take c), regex_moved_worker)
     let expected = Some(Match(start: 1, end: 2))

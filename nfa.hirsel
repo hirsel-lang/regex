@@ -1,0 +1,748 @@
+// One instruction of a compiled program. ByteOp holds lo | hi << 8 in a and its
+// target in b. SplitOp prefers a over b. SaveOp writes slot 2 * a + c and goes to b.
+// AssertOp holds an assert code in a, its flags in b and its target in c. SparseOp
+// owns edges[a .. a + b]; they are disjoint in a forward program and may overlap in
+// a reverse one, which only the lazy DFA runs.
+type NfaOp: key = MatchOp | ByteOp | SplitOp | SaveOp | AssertOp | SparseOp | DeadOp
+
+type NfaState: key {
+    op: NfaOp,
+    a: u32,
+    b: u32,
+    c: u32
+}
+
+type NfaEdge: key {
+    lo: u32,
+    hi: u32,
+    target: u32
+}
+
+// A forward program is the match, the two saves of group 0 and the body, then the two
+// states that skip input before a match unless every match starts at offset 0. A
+// reverse program is the match and the body.
+const FORWARD_BASE: u64 = 3
+
+const UNANCHORED_PREFIX: u64 = 2
+
+const REVERSE_BASE: u64 = 1
+
+type Shape: key {
+    states: u64,
+    edges: u64,
+    pgroup: u64,
+    can_empty: bool,
+    can_consume: bool
+}
+
+fn shape(states: u64, edges: u64, nullable: bool, consuming: bool) -> Shape {
+    Shape(states, edges, pgroup: 0, can_empty: nullable, can_consume: consuming)
+}
+
+fn check_size(f: u64, r: u64, edges: u64, names: u64, text: u64, prefix: u64) -> Result[u64,
+    Error] {
+    let n = 16 * (f + r) + round8(12 * edges) + 256 + 8 * names + round8(text) + round8(prefix)
+    if n > SIZE_LIMIT {
+        Error(TooBig(SIZE_LIMIT))
+    } else {
+        Ok(n)
+    }
+}
+
+fn size_add(a: Shape, b: Shape, is_alt: bool) -> Result[Shape, Error] {
+    let states = a.states + b.states
+    let edges = a.edges + b.edges
+    let _ = check_size(states, 0, edges, 0, 0, 0)?
+    let pgroup = if a.pgroup > b.pgroup {
+        a.pgroup
+    } else {
+        b.pgroup
+    }
+    let nullable = if is_alt {
+        a.can_empty || b.can_empty
+    } else {
+        a.can_empty && b.can_empty
+    }
+    Ok(Shape(states, edges, pgroup, can_empty: nullable, can_consume: a.can_consume ||
+        b.can_consume))
+}
+
+fn sized_repeat(m: Shape, lo: u64, hi: u64) -> Result[Shape, Error] {
+    if lo == 0 && hi == 0 {
+        return Ok(shape(0, 0, true, false))
+    }
+    let mut optional: u64 = 0
+    let mut copies = hi
+    if hi == UNBOUNDED {
+        copies = if lo == 0 {
+            1
+        } else {
+            lo
+        }
+        optional = if lo == 0 && m.can_empty {
+            2
+        } else {
+            1
+        }
+    } else {
+        optional = hi - lo
+    }
+    // The child already passed check_size, and copies is at most u32::MAX.
+    // This product fits u64 even when the regular expression would not.
+    let states = m.states * copies + optional
+    let edges = m.edges * copies
+    let _ = check_size(states, 0, edges, 0, 0, 0)?
+    Ok(Shape(states, edges, pgroup: m.pgroup, can_empty: lo == 0 || m.can_empty,
+        can_consume: m.can_consume))
+}
+
+fn sized_atom(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, Error] {
+    let mut n = read(h.nodes, i)
+    if n.kind == Empty {
+        return Ok(shape(0, 0, true, false))
+    }
+    if n.kind == Literal {
+        return Ok(shape(utf8_width(n.a), 0, false, true))
+    }
+    if n.kind == Assert {
+        return Ok(shape(1, 0, true, false))
+    }
+    if n.kind == CharSet {
+        return sized_set(mut h, mut pool, i, rev)
+    }
+    if n.kind == Repeat {
+        let child = sized_atom(mut h, mut pool, n.first, rev)?
+        if !rev {
+            if child.can_empty {
+                n.more |= REPEAT_NULLABLE
+            }
+            // Preserve where prefix extraction stopped before clamping the bounds.
+            if n.a != n.b || n.a > 10 {
+                n.more |= REPEAT_STOP_PREFIX
+            }
+            if child.can_empty && !child.can_consume {
+                if n.a > 1 {
+                    n.a = 1
+                }
+                n.b = 1
+            }
+            write(mut h.nodes, i, n)
+        }
+        return sized_repeat(child, n.a, n.b)
+    }
+    let mut m = sized_alts(mut h, mut pool, i, rev)?
+    if n.kind == Capture && !rev {
+        m.states += 2
+        if n.a > m.pgroup {
+            m.pgroup = n.a
+        }
+    }
+    Ok(m)
+}
+
+fn sized_seq(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, Error] {
+    let mut m = shape(0, 0, true, false)
+    let mut successor = i
+    while successor != 0 {
+        m = size_add(m, sized_atom(mut h, mut pool, successor, rev)?, false)?
+        successor = read(h.nodes, successor).successor
+    }
+    Ok(m)
+}
+
+cold fn sized_alts(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, Error] {
+    let n = read(h.nodes, i)
+    let mut total = sized_seq(mut h, mut pool, n.first, rev)?
+    if n.more == 0 {
+        return Ok(total)
+    }
+    let sparse = disjoint_literals(h.nodes, i, rev)
+    let mut arms: u64 = 1
+    let mut other = n.more
+    while other != 0 {
+        let branch = read(h.nodes, other)
+        total = size_add(total, sized_seq(mut h, mut pool, branch.first, rev)?, true)?
+        other = branch.more
+        arms += 1
+    }
+    if sparse {
+        total.states = total.states + 1 - arms
+        total.edges += arms
+    } else {
+        total.states += arms - 1
+    }
+    let _ = check_size(total.states, 0, total.edges, 0, 0, 0)?
+    Ok(total)
+}
+
+fn chain_end(xs: List[Node], first: u64, arms: bool) -> u64 {
+    let mut at = first
+    loop {
+        let n = read(xs, at)
+        let successor = if arms {
+            n.more
+        } else {
+            n.successor
+        }
+        if successor == 0 {
+            return at
+        }
+        at = successor
+    }
+}
+
+fn disjoint_literals(xs: List[Node], i: u64, rev: bool) -> bool {
+    let mut seen: Inline[bool, 128] =[false; 128]
+    let mut here = i
+    loop {
+        let arm = read(xs, here)
+        if arm.first == 0 {
+            return false
+        }
+        let mut start: u64 = 0
+        let mut successor = arm.first
+        while successor != 0 {
+            let n = read(xs, successor)
+            if n.kind != Literal || n.a >= 128 {
+                return false
+            }
+            if rev || successor == arm.first {
+                start = n.a
+            }
+            successor = n.successor
+        }
+        if seen[start] {
+            return false
+        }
+        seen[start] = true
+        if arm.more == 0 {
+            return true
+        }
+        here = arm.more
+    }
+}
+
+// Sizes a class. An ASCII class is one state. The forward pass builds any other
+// class's automata once and leaves their pool index plus one in the node's first
+// link, where the reverse pass and both emissions find them.
+fn sized_set(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, Error] {
+    let mut n = read(h.nodes, i)
+    if n.a == n.b {
+        return Ok(shape(1, 0, false, false))
+    }
+    if h.ranges[2 * n.b - 1] < 128 {
+        return Ok(shape(1, if n.b - n.a > 1 {
+            n.b - n.a
+        } else {
+            0
+        }, false, true))
+    }
+    if !rev {
+        n.first = dag_build(mut pool, h.ranges, n.a, n.b) + 1
+        write(mut h.nodes, i, n)
+    }
+    let set = pool.sets[n.first - 1]
+    Ok(shape(set.len, if rev {
+        set.reverse_sparse
+    } else {
+        set.forward_sparse
+    }, false, true))
+}
+
+type Assembler {
+    dag: DagPool,
+    dag_states: List[u32],
+    fw: List[NfaState],
+    rv: List[NfaState],
+    sparse_edges: List[NfaEdge],
+    boundaries: Inline[bool, 257],
+    rev: bool,
+    ops_used: u64,
+    edges_used: u64,
+    has_look: bool,
+    quit_non_ascii: bool,
+    pref_node: u64,
+    pref_start: u64
+}
+
+fn admit_states(n: u64) -> Result[List[NfaState], Error] {
+    let mut xs: List[NfaState] = list.with_capacity(n)
+    list.fill(mut xs, n, NfaState(op: DeadOp, a: 0, b: 0, c: 0))
+    Ok(take xs)
+}
+
+fn admit_edges(n: u64) -> Result[List[NfaEdge], Error] {
+    let mut xs: List[NfaEdge] = list.with_capacity(n)
+    list.fill(mut xs, n, NfaEdge(lo: 0, hi: 0, target: 0))
+    Ok(take xs)
+}
+
+fn admit_u32(n: u64) -> Result[List[u32], Error] {
+    let mut xs: List[u32] = list.with_capacity(n)
+    list.fill(mut xs, n, 0)
+    Ok(take xs)
+}
+
+fn admit_u8(n: u64) -> Result[Bytes, Error] {
+    let mut xs: Bytes = list.with_capacity(n)
+    list.fill(mut xs, n, 0)
+    Ok(take xs)
+}
+
+fn put_op(mut a: Assembler, i: u64, tag: NfaOp, x: u32, y: u32, z: u32) {
+    let state = NfaState(op: tag, a: x, b: y, c: z)
+    if a.rev {
+        a.rv[i] = state
+    } else {
+        a.fw[i] = state
+    }
+}
+
+fn emit(mut a: Assembler, tag: NfaOp, x: u64, y: u64, z: u64) -> u64 {
+    let i = a.ops_used
+    a.ops_used += 1
+    put_op(mut a, i, tag, int.narrow(x), int.narrow(y), int.narrow(z))
+    i
+}
+
+fn edge_bounds(mut a: Assembler, lower: u32, upper: u32) {
+    a.boundaries[lower] = true
+    a.boundaries[int.widen(upper + 1)] = true
+}
+
+fn emit_byte(mut a: Assembler, lo: u32, hi: u32, following: u64) -> u64 {
+    edge_bounds(mut a, lo, hi)
+    emit(mut a, ByteOp, int.widen(lo | (hi << 8)), following, 0)
+}
+
+fn emit_edge(mut a: Assembler, lo: u32, hi: u32, following: u64) {
+    let i = a.edges_used
+    a.edges_used += 1
+    edge_bounds(mut a, lo, hi)
+    a.sparse_edges[i] = NfaEdge(lo, hi, target: int.narrow(following))
+}
+
+fn emit_set(mut a: Assembler, h: Hir, n: Node, following: u64) -> u64 {
+    if n.a == n.b {
+        return emit(mut a, DeadOp, 0, 0, 0)
+    }
+    if h.ranges[2 * n.b - 1] < 128 {
+        if n.b == n.a + 1 {
+            return emit_byte(mut a, h.ranges[2 * n.a], h.ranges[2 * n.a + 1], following)
+        }
+        let offset = a.edges_used
+        for i in n.a .. n.b {
+            emit_edge(mut a, h.ranges[2 * i], h.ranges[2 * i + 1], following)
+        }
+        return emit(mut a, SparseOp, offset, n.b - n.a, 0)
+    }
+    let set = a.dag.sets[n.first - 1]
+    emit_dag(mut a, set, following)
+}
+
+// Emits one direction of a class's automaton and returns its entry. A node is emitted
+// after its targets: forward nodes are stored children first, and a reverse node
+// targets later slots only, except the reverse root in the last slot, which targets
+// any of them.
+fn emit_dag(mut a: Assembler, set: DagSet, following: u64) -> u64 {
+    let rev = a.rev
+    let base = if rev {
+        set.reverse
+    } else {
+        set.forward
+    }
+    for k in 0u64 .. set.len {
+        let slot = if !rev || k == set.len - 1 {
+            k
+        } else {
+            set.len - 2 - k
+        }
+        let entry = a.dag.nodes[base + slot]
+        let offset: u64 = int.widen(entry.offset)
+        let total_count: u64 = int.widen(entry.len)
+        let first = a.edges_used
+        let mut state: u64 = 0
+        for j in offset .. (offset + total_count) {
+            let e = a.dag.edges[j]
+            let target: u64 = if e.target == DAG_ACCEPT {
+                following
+            } else {
+                let at: u64 = int.widen(e.target)
+                int.widen(a.dag_states[at - base])
+            }
+            if total_count == 1 {
+                state = emit_byte(mut a, e.lo, e.hi, target)
+            } else {
+                emit_edge(mut a, e.lo, e.hi, target)
+            }
+        }
+        if total_count != 1 {
+            state = emit(mut a, SparseOp, first, total_count, 0)
+        }
+        a.dag_states[slot] = int.narrow(state)
+    }
+    int.widen(a.dag_states[set.len - 1])
+}
+
+fn emit_scalar(mut a: Assembler, lo: u64, hi: u64, n: u64, following: u64) -> u64 {
+    let mut head = following
+    let mut i: u64 = 0
+    let rev = a.rev
+    while i < n {
+        let p = if rev {
+            i
+        } else {
+            n - i - 1
+        }
+        head = emit_byte(mut a, byte_scalar(lo, n, p), byte_scalar(hi, n, p), head)
+        i += 1
+    }
+    head
+}
+
+fn emit_assert(mut a: Assembler, n: Node, following: u64) -> u64 {
+    a.has_look = true
+    let modes = n.b
+    let kind = assert_kind(n.a)
+    if kind == StartLine || kind == EndLine {
+        if (modes & MULTILINE) != 0 {
+            edge_bounds(mut a, 10, 10)
+            if (modes & CRLF) != 0 {
+                edge_bounds(mut a, 13, 13)
+            }
+        }
+    } else if kind != StartText && kind != EndText {
+        edge_bounds(mut a, 48, 57)
+        edge_bounds(mut a, 65, 90)
+        edge_bounds(mut a, 95, 95)
+        edge_bounds(mut a, 97, 122)
+        if (modes & UNICODE) != 0 {
+            edge_bounds(mut a, 128, 255)
+            a.quit_non_ascii = true
+        }
+    }
+    emit(mut a, AssertOp, n.a, modes, following)
+}
+
+fn ordered_split(mut a: Assembler, lazy: bool, first: u64, second: u64) -> u64 {
+    if lazy {
+        emit(mut a, SplitOp, second, first, 0)
+    } else {
+        emit(mut a, SplitOp, first, second, 0)
+    }
+}
+
+fn emit_repeat(h: Hir, mut a: Assembler, n: Node, following: u64) -> u64 {
+    let lazy = (n.more & REPEAT_LAZY) != 0
+    let mut begin = following
+    let mut mandatory = n.a
+    let maximum = n.b
+    if maximum == UNBOUNDED {
+        let loop_at = emit(mut a, SplitOp, 0, 0, 0)
+        let first = emit_atom(h, mut a, n.first, loop_at)
+        let short = if lazy {
+            following
+        } else {
+            first
+        }
+        let long = if lazy {
+            first
+        } else {
+            following
+        }
+        put_op(mut a, loop_at, SplitOp, int.narrow(short), int.narrow(long), 0)
+        if mandatory == 0 {
+            if (n.more & REPEAT_NULLABLE) != 0 {
+                return ordered_split(mut a, lazy, first, following)
+            }
+            return loop_at
+        }
+        mandatory -= 1
+        begin = first
+    } else {
+        let mut remaining = maximum - mandatory
+        while remaining != 0 {
+            let first = emit_atom(h, mut a, n.first, begin)
+            begin = ordered_split(mut a, lazy, first, following)
+            remaining -= 1
+        }
+    }
+    while mandatory != 0 {
+        begin = emit_atom(h, mut a, n.first, begin)
+        mandatory -= 1
+    }
+    begin
+}
+
+fn emit_atom(h: Hir, mut a: Assembler, i: u64, following: u64) -> u64 {
+    let n = read(h.nodes, i)
+    if n.kind == Empty {
+        return following
+    }
+    if n.kind == Literal {
+        return emit_scalar(mut a, n.a, n.a, utf8_width(n.a), following)
+    }
+    if n.kind == CharSet {
+        return emit_set(mut a, h, n, following)
+    }
+    if n.kind == Assert {
+        return emit_assert(mut a, n, following)
+    }
+    if n.kind == Repeat {
+        return emit_repeat(h, mut a, n, following)
+    }
+    if n.kind == Capture && !a.rev {
+        let end = emit(mut a, SaveOp, n.a, following, 1)
+        let inner = emit_alts(h, mut a, i, end)
+        return emit(mut a, SaveOp, n.a, inner, 0)
+    }
+    emit_alts(h, mut a, i, following)
+}
+
+fn sequence_entry(h: Hir, first: u64, rev: bool) -> u64 {
+    if rev || first == 0 {
+        first
+    } else {
+        chain_end(h.nodes, first, false)
+    }
+}
+
+fn emit_seq(h: Hir, mut a: Assembler, first: u64, following: u64) -> u64 {
+    let rev = a.rev
+    let mut result = following
+    let mut at = sequence_entry(h, first, rev)
+    while at != 0 {
+        if rev && at == a.pref_node {
+            a.pref_start = result
+        }
+        result = emit_atom(h, mut a, at, result)
+        let n = read(h.nodes, at)
+        at = if rev {
+            n.successor
+        } else {
+            n.end
+        }
+    }
+    result
+}
+
+cold fn emit_alts(h: Hir, mut a: Assembler, first: u64, following: u64) -> u64 {
+    let root = read(h.nodes, first)
+    if root.more == 0 {
+        return emit_seq(h, mut a, root.first, following)
+    }
+    let rev = a.rev
+    if disjoint_literals(h.nodes, first, rev) {
+        let offset = a.edges_used
+        let mut at = first
+        loop {
+            let branch = read(h.nodes, at)
+            let mut i = sequence_entry(h, branch.first, rev)
+            let mut target = following
+            let mut n = read(h.nodes, i)
+            let mut successor = if rev {
+                n.successor
+            } else {
+                n.end
+            }
+            while successor != 0 {
+                target = emit_atom(h, mut a, i, target)
+                i = successor
+                n = read(h.nodes, i)
+                successor = if rev {
+                    n.successor
+                } else {
+                    n.end
+                }
+            }
+            let ch: u32 = int.narrow(n.a)
+            emit_edge(mut a, ch, ch, target)
+            if branch.more == 0 {
+                break
+            }
+            at = branch.more
+        }
+        let total_count = a.edges_used - offset
+        return emit(mut a, SparseOp, offset, total_count, 0)
+    }
+    let mut at = chain_end(h.nodes, first, true)
+    let mut start = emit_seq(h, mut a, read(h.nodes, at).first, following)
+    while at != first {
+        at = read(h.nodes, at).end
+        let branch = emit_seq(h, mut a, read(h.nodes, at).first, following)
+        start = emit(mut a, SplitOp, branch, start, 0)
+    }
+    start
+}
+
+fn link_backwards(mut xs: List[Node]) {
+    let mut i: u64 = 0
+    while i < list.len(xs) {
+        let n = read(xs, i)
+        if n.kind == Root || n.kind == Arm || n.kind == Capture || n.kind == Scoped {
+            let mut previous: u64 = 0
+            let mut child = n.first
+            while child != 0 {
+                xs[child].end = previous
+                previous = child
+                child = read(xs, child).successor
+            }
+            if n.more != 0 {
+                xs[n.more].end = i
+            }
+        }
+        i += 1
+    }
+}
+
+type NameLayout: key {
+    total_count: u64,
+    length: u64
+}
+
+fn names_atom(h: Hir, i: u64, mut ns: NameLayout) {
+    let n = read(h.nodes, i)
+    if n.kind == Repeat {
+        names_atom(h, n.first, mut ns)
+    } else if n.kind == Capture || n.kind == Scoped {
+        if n.kind == Capture && n.b != 0 {
+            ns.total_count += 1
+            ns.length += n.end - 1 - n.b
+        }
+        names_size(h, i, mut ns)
+    }
+}
+
+cold fn names_size(h: Hir, i: u64, mut ns: NameLayout) {
+    let mut al = i
+    loop {
+        let arm = read(h.nodes, al)
+        let mut at = arm.first
+        while at != 0 {
+            names_atom(h, at, mut ns)
+            at = read(h.nodes, at).successor
+        }
+        if arm.more == 0 {
+            break
+        }
+        al = arm.more
+    }
+}
+
+type NameTable {
+    index: List[u32],
+    text: Bytes,
+    pos: u64,
+    slot: u64
+}
+
+fn write_name_atom(p: String, h: Hir, i: u64, mut ns: NameTable) {
+    let n = read(h.nodes, i)
+    if n.kind == Repeat {
+        write_name_atom(p, h, n.first, mut ns)
+    } else if n.kind == Capture || n.kind == Scoped {
+        if n.kind == Capture && n.b != 0 {
+            for j in n.b .. (n.end - 1) {
+                ns.text[ns.pos] = byte(p, j)
+                ns.pos += 1
+            }
+            ns.index[2 * ns.slot] = int.narrow(n.a)
+            ns.index[2 * ns.slot + 1] = int.narrow(ns.pos)
+            ns.slot += 1
+        }
+        write_names(p, h, i, mut ns)
+    }
+}
+
+cold fn write_names(p: String, h: Hir, i: u64, mut ns: NameTable) {
+    let mut al = i
+    loop {
+        let arm = read(h.nodes, al)
+        let mut at = arm.first
+        while at != 0 {
+            write_name_atom(p, h, at, mut ns)
+            at = read(h.nodes, at).successor
+        }
+        if arm.more == 0 {
+            break
+        }
+        al = arm.more
+    }
+}
+
+cold fn compile_new(pattern: String, take input_hir: Hir) -> Result[Regex, Error] {
+    let mut hir = take input_hir
+    let mut pool = dag_pool()
+    let f = sized_alts(mut hir, mut pool, 0, false)?
+    let r = sized_alts(mut hir, mut pool, 0, true)?
+    let anchored_start = is_start_anchored(hir, 0)
+    let nf = FORWARD_BASE + f.states + if anchored_start {
+        0
+    } else {
+        UNANCHORED_PREFIX
+    }
+    let nr = REVERSE_BASE + r.states
+    let offsets = fixed_capture_offsets(hir, f.pgroup)
+    let mut candidates = Needles(values: [Needle(items: [0; 8], width: 0, exact: false); 250],
+        linear: [0; 100], end: 0, full: false)
+    let plan = if anchored_start {
+        no_prefilter()
+    } else {
+        choose_prefilter(hir, mut candidates)
+    }
+    let mut ns = NameLayout(total_count: 0, length: 0)
+    names_size(hir, 0, mut ns)
+    let charge = check_size(nf, nr, f.edges + r.edges, ns.total_count, ns.length, plan.bytes_count)?
+    let forward = admit_states(nf)?
+    let reverse = admit_states(nr)?
+    let edges = admit_edges(f.edges + r.edges)?
+    let mut map = admit_u8(256)?
+    let index = admit_u32(2 * ns.total_count)?
+    let text = admit_u8(ns.length)?
+    let mut pref = admit_u8(plan.bytes_count)?
+    write_prefilter(mut pref, plan, candidates)
+    let mut metadata = NameTable(index: take index, text: take text, pos: 0, slot: 0)
+    write_names(pattern, hir, 0, mut metadata)
+    link_backwards(mut hir.nodes)
+    let dag_states = admit_u32(pool.widest)?
+    let mut a = Assembler(dag: take pool, dag_states: take dag_states, fw: take forward,
+        rv: take reverse, sparse_edges: take edges, boundaries: [false; 257], rev: false,
+        ops_used: 0, edges_used: 0, has_look: false, quit_non_ascii: false, pref_node: plan.node_id,
+        pref_start: 0)
+    // No class of bytes mixes continuation bytes with bytes that start a scalar, so
+    // whether an offset is a scalar boundary follows from the class of the byte there.
+    a.boundaries[0] = true
+    edge_bounds(mut a, 0x80, 0xBF)
+    let end = emit(mut a, MatchOp, 0, 0, 0)
+    let save_end = emit(mut a, SaveOp, 0, end, 1)
+    let body = emit_alts(hir, mut a, 0, save_end)
+    let anchored = emit(mut a, SaveOp, 0, body, 0)
+    let mut start = anchored
+    if !anchored_start {
+        let skip_at = a.ops_used + 1
+        start = emit(mut a, SplitOp, anchored, skip_at, 0)
+        let _ = emit_byte(mut a, 0, 255, start)
+    }
+    a.rev = true
+    a.ops_used = 0
+    let rev_end = emit(mut a, MatchOp, 0, 0, 0)
+    let rev_start = emit_alts(hir, mut a, 0, rev_end)
+    let mut classes: u64 = 0
+    let mut b: u64 = 0
+    while b < 256 {
+        if a.boundaries[b] {
+            classes += 1
+        }
+        map[b] = int.narrow(classes - 1)
+        b += 1
+    }
+    let Assembler(fw: take f_program, rv: take r_program, sparse_edges: take transitions, has_look,
+        quit_non_ascii: quit, pref_start: pre_reverse, ..) = take a
+    let NameTable(index: take name_index, text: take name_text, ..) = take metadata
+    Ok(Regex(owner: unique.new(), forward: take f_program, reverse: take r_program,
+        edges: take transitions, class_map: take map, names: take name_index,
+        name_text: take name_text, prefilter: take pref, pref_plan: plan,
+        pref_reverse_start: pre_reverse, charge, group_count: f.pgroup + 1,
+        capture_offsets: offsets, class_count: classes, start, anchored, reverse_start: rev_start,
+        anchored_start, can_empty: f.can_empty, has_look, quit_non_ascii: quit))
+}
