@@ -30,7 +30,7 @@ bench/run.sh "$(command -v hirsel)" /tmp/regex-1.x   # another checkout of the p
 
 ## 1.0.0 against 2.0.0
 
-Measured on an AMD Ryzen 9 5950X, x86_64 Linux, with the hirsellang toolchain at
+Measured on an AMD Ryzen 9 5950X, x86_64 Linux, with the Hirsel toolchain at
 `6920e195`. 1.0.0 is `96bc527`. Every search answer agrees. Compile times of a few
 microseconds are single compiles and vary by about ±30% between runs.
 
