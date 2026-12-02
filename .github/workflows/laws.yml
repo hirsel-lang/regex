@@ -27,6 +27,8 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Hirsel toolchain
         run: tools/install-hirsel
+      - name: Check the example
+        run: examples/run.sh check
       - name: Check the format, the package and its authority
         run: |
           hirsel fmt --check .

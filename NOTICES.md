@@ -81,3 +81,6 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
+
+The code in `examples/log_parser.hirsel` includes portions copyright (c) 2026
+Konstantin Makarchev, distributed under the [MIT license](LICENSE).
