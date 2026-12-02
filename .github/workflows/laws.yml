@@ -1,7 +1,6 @@
 name: Package laws
 on:
-  schedule:
-    - cron: '41 5 * * *'
+  pull_request:
   push:
     branches: [main]
     tags: ['v*']
@@ -36,3 +35,38 @@ jobs:
           python3 tools/gen_ucd.py --ucd-dir "$RUNNER_TEMP/ucd" --check
       - name: Run the package laws
         run: hirsel test . --locked --rerun --test-timeout 300 -j 2
+
+  # Differential fuzzing against the Rust regex crate at the oracle's pin (tools/README.md).
+  diff-fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Hirsel toolchain
+        run: tools/install-hirsel
+      - name: Build diff_fuzz against Rust regex fde4946d
+        run: |
+          git clone -q --filter=blob:none https://github.com/rust-lang/regex "$RUNNER_TEMP/ref-rust-regex"
+          git -C "$RUNNER_TEMP/ref-rust-regex" checkout -q fde4946d4a3cb367338a21493ec91ec7106a12b4
+          crate="$RUNNER_TEMP/diff-fuzz"
+          mkdir -p "$crate/src"
+          cp tools/diff_fuzz.rs "$crate/src/main.rs"
+          cat > "$crate/Cargo.toml" <<TOML
+          [package]
+          name = "diff_fuzz"
+          version = "0.0.0"
+          edition = "2024"
+          publish = false
+
+          [dependencies]
+          regex = { path = "$RUNNER_TEMP/ref-rust-regex", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl", "unicode-gencat", "unicode-script", "unicode-bool"] }
+          regex-syntax = { path = "$RUNNER_TEMP/ref-rust-regex/regex-syntax", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-gencat", "unicode-script", "unicode-bool"] }
+
+          [workspace]
+          TOML
+          cargo build --release --manifest-path "$crate/Cargo.toml"
+      - name: Fuzz 2000 compiling patterns from seed 1
+        run: |
+          "$RUNNER_TEMP/diff-fuzz/target/release/diff_fuzz" "$(command -v hirsel)" "$RUNNER_TEMP/regex-fuzz" 2000 1
