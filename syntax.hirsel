@@ -154,18 +154,7 @@ fn byte(s: String, at: u64) -> u8 {
 }
 
 fn starts(s: String, at: u64, text: String) -> bool {
-    let n = string.byte_len(text)
-    if n > string.byte_len(s) - at {
-        return false
-    }
-    let mut i: u64 = 0
-    while i < n {
-        if byte(s, at + i) != byte(text, i) {
-            return false
-        }
-        i += 1
-    }
-    true
+    list.starts_with_at(string.as_bytes(s), at, string.as_bytes(text))
 }
 
 fn scalar(s: String, at: u64) -> (u64, u64) {
@@ -176,8 +165,7 @@ fn scalar(s: String, at: u64) -> (u64, u64) {
 }
 
 fn is_space(c: u64) -> bool {
-    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <=
-        0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+    char.is_whitespace(as_scalar(c))
 }
 
 fn advance_space(s: String, at: u64, enabled: bool) -> u64 {

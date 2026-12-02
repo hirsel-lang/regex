@@ -3,34 +3,8 @@
 // Construction of Minimal Acyclic Finite-State Automata", 2000). Shared lead bytes and
 // shared continuation tails are each stored once. The reverse automaton is the same
 // graph with every edge turned around, so both directions have the same node count.
-fn utf8_width(c: u64) -> u64 {
-    if c < 0x80 {
-        1
-    } else if c < 0x800 {
-        2
-    } else if c < 0x10000 {
-        3
-    } else {
-        4
-    }
-}
-
-fn byte_scalar(c: u64, n: u64, i: u64) -> u32 {
-    if n == 1 {
-        return int.narrow(c)
-    }
-    let shift = 6 * (n - i - 1)
-    if i == 0 {
-        let prefix: u64 = if n == 2 {
-            0xC0
-        } else if n == 3 {
-            0xE0
-        } else {
-            0xF0
-        }
-        return int.narrow(prefix | (c >> shift))
-    }
-    int.narrow(0x80 | ((c >> shift) & 63))
+fn as_scalar(code: u64) -> char {
+    option.unwrap(char.from_u32(int.narrow(code)))
 }
 
 // A UTF-8 scalar interval is a sorted sequence of byte rectangles. Split where
@@ -310,11 +284,15 @@ fn dag_build(mut pool: DagPool, ranges: List[u32], start: u64, end: u64) -> u64 
         let mut lo: u64 = int.widen(ranges[2 * i])
         let hi: u64 = int.widen(ranges[2 * i + 1])
         while lo <= hi {
-            let n = utf8_width(lo)
+            let first = as_scalar(lo)
+            let n = char.utf8_len(first)
             let last = rectangle_end(lo, hi, n)
+            let final_scalar = as_scalar(last)
             let mut seq: Inline[u32, 4] =[0; 4]
             for p in 0u64 .. n {
-                seq[p] = byte_scalar(lo, n, p) | (byte_scalar(last, n, p) << 8)
+                let low: u32 = int.widen(char.utf8_byte(first, p))
+                let high: u32 = int.widen(char.utf8_byte(final_scalar, p))
+                seq[p] = low | (high << 8)
             }
             dag_add(mut pool, mut path, seq, n)
             lo = last + 1

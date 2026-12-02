@@ -334,7 +334,7 @@ fn main() -> ExitCode {
     std::fs::write(
         out.join("hirsel.hcfg"),
         format!(
-            "pkg_v1.Package(\n    name: \"local/fuzz\",\n    version: \"0.0.0\",\n    min_hirsel: \"0.4.4\",\n    charge: ChargeV1,\n{sources}    dependencies: [(\"std\", Toolchain(package: \"std\", major: 1, authority: []))],\n    tests: Some(Tests(sources: [(\"fuzz.hirsel\", \"regex\")], root_limit: Some(67108864), grants: [], runs: [])),\n)\n"
+            "pkg_v1.Package(\n    name: \"local/fuzz\",\n    version: \"0.0.0\",\n    min_hirsel: \"0.4.5\",\n    charge: ChargeV1,\n{sources}    dependencies: [(\"std\", Toolchain(package: \"std\", major: 1, authority: []))],\n    tests: Some(Tests(sources: [(\"fuzz.hirsel\", \"regex\")], root_limit: Some(67108864), grants: [], runs: [])),\n)\n"
         ),
     )
     .unwrap();

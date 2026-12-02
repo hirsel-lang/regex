@@ -27,10 +27,6 @@ fn clear_slots(mut work: List[u32], first: u64, slots: u64) {
     }
 }
 
-fn boundary(s: String, at: u64) -> bool {
-    at == string.byte_len(s) || (byte(s, at) & 0xC0) != 0x80
-}
-
 fn ascii_word(c: u8) -> bool {
     int.is_ascii_alpha(c) || int.is_ascii_digit(c) || c == b'_'
 }
@@ -103,12 +99,12 @@ fn assertion(kind: AssertKind, mode: u64, s: String, at: u64) -> bool {
     let mut left = ascii_word(prev)
     let mut right = ascii_word(successor)
     if (mode & UNICODE) != 0 {
-        if !boundary(s, at) {
+        if !string.is_boundary(s, at) {
             return false
         }
         if at != 0 {
             let mut before = at - 1
-            while !boundary(s, before) {
+            while !string.is_boundary(s, before) {
                 before -= 1
             }
             left = unicode_word(s, before)
@@ -269,7 +265,7 @@ fn pike_search(re: Regex, mut c: Cache, s: String, at: u64, width: u64, entry: u
             let row = slot_row(now, flow.width, flow.slots, rank)
             let inst = re.forward[state]
             if inst.op == MatchOp {
-                if boundary(s, pos) {
+                if string.is_boundary(s, pos) {
                     let lo = read_slot(c.work, row)
                     let hi = read_slot(c.work, row + 2)
                     found = Some(Match(start: lo, end: hi))

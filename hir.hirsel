@@ -675,7 +675,7 @@ fn fixed_capture_offsets(h: Hir, highest_group: u64) -> Option[CaptureOffsets] {
     while id != 0 {
         let n = read(h.nodes, id)
         if n.kind == Literal {
-            let width = utf8_width(n.a)
+            let width = char.utf8_len(as_scalar(n.a))
             if found {
                 suffix += width
             } else {

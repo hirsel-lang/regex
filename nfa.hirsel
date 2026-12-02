@@ -102,7 +102,7 @@ fn sized_atom(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape,
         return Ok(shape(0, 0, true, false))
     }
     if n.kind == Literal {
-        return Ok(shape(utf8_width(n.a), 0, false, true))
+        return Ok(shape(char.utf8_len(as_scalar(n.a)), 0, false, true))
     }
     if n.kind == Assert {
         return Ok(shape(1, 0, true, false))
@@ -384,7 +384,8 @@ fn emit_dag(mut a: Assembler, set: DagSet, following: u64) -> u64 {
     int.widen(a.dag_states[set.len - 1])
 }
 
-fn emit_scalar(mut a: Assembler, lo: u64, hi: u64, n: u64, following: u64) -> u64 {
+fn emit_scalar(mut a: Assembler, ch: char, following: u64) -> u64 {
+    let n = char.utf8_len(ch)
     let mut head = following
     let mut i: u64 = 0
     let rev = a.rev
@@ -394,7 +395,8 @@ fn emit_scalar(mut a: Assembler, lo: u64, hi: u64, n: u64, following: u64) -> u6
         } else {
             n - i - 1
         }
-        head = emit_byte(mut a, byte_scalar(lo, n, p), byte_scalar(hi, n, p), head)
+        let octet: u32 = int.widen(char.utf8_byte(ch, p))
+        head = emit_byte(mut a, octet, octet, head)
         i += 1
     }
     head
@@ -480,7 +482,7 @@ fn emit_atom(h: Hir, mut a: Assembler, i: u64, following: u64) -> u64 {
         return following
     }
     if n.kind == Literal {
-        return emit_scalar(mut a, n.a, n.a, utf8_width(n.a), following)
+        return emit_scalar(mut a, as_scalar(n.a), following)
     }
     if n.kind == CharSet {
         return emit_set(mut a, h, n, following)

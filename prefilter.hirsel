@@ -65,13 +65,14 @@ fn append_scalar(mut needle: Needle, ch: u64) {
     if !needle.exact {
         return
     }
-    let width = utf8_width(ch)
+    let literal = as_scalar(ch)
+    let width = char.utf8_len(literal)
     for i in 0u64 .. width {
         if needle_width(needle) == SHARED_LITERAL_WIDTH {
             needle.exact = false
             break
         }
-        needle.items[needle_width(needle)] = int.narrow(byte_scalar(ch, width, i))
+        needle.items[needle_width(needle)] = char.utf8_byte(literal, i)
         needle.width += 1
     }
 }
@@ -423,12 +424,13 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
 fn linear_atom(h: Hir, id: u64, mut output: Inline[u8, 100], mut width: u64) -> bool {
     let n = read(h.nodes, id)
     if n.kind == Literal {
-        let scalar_width = utf8_width(n.a)
+        let literal = as_scalar(n.a)
+        let scalar_width = char.utf8_len(literal)
         for offset in 0u64 .. scalar_width {
             if width == MAX_LITERAL_WIDTH {
                 return false
             }
-            output[width] = int.narrow(byte_scalar(n.a, scalar_width, offset))
+            output[width] = char.utf8_byte(literal, offset)
             width += 1
         }
         return true
@@ -535,38 +537,11 @@ fn literal_at(data: Bytes, table: Bytes, pos: u64, first: u64, width: u64) -> bo
 
 fn memchr_at(data: Bytes, table: Bytes, literals: u64, at: u64) -> Option[u64] {
     let end = list.len(data)
-    let mut pos = at
-    let x = table[0]
-    let y = if literals >= 2 {
-        table[1]
-    } else {
-        x
+    match literals {
+        1 => list.find_byte(data, at, end, table[0]),
+        2 => list.find_byte2(data, at, end, table[0], table[1]),
+        _ => list.find_byte3(data, at, end, table[0], table[1], table[2]),
     }
-    let z = if literals == 3 {
-        table[2]
-    } else {
-        x
-    }
-    let xs: Simd[u8, 32] = simd.splat(x)
-    let ys: Simd[u8, 32] = simd.splat(y)
-    let zs: Simd[u8, 32] = simd.splat(z)
-    while end - pos >= 32 {
-        let input: Simd[u8, 32] = list.lanes(data, pos)
-        let candidates = simd.bitmask(simd.eq(input, xs) | simd.eq(input, ys) | simd.eq(input, zs))
-        if candidates != 0 {
-            let low: u64 = int.widen(int.trailing_zeros(candidates))
-            return Some(pos + low)
-        }
-        pos += 32
-    }
-    while pos < end {
-        let ch = data[pos]
-        if ch == x || ch == y || ch == z {
-            return Some(pos)
-        }
-        pos += 1
-    }
-    None
 }
 
 fn pair_at(data: Bytes, left: u8, right: u8, at: u64) -> Option[u64] {
