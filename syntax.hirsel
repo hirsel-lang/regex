@@ -1,16 +1,44 @@
 // Pattern syntax: the parser from pattern text to the AST arena. Syntax follows
 // regex-syntax at fde4946. Scratch belongs to the caller's byte limit. The AST
 // and HIR use one 64-byte node per source token.
-pub type SyntaxKind: key = CaptureLimitExceeded | ClassEscapeInvalid | ClassRangeInvalid
-    | ClassRangeLiteral | ClassUnclosed | DecimalEmpty | DecimalInvalid | EscapeHexEmpty
-    | EscapeHexInvalid | EscapeHexInvalidDigit | EscapeUnexpectedEof | EscapeUnrecognized
-    | FlagDanglingNegation | FlagDuplicate | FlagRepeatedNegation | FlagUnexpectedEof
-    | FlagUnrecognized | GroupNameDuplicate | GroupNameEmpty | GroupNameInvalid
-    | GroupNameUnexpectedEof | GroupUnclosed | GroupUnopened | NestLimitExceeded
-    | RepetitionCountInvalid | RepetitionCountDecimalEmpty | RepetitionCountUnclosed
-    | RepetitionMissing | SpecialWordBoundaryUnclosed | SpecialWordBoundaryUnrecognized
-    | SpecialWordOrRepetitionUnexpectedEof | UnicodeClassInvalid | UnsupportedBackreference
-    | UnsupportedLookAround | UnicodeNotAllowed | InvalidUtf8 | UnicodePropertyNotFound
+pub type SyntaxKind: key =
+    CaptureLimitExceeded
+    | ClassEscapeInvalid
+    | ClassRangeInvalid
+    | ClassRangeLiteral
+    | ClassUnclosed
+    | DecimalEmpty
+    | DecimalInvalid
+    | EscapeHexEmpty
+    | EscapeHexInvalid
+    | EscapeHexInvalidDigit
+    | EscapeUnexpectedEof
+    | EscapeUnrecognized
+    | FlagDanglingNegation
+    | FlagDuplicate
+    | FlagRepeatedNegation
+    | FlagUnexpectedEof
+    | FlagUnrecognized
+    | GroupNameDuplicate
+    | GroupNameEmpty
+    | GroupNameInvalid
+    | GroupNameUnexpectedEof
+    | GroupUnclosed
+    | GroupUnopened
+    | NestLimitExceeded
+    | RepetitionCountInvalid
+    | RepetitionCountDecimalEmpty
+    | RepetitionCountUnclosed
+    | RepetitionMissing
+    | SpecialWordBoundaryUnclosed
+    | SpecialWordBoundaryUnrecognized
+    | SpecialWordOrRepetitionUnexpectedEof
+    | UnicodeClassInvalid
+    | UnsupportedBackreference
+    | UnsupportedLookAround
+    | UnicodeNotAllowed
+    | InvalidUtf8
+    | UnicodePropertyNotFound
     | UnicodePropertyValueNotFound
 
 pub type SyntaxError: key {
@@ -22,8 +50,25 @@ pub type Error = Syntax(SyntaxError) | TooBig(u64)
 
 // One AST node kind per source token. Translation rewrites atoms in place to
 // Literal, CharSet or Empty, so the HIR shares the arena and its indices.
-type NodeKind: key = Root | Arm | Capture | Scoped | Flags | Repeat | Literal | FixedByte | Dot
-    | Assert | Perl | Property | Class | Segment | Range | Ascii | Empty | CharSet
+type NodeKind: key =
+    Root
+    | Arm
+    | Capture
+    | Scoped
+    | Flags
+    | Repeat
+    | Literal
+    | FixedByte
+    | Dot
+    | Assert
+    | Perl
+    | Property
+    | Class
+    | Segment
+    | Range
+    | Ascii
+    | Empty
+    | CharSet
 
 const INSENSITIVE: u64 = 1
 
@@ -528,8 +573,17 @@ fn repetition(s: String, mut p: Parser) -> Result[(), Error] {
 }
 
 // A look-around assertion. An Assert node and an AssertOp state hold its code.
-type AssertKind: key = StartLine | EndLine | StartText | EndText | WordBoundary | NotWordBoundary
-    | WordStart | WordEnd | WordStartHalf | WordEndHalf
+type AssertKind: key =
+    StartLine
+    | EndLine
+    | StartText
+    | EndText
+    | WordBoundary
+    | NotWordBoundary
+    | WordStart
+    | WordEnd
+    | WordStartHalf
+    | WordEndHalf
 
 fn assert_kind(code: u64) -> AssertKind {
     match code {

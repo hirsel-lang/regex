@@ -893,8 +893,18 @@ fn in_ranges(ranges: List[u32], code: u32) -> bool {
 }
 
 // A std.char fact a class must agree with on every scalar.
-type Probe: key = Leaf(char.Category) | Letter | Numeric | Assigned | Alphabetic | Lowercase
-    | Uppercase | WhiteSpace | Decimal | Word | Every
+type Probe: key =
+    Leaf(char.Category)
+    | Letter
+    | Numeric
+    | Assigned
+    | Alphabetic
+    | Lowercase
+    | Uppercase
+    | WhiteSpace
+    | Decimal
+    | Word
+    | Every
 
 fn holds_for(p: Probe, c: char) -> bool {
     match p {
