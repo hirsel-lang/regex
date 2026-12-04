@@ -288,7 +288,7 @@ fn dag_build(mut pool: DagPool, ranges: List[u32], start: u64, end: u64) -> u64 
             let n = char.utf8_len(first)
             let last = rectangle_end(lo, hi, n)
             let final_scalar = as_scalar(last)
-            let mut seq: Inline[u32, 4] =[0; 4]
+            let mut seq: Inline[u32, 4] = [0; 4]
             for p in 0u64 .. n {
                 let low: u32 = int.widen(char.utf8_byte(first, p))
                 let high: u32 = int.widen(char.utf8_byte(final_scalar, p))
@@ -305,7 +305,7 @@ fn dag_build(mut pool: DagPool, ranges: List[u32], start: u64, end: u64) -> u64 
     if len > pool.widest {
         pool.widest = len
     }
-    list.push(mut pool.sets, DagSet(forward: base, reverse, len, forward_sparse: path.sparse,
-        reverse_sparse))
+    list.push(mut pool.sets,
+        DagSet(forward: base, reverse, len, forward_sparse: path.sparse, reverse_sparse))
     list.len(pool.sets) - 1
 }

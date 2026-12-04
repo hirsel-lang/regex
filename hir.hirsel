@@ -39,7 +39,7 @@ cold fn compile_hir(s: String) -> Result[Hir, Error] {
 cold fn translate(s: String, tree: List[Node], mut nodes: List[Node], mut ranges: List[u32]) ->
     Result[(), Error] {
     let mut active = UNICODE
-    let mut pending: Inline[Translate, 753] =[Translate(i: 0, kind: ENTER_ARM, saved: 0); 753]
+    let mut pending: Inline[Translate, 753] = [Translate(i: 0, kind: ENTER_ARM, saved: 0); 753]
     let mut used: u64 = 1
     while used != 0 {
         used -= 1
@@ -610,8 +610,8 @@ fn put_class_frame(mut nodes: List[Node], i: u64, frame: ClassFrame) {
 fn translate_class(s: String, tree: List[Node], root: u64, active: u64, mut nodes: List[Node],
     mut pool: List[u32]) -> Result[(), Error] {
     let start = list.len(pool) / 2
-    put_class_frame(mut nodes, root, ClassFrame(parent: 0, segment: root, successor: read(tree,
-        root).first, lo: start, mid: start))
+    put_class_frame(mut nodes, root, ClassFrame(parent: 0, segment: root,
+        successor: read(tree, root).first, lo: start, mid: start))
     let mut open_class_id = root
     let unicode = (active & UNICODE) != 0
     let insensitive = (active & INSENSITIVE) != 0

@@ -94,7 +94,7 @@ fn any_exact(needles: Needles, first: u64) -> bool {
 
 fn extract_class(h: Hir, n: Node, mut needles: Needles, first: u64, max_end: u64) {
     let old_width = needles.end - first
-    let mut items: Inline[u64, 10] =[0; 10]
+    let mut items: Inline[u64, 10] = [0; 10]
     let mut used: u64 = 0
     for i in n.a .. n.b {
         let lo: u64 = int.widen(h.ranges[2 * i])
@@ -291,7 +291,7 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
     } else if common > 4 || (common > 1 && needles.end > 16) {
         trim_needles(mut needles, common)
     } else {
-        let attempts: Inline[(u64, u64), 5] =[(5, 10), (4, 10), (3, 64), (2, 64), (1, 10)]
+        let attempts: Inline[(u64, u64), 5] = [(5, 10), (4, 10), (3, 64), (2, 64), (1, 10)]
         for (keep, limit) in attempts {
             if needles.end <= limit {
                 break
@@ -380,7 +380,7 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
     if root.more != 0 {
         return no_prefilter()
     }
-    let mut seen: Inline[bool, 128] =[false; 128]
+    let mut seen: Inline[bool, 128] = [false; 128]
     let mut last: u64 = 0
     let mut previous: Option[u8] = None
     let mut needle_previous: Option[u8] = None
@@ -730,7 +730,7 @@ fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option
 }
 
 // A byte's rank in ordinary text, 0 the rarest, eight ranks to a word from the low byte up.
-const PREFILTER_RANK: Inline[u64, 32] =[
+const PREFILTER_RANK: Inline[u64, 32] = [
     0x2E2F303132333437,
     0x2B2CE54342F2672D,
     0x232425262728292A,

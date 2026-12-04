@@ -16,6 +16,7 @@ DerivedCoreProperties.txt, and checks the case-folding closure against CaseFoldi
 
 import argparse
 import re
+import subprocess
 import sys
 import urllib.request
 from hashlib import sha256
@@ -675,7 +676,10 @@ def main():
         for key, value in stats.items():
             print(f"{key}: {value}")
     source = args.target.read_text()
-    updated = splice(source, block)
+    updated = subprocess.run(
+        ["hirsel", "fmt", "--stdin"], input=splice(source, block), text=True,
+        check=True, stdout=subprocess.PIPE,
+    ).stdout
     if args.check:
         if updated != source:
             print(f"{args.target} is stale; run tools/gen_ucd.py --write", file=sys.stderr)

@@ -192,7 +192,7 @@ fn chain_end(xs: List[Node], first: u64, arms: bool) -> u64 {
 }
 
 fn disjoint_literals(xs: List[Node], i: u64, rev: bool) -> bool {
-    let mut seen: Inline[bool, 128] =[false; 128]
+    let mut seen: Inline[bool, 128] = [false; 128]
     let mut here = i
     loop {
         let arm = read(xs, here)

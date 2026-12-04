@@ -170,7 +170,7 @@ fn timed(clock: Clock, re: regex.Regex, s: String, op: u64) -> (u64, u64) {
 }
 
 fn workload(clock: Clock, out: Stdout, name: String, pattern: String, s: String, op: u64) waits {
-    let ops: Inline[String, 4] =["count", "find", "captures", "replace"]
+    let ops: Inline[String, 4] = ["count", "find", "captures", "replace"]
     match regex.new(pattern) {
         Ok(re) => {
             report(out, name, "compile", 0, compile_ns(clock, pattern), regex.size(re))
