@@ -1,43 +1,30 @@
 name: Package laws
+
 on:
   pull_request:
   push:
     branches: [main]
     tags: ['v*']
+  schedule:
+    - cron: '30 2 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
-
   laws:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@b5f85c8158b2f074d7134ddf5fa97c3ff7e49af6 # v0.4.4-pre
-      - name: Fetch locked dependencies
-        run: hirsel fetch . --locked
-      - name: Check the example
-        run: examples/run.sh check
-      - name: Check the format, the package and its authority
-        run: |
-          hirsel fmt --check .
-          hirsel check . --frozen
-          hirsel audit . --frozen
-      - name: Check the Unicode tables against the UCD
-        run: |
-          python3 tools/gen_ucd.py --fetch "$RUNNER_TEMP/ucd"
-          python3 tools/gen_ucd.py --ucd-dir "$RUNNER_TEMP/ucd" --check
-      - name: Run the package laws
-        run: hirsel test . --locked --rerun --test-timeout 300 -j 2
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
+    with:
+      checks: |
+        examples/run.sh check
+        python3 tools/gen_ucd.py --fetch "$RUNNER_TEMP/ucd"
+        python3 tools/gen_ucd.py --ucd-dir "$RUNNER_TEMP/ucd" --check
 
-  # Differential fuzzing against the Rust regex crate at the oracle's pin (tools/README.md).
   diff-fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -45,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@b5f85c8158b2f074d7134ddf5fa97c3ff7e49af6 # v0.4.4-pre
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
       - name: Build diff_fuzz against Rust regex fde4946d
         run: |
           git clone -q --filter=blob:none https://github.com/rust-lang/regex "$RUNNER_TEMP/ref-rust-regex"
