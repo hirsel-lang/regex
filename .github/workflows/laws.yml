@@ -6,7 +6,7 @@ on:
     branches: [main]
     tags: ['v*']
   schedule:
-    - cron: '30 2 * * *'
+    - cron: '30 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
     with:
       checks: |
         examples/run.sh check
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@9f1e88da356426563542c8826f11c91b276e7c18
       - name: Build diff_fuzz against Rust regex fde4946d
         run: |
           git clone -q --filter=blob:none https://github.com/rust-lang/regex "$RUNNER_TEMP/ref-rust-regex"
