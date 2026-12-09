@@ -1,14 +1,29 @@
 pkg_v1.Package(
     name: "hirsel.ai/regex",
-    version: "2.0.1",
-    min_hirsel: "0.4.4",
-    description: Some("Regular expressions over UTF-8 strings with the syntax and leftmost-first semantics of Rust's regex crate, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges."),
+    version: "2.0.2",
+    min_hirsel: "0.5.0",
+    description: Some(
+        "Regular expressions over UTF-8 strings with the syntax and leftmost-first semantics of Rust's regex crate, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges.",
+    ),
     charge: ChargeV1,
-    sources: [("ucd.hirsel", "regex"), ("syntax.hirsel", "regex"), ("hir.hirsel", "regex"),
-        ("utf8_dag.hirsel", "regex"), ("nfa.hirsel", "regex"), ("prefilter.hirsel", "regex"),
-        ("dfa.hirsel", "regex"), ("pike.hirsel", "regex"), ("regex.hirsel", "regex")],
+    sources: [
+        ("ucd.hirsel", "regex"),
+        ("syntax.hirsel", "regex"),
+        ("hir.hirsel", "regex"),
+        ("utf8_dag.hirsel", "regex"),
+        ("nfa.hirsel", "regex"),
+        ("prefilter.hirsel", "regex"),
+        ("dfa.hirsel", "regex"),
+        ("pike.hirsel", "regex"),
+        ("regex.hirsel", "regex"),
+    ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
-    tests: Some(Tests(sources: [("laws.hirsel", "regex"), ("corpus.hirsel", "regex")], root_limit: Some(67108864), grants: [Tasks], runs: [
-        ("hirsel.ai/regex@2/regex/re6_cache_refusal", TestRun(root_limit: Some(75000000000))),
-    ])),
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "regex"), ("corpus.hirsel", "regex")],
+        root_limit: Some(67108864),
+        grants: [Tasks],
+        runs: [
+            ("hirsel.ai/regex@2/regex/re6_cache_refusal", TestRun(root_limit: Some(75000000000))),
+        ],
+    )),
 )
