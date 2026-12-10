@@ -2,9 +2,9 @@
 
 Regular expressions over UTF-8 strings for Hirsel, with the syntax and leftmost-first
 semantics of Rust's `regex` crate. The package is `hirsel.ai/regex@2`: pure Hirsel,
-`authority: []`, and it depends on `std@1` only. Its Unicode classes come straight from
-the Unicode 18.0.0 Character Database: every General_Category, every Script and the core
-binary properties, through `\p{..}` and `\P{..}`.
+with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
+The Unicode 18.0.0 data supplies every general category, every script and the
+core binary properties through `\p{..}` and `\P{..}`.
 
 ## Changes from 1.x
 
