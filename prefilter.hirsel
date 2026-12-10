@@ -42,8 +42,16 @@ type Prefilter: key {
 }
 
 fn no_prefilter() -> Prefilter {
-    Prefilter(kind: NoPrefilter, width: 0, literals: 0, rare_a: 0, rare_b: 0, bytes_count: 0,
-        reverse_prev: None, node_id: 0)
+    Prefilter(
+        kind: NoPrefilter,
+        width: 0,
+        literals: 0,
+        rare_a: 0,
+        rare_b: 0,
+        bytes_count: 0,
+        reverse_prev: None,
+        node_id: 0,
+    )
 }
 
 fn blank_needle() -> Needle {
@@ -302,18 +310,42 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
     if needles.end == 1 {
         let needle = needles.values[0]
         if needle.width == 1 {
-            return Prefilter(kind: Memchr, width: 1, literals: 1, rare_a: 0, rare_b: 0,
-                bytes_count: 1, reverse_prev: None, node_id: 0)
+            return Prefilter(
+                kind: Memchr,
+                width: 1,
+                literals: 1,
+                rare_a: 0,
+                rare_b: 0,
+                bytes_count: 1,
+                reverse_prev: None,
+                node_id: 0,
+            )
         }
         let (rare_a, rare_b) = rare_pair(needle)
-        return Prefilter(kind: Memmem, width: needle_width(needle), literals: 1, rare_a, rare_b,
-            bytes_count: needle_width(needle), reverse_prev: None, node_id: 0)
+        return Prefilter(
+            kind: Memmem,
+            width: needle_width(needle),
+            literals: 1,
+            rare_a,
+            rare_b,
+            bytes_count: needle_width(needle),
+            reverse_prev: None,
+            node_id: 0,
+        )
     }
     if min_width == 1 || needles.values[0].width == 1 {
         trim_needles(mut needles, 1)
         if needles.end <= 3 {
-            return Prefilter(kind: Memchr, width: 1, literals: needles.end, rare_a: 0, rare_b: 0,
-                bytes_count: needles.end, reverse_prev: None, node_id: 0)
+            return Prefilter(
+                kind: Memchr,
+                width: 1,
+                literals: needles.end,
+                rare_a: 0,
+                rare_b: 0,
+                bytes_count: needles.end,
+                reverse_prev: None,
+                node_id: 0,
+            )
         }
         return no_prefilter()
     }
@@ -328,8 +360,16 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
         }
     }
     trim_needles(mut needles, width)
-    Prefilter(kind: Teddy, width, literals: needles.end, rare_a: 0, rare_b: 0, bytes_count: width *
-        (32 + needles.end), reverse_prev: None, node_id: 0)
+    Prefilter(
+        kind: Teddy,
+        width,
+        literals: needles.end,
+        rare_a: 0,
+        rare_b: 0,
+        bytes_count: width * (32 + needles.end),
+        reverse_prev: None,
+        node_id: 0,
+    )
 }
 
 fn mark_ascii(mut seen: Inline[bool, 128], lo: u64, hi: u64) {
@@ -411,12 +451,20 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
     needles.values[0] = blank_needle()
     append_scalar(mut needles.values[0], n.a)
     needles.end = 1
-    Prefilter(kind: if n.successor == 0 {
-        ReverseSuffix
-    } else {
-        ReverseInner
-    }, width: 1, literals: 1, rare_a: 0, rare_b: 0, bytes_count: 1, reverse_prev: needle_previous,
-        node_id: last)
+    Prefilter(
+        kind: if n.successor == 0 {
+            ReverseSuffix
+        } else {
+            ReverseInner
+        },
+        width: 1,
+        literals: 1,
+        rare_a: 0,
+        rare_b: 0,
+        bytes_count: 1,
+        reverse_prev: needle_previous,
+        node_id: last,
+    )
 }
 
 // A single mandatory prefix can keep the extractor's full width. Multiple
@@ -488,8 +536,16 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
         let _ = linear_sequence(h, root.first, mut needles.linear, mut width)
         if width > SHARED_LITERAL_WIDTH {
             let (a, b) = linear_pair(needles.linear, width)
-            return Prefilter(kind: Memmem, width, literals: 1, rare_a: a, rare_b: b,
-                bytes_count: width, reverse_prev: None, node_id: 0)
+            return Prefilter(
+                kind: Memmem,
+                width,
+                literals: 1,
+                rare_a: a,
+                rare_b: b,
+                bytes_count: width,
+                reverse_prev: None,
+                node_id: 0,
+            )
         }
     }
     extract_prefixes(h, mut needles)
@@ -597,8 +653,9 @@ fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
         pos += 32
     }
     while pos < end {
-        if data[pos + a] == table[a] && data[pos + b] == table[b] && literal_at(data, table, pos, 0,
-            p.width) {
+        if data[pos + a] == table[a]
+            && data[pos + b] == table[b]
+            && literal_at(data, table, pos, 0, p.width) {
             return Some(pos)
         }
         pos += 1
@@ -730,7 +787,10 @@ fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option
 }
 
 // A byte's rank in ordinary text, 0 the rarest, eight ranks to a word from the low byte up.
-const PREFILTER_RANK: Inline[u64, 32] = [
+const PREFILTER_RANK: Inline[
+    u64,
+    32,
+] = [
     0x2E2F303132333437,
     0x2B2CE54342F2672D,
     0x232425262728292A,

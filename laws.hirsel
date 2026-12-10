@@ -37,16 +37,26 @@ fn re3_dfa_cache_paths() -> Result[(), ()] {
 /// directions.
 @test
 fn re3_utf8_dfa_zero_misses_warm() -> Result[(), ()] {
-    holds(warm_pass("\\w+", 11) && warm_pass("\\p{Han}+", 1) && warm_pass("(?i)café|straße|привет",
-        4) && warm_pass("(?-u:\\B)\\p{Greek}+", 1))
+    holds(
+        warm_pass("\\w+", 11)
+            && warm_pass("\\p{Han}+", 1)
+            && warm_pass("(?i)café|straße|привет", 4)
+            && warm_pass("(?-u:\\B)\\p{Greek}+", 1),
+    )
 }
 
 /// RE-8. A Unicode class compiles to a shared byte automaton, not one chain per range.
 @test
 fn re8_utf8_dag_state_ceiling() -> Result[(), ()] {
-    holds(states_below("\\w", 400) && states_below("\\p{L}", 400) && states_below("[^\\W_]", 400) &&
-        states_below("\\d", 50) && states_below("\\s", 50) && states_below("\\p{Han}", 50) &&
-        states_below(".", 50))
+    holds(
+        states_below("\\w", 400)
+            && states_below("\\p{L}", 400)
+            && states_below("[^\\W_]", 400)
+            && states_below("\\d", 50)
+            && states_below("\\s", 50)
+            && states_below("\\p{Han}", 50)
+            && states_below(".", 50),
+    )
 }
 
 /// RE-7. A pattern that can only match at offset 0 answers without scanning the input,
@@ -66,11 +76,24 @@ fn re7_redos_linear_and_recovery() -> Result[(), ()] {
 /// RE-7. `replace` and `split` refuse another Regex's cache before they allocate.
 @test
 fn re7_replace_split_check_cache_first() -> Result[(), ()] {
-    holds(raised(isolate(fn() -> bool {
-        foreign_cache_replace()
-    }), RAISED_FAIL) && raised(isolate(fn() -> bool {
-        foreign_cache_split()
-    }), RAISED_FAIL))
+    holds(
+        raised(
+            isolate(
+                fn() -> bool {
+                    foreign_cache_replace()
+                },
+            ),
+            RAISED_FAIL,
+        )
+            && raised(
+                isolate(
+                    fn() -> bool {
+                        foreign_cache_split()
+                    },
+                ),
+                RAISED_FAIL,
+            ),
+    )
 }
 
 /// RE-2. An unsupported Unicode property is reported by name with the supported list.
@@ -94,9 +117,14 @@ fn re4_split_and_replace() -> Result[(), ()] {
 /// RE-6. A finalizer whose grant is one byte short of a Groups list raises Capacity.
 @test
 fn re6_groups_in_finalizer() -> Result[(), ()] {
-    holds(raised(isolate(fn() -> bool {
-        regex_groups_finalizer()
-    }), RAISED_CAPACITY))
+    holds(raised(
+        isolate(
+            fn() -> bool {
+                regex_groups_finalizer()
+            },
+        ),
+        RAISED_CAPACITY,
+    ))
 }
 
 /// RE-6. Cache sizes match the hand-derived layout formula.
@@ -121,19 +149,37 @@ fn re6_clone_exact_and_search() -> Result[(), ()] {
 /// RE-1. A cache made for another Regex fails, fresh or after a finished cursor.
 @test
 fn re1_wrong_cache() -> Result[(), ()] {
-    holds(raised(isolate(fn() -> bool {
-        regex_wrong_cache_first()
-    }), RAISED_FAIL) && raised(isolate(fn() -> bool {
-        regex_wrong_cache_finished()
-    }), RAISED_FAIL))
+    holds(
+        raised(
+            isolate(
+                fn() -> bool {
+                    regex_wrong_cache_first()
+                },
+            ),
+            RAISED_FAIL,
+        )
+            && raised(
+                isolate(
+                    fn() -> bool {
+                        regex_wrong_cache_finished()
+                    },
+                ),
+                RAISED_FAIL,
+            ),
+    )
 }
 
 /// RE-3. A start offset inside a UTF-8 scalar fails with Bounds.
 @test
 fn re3_inside_scalar() -> Result[(), ()] {
-    holds(raised(isolate(fn() -> bool {
-        regex_inside_scalar()
-    }), RAISED_BOUNDS))
+    holds(raised(
+        isolate(
+            fn() -> bool {
+                regex_inside_scalar()
+            },
+        ),
+        RAISED_BOUNDS,
+    ))
 }
 
 /// RE-8. The compiled size limit admits the last fitting repetition and refuses the next.
@@ -189,8 +235,9 @@ fn regex_dfa_clear() -> bool {
     }
     let end_is_exact = result.unwrap(run) == Found(21)
     let did_clear = c.work[d.header + H_CLEARS] > 0
-    end_is_exact && did_clear && find(re, mut c, "xabcdefghijklmnopqrst", 0) == Some(
-        Match(start: 1, end: 21))
+    end_is_exact
+        && did_clear
+        && find(re, mut c, "xabcdefghijklmnopqrst", 0) == Some(Match(start: 1, end: 21))
 }
 
 fn regex_dfa_oversize() -> bool {
@@ -203,13 +250,27 @@ fn regex_dfa_oversize() -> bool {
     // The refusal empties the table but leaves the start key's words in place.
     // The step's closure has an outgoing state for every optional a.
     let first_key = d.keys + 2
-    let step = dfa_walk(re.forward, re.edges, mut c.work, d, first_key, 1, false, 97, DFA_EDGE,
-        DFA_WORD, true)
-    let found = result.unwrap(bound bytes 0 {
-        find(re, mut c, "ab", 0)
-    })
-    outcome == Retry && 8 * dfa_key_units(step.len_out) > free_keys && found == Some(
-        Match(start: 0, end: 2))
+    let step = dfa_walk(
+        re.forward,
+        re.edges,
+        mut c.work,
+        d,
+        first_key,
+        1,
+        false,
+        97,
+        DFA_EDGE,
+        DFA_WORD,
+        true,
+    )
+    let found = result.unwrap(
+        bound bytes 0 {
+            find(re, mut c, "ab", 0)
+        },
+    )
+    outcome == Retry
+        && 8 * dfa_key_units(step.len_out) > free_keys
+        && found == Some(Match(start: 0, end: 2))
 }
 
 fn regex_dfa_quit() -> bool {
@@ -241,9 +302,12 @@ fn warm_pass(pattern: String, expected: u64) -> bool {
     }
     let misses = dfa_misses(c)
     let fallbacks = dfa_fallbacks(c)
-    let again = result.unwrap(bound bytes 0 {
-        count(re, mut c, MIXED_TEXT) == expected && walk_matches(re, mut c, MIXED_TEXT) == expected
-    })
+    let again = result.unwrap(
+        bound bytes 0 {
+            count(re, mut c, MIXED_TEXT) == expected
+                && walk_matches(re, mut c, MIXED_TEXT) == expected
+        },
+    )
     again && dfa_misses(c) == misses && dfa_fallbacks(c) == fallbacks
 }
 
@@ -291,9 +355,12 @@ fn regex_start_anchored() -> bool {
     let reverse = dfa_layout(re, c, true)
     let found = find(re, mut c, hit, 0)
     // The start of an anchored match is known, so the reverse DFA never runs.
-    anchored_miss("^\\d+", miss) && anchored_miss("\\Afoo", miss) && anchored_miss("(^a|^b)",
-        miss) && found == Some(Match(start: 0, end: 5)) && c.work[reverse.header + H_BUILT] == 0 &&
-        find(re, mut c, hit, 1) == None
+    anchored_miss("^\\d+", miss)
+        && anchored_miss("\\Afoo", miss)
+        && anchored_miss("(^a|^b)", miss)
+        && found == Some(Match(start: 0, end: 5))
+        && c.work[reverse.header + H_BUILT] == 0
+        && find(re, mut c, hit, 1) == None
 }
 
 // A string of n binary digits with no period the DFA could settle into.
@@ -378,8 +445,9 @@ fn regex_redos_linear() -> bool {
     string.push(mut bang, "!")
     // A backtracker takes 2^30 steps on the first and 2^2000 on the others. The first
     // pattern has 95 states, and each of its 30 input bytes builds a DFA state.
-    linear_search("a?{30}a{30}", short, 1500, Some(Match(start: 0, end: 30))) && linear_search(
-        "(a+)+b", long, 10, None) && linear_search("(\\w+)+$", bang, 10, None)
+    linear_search("a?{30}a{30}", short, 1500, Some(Match(start: 0, end: 30)))
+        && linear_search("(a+)+b", long, 10, None)
+        && linear_search("(\\w+)+$", bang, 10, None)
 }
 
 fn foreign_cache_replace() -> bool {
@@ -416,16 +484,16 @@ fn unsupported_unicode_property_names_query() -> bool {
     let Some(take message) = unicode_property_message(pattern, e) else {
         return false
     }
-    message ==
-        "Unsupported Unicode property `gc=Greek`. Supported are General_Category values, Unicode 18.0.0 Script values and the core binary properties."
+    message
+        == "Unsupported Unicode property `gc=Greek`. Supported are General_Category values, Unicode 18.0.0 Script values and the core binary properties."
 }
 
 fn simple_unicode_word_includes_marks_and_letter_numbers() -> bool {
     let re = result.unwrap(new("[^\\W_]+"))
     let mut c = cache(re)
     let text = "é_Ⅷ"
-    find(re, mut c, text, 0) == Some(Match(start: 0, end: 3)) && find(re, mut c, text, 3) == Some(
-        Match(start: 4, end: 7))
+    find(re, mut c, text, 0) == Some(Match(start: 0, end: 3))
+        && find(re, mut c, text, 3) == Some(Match(start: 4, end: 7))
 }
 
 fn micro_regex() -> bool {
@@ -435,8 +503,13 @@ fn micro_regex() -> bool {
     let caps = result.unwrap(new("(?P<word>[a-z]+)([0-9])?"))
     let mut cc = cache(caps)
     let rendered = replace(caps, mut cc, "ab3/cd", "${word}:$2:$$:$0:${missing}")
-    list.len(parts) == 4 && parts[0] == "" && parts[1] == "é" && parts[2] == "z" && parts[3] ==
-        "" && replace(empty, mut ec, "éz", "-") == "-é-z-" && rendered == "ab:3:$:ab3:/cd::$:cd:"
+    list.len(parts) == 4
+        && parts[0] == ""
+        && parts[1] == "é"
+        && parts[2] == "z"
+        && parts[3] == ""
+        && replace(empty, mut ec, "éz", "-") == "-é-z-"
+        && rendered == "ab:3:$:ab3:/cd::$:cd:"
 }
 
 fn oracle_minimum(pattern: String, expected: u64) -> bool {
@@ -464,9 +537,13 @@ fn regex_exact_layout() -> bool {
     // The default holds 16 states for each forward NFA state, at least 64: 96 for a,
     // W(96)=5176. For a{2000} that would pass DEFAULT_CACHE_BUDGET, whose 65536 words
     // leave room for floor((65536 - 52158) / 52) = 257 states: W(257)=65522.
-    oracle_minimum("a", 4064) && oracle_minimum("a{2}", 4168) && oracle_minimum("a{10}", 5000) &&
-        oracle_minimum("ab|cd", 4656) && oracle_minimum("(a)(b)", 5432) && oracle_default("a",
-        20704) && oracle_default("a{2000}", 262088)
+    oracle_minimum("a", 4064)
+        && oracle_minimum("a{2}", 4168)
+        && oracle_minimum("a{10}", 5000)
+        && oracle_minimum("ab|cd", 4656)
+        && oracle_minimum("(a)(b)", 5432)
+        && oracle_default("a", 20704)
+        && oracle_default("a{2000}", 262088)
 }
 
 fn caught_capacity[R](r: Result[Result[R, Causes], Capacity]) -> Option[Capacity] {
@@ -490,9 +567,11 @@ fn denied_cache(re: Regex, budget: u64) -> bool {
     // The replacement cause cell costs 32 bytes. Leave exactly `available`
     // for the cache and probe the same bound after catching the failure.
     let scoped_result = bound bytes (available + 32) {
-        let attempt = caught_capacity(isolate(fn() -> Cache {
-            cache_with_budget(re, budget)
-        }))
+        let attempt = caught_capacity(isolate(
+            fn() -> Cache {
+                cache_with_budget(re, budget)
+            },
+        ))
         let unchanged = bound bytes available {
             true
         }
@@ -511,8 +590,10 @@ fn regex_cache_refusal() -> bool {
     // At C=6 the DFA pair uses 52S words and the fixed portion is 184 words.
     // A state id is S*C and stays below bit 30: S=floor((2^30-1)/6)=178956970.
     // W=9305762624.
-    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 37223050496 && denied_cache(re, 0) &&
-        denied_cache(re, 16384) && denied_cache(re, 0xFFFFFFFFFFFFFFFF)
+    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 37223050496
+        && denied_cache(re, 0)
+        && denied_cache(re, 16384)
+        && denied_cache(re, 0xFFFFFFFFFFFFFFFF)
 }
 
 fn regex_clone_exact_and_search() -> bool {
@@ -521,35 +602,49 @@ fn regex_clone_exact_and_search() -> bool {
     let g = groups(re)
     let cache_charge = cache_bytes(re)
     let groups_charge = 16 * group_len(re)
-    let mut duplicate: Cache = result.unwrap(bound bytes cache_charge {
-        let copied: Cache = clone(c)
-        take copied
-    })
-    let mut slots: Groups = result.unwrap(bound bytes groups_charge {
-        let copied: Groups = clone(g)
-        take copied
-    })
-    let misses = isolate(fn() -> Result[Cache, Capacity] {
-        bound bytes cache_charge - 1 {
-            clone(c)
+    let mut duplicate: Cache = result.unwrap(
+        bound bytes cache_charge {
+            let copied: Cache = clone(c)
+            take copied
+        },
+    )
+    let mut slots: Groups = result.unwrap(
+        bound bytes groups_charge {
+            let copied: Groups = clone(g)
+            take copied
+        },
+    )
+    let misses = isolate(
+        fn() -> Result[Cache, Capacity] {
+            bound bytes cache_charge - 1 {
+                clone(c)
+            }
+        },
+    )
+    let groups_miss = isolate(
+        fn() -> Result[Groups, Capacity] {
+            bound bytes groups_charge - 1 {
+                clone(g)
+            }
+        },
+    )
+    let got = result.unwrap(
+        bound bytes 0 {
+            captures(re, mut duplicate, "za", 0, mut slots)
+                && group(slots, 1) == Some(Match(start: 1, end: 2))
+        },
+    )
+    got
+        && (
+            match caught_capacity(take misses) {
+                Some(e) => e.requested == cache_charge && e.available == cache_charge - 1,
+                None => false,
+            }
+        )
+        && match caught_capacity(take groups_miss) {
+            Some(e) => e.requested == groups_charge && e.available == groups_charge - 1,
+            None => false,
         }
-    })
-    let groups_miss = isolate(fn() -> Result[Groups, Capacity] {
-        bound bytes groups_charge - 1 {
-            clone(g)
-        }
-    })
-    let got = result.unwrap(bound bytes 0 {
-        captures(re, mut duplicate, "za", 0, mut slots) && group(slots, 1) == Some(
-            Match(start: 1, end: 2))
-    })
-    got && (match caught_capacity(take misses) {
-        Some(e) => e.requested == cache_charge && e.available == cache_charge - 1,
-        None => false,
-    }) && match caught_capacity(take groups_miss) {
-        Some(e) => e.requested == groups_charge && e.available == groups_charge - 1,
-        None => false,
-    }
 }
 
 fn regex_wrong_cache_first() -> bool {
@@ -589,32 +684,42 @@ fn regex_counting_limit() -> bool {
         Ok(re) => size(re) == 10485744,
         Error(_) => false,
     }
-    within && too_big("a{327669}") && too_big("a{327670}") && too_big("a{1000}{1000}") && too_big(
-        "a{4294967295}{4294967295}")
+    within
+        && too_big("a{327669}")
+        && too_big("a{327670}")
+        && too_big("a{1000}{1000}")
+        && too_big("a{4294967295}{4294967295}")
 }
 
 fn regex_scratch_is_capacity() -> bool {
     // "abc" has L=3 and its parse arena is exactly 64*(L+1).
-    let parse_denied = isolate(fn() -> Result[Result[Regex, Error], Capacity] {
-        bound bytes 255 {
-            new("abc")
-        }
-    })
+    let parse_denied = isolate(
+        fn() -> Result[Result[Regex, Error], Capacity] {
+            bound bytes 255 {
+                new("abc")
+            }
+        },
+    )
     // Five pattern bytes means 384 bytes each for the parse and HIR
     // arenas. With 768 bytes, the first growth of the class pool is refused
     // even though the class will eventually disappear under {0}.
-    let class_denied = isolate(fn() -> Result[Result[Regex, Error], Capacity] {
-        bound bytes 768 {
-            new("\\w{0}")
+    let class_denied = isolate(
+        fn() -> Result[Result[Regex, Error], Capacity] {
+            bound bytes 768 {
+                new("\\w{0}")
+            }
+        },
+    )
+    (
+        match caught_capacity(take parse_denied) {
+            Some(e) => e.requested == 256 && e.available == 255,
+            None => false,
         }
-    })
-    (match caught_capacity(take parse_denied) {
-        Some(e) => e.requested == 256 && e.available == 255,
-        None => false,
-    }) && match caught_capacity(take class_denied) {
-        Some(e) => e.requested > 0 && e.available == 0,
-        None => false,
-    }
+    )
+        && match caught_capacity(take class_denied) {
+            Some(e) => e.requested > 0 && e.available == 0,
+            None => false,
+        }
 }
 
 fn regex_literal_ninety_thousand() -> bool {
@@ -651,8 +756,8 @@ fn regex_zero_width_repeat_build() -> bool {
             return false
         }
         let mut c = cache(re)
-        if find(re, mut c, "xy", 0u64) != Some(Match(start: 0u64, end: 0u64)) || find(re, mut c,
-            "xy", 1u64) != None {
+        if find(re, mut c, "xy", 0u64) != Some(Match(start: 0u64, end: 0u64))
+            || find(re, mut c, "xy", 1u64) != None {
             return false
         }
     }
@@ -678,8 +783,15 @@ fn move_cache(take c: Cache) -> Cache {
     take c
 }
 
-fn threshold_trial(re: Regex, input: String, first: Match, probe: String, next_span: Match,
-    history: u64, budget: u64) -> Option[bool] {
+fn threshold_trial(
+    re: Regex,
+    input: String,
+    first: Match,
+    probe: String,
+    next_span: Match,
+    history: u64,
+    budget: u64,
+) -> Option[bool] {
     let mut c = cache_with_budget(re, 0)
     if history != 0 {
         if find(re, mut c, input, 0) != Some(first) {
@@ -710,8 +822,14 @@ fn threshold_trial(re: Regex, input: String, first: Match, probe: String, next_s
     }
 }
 
-fn first_success(pattern: String, input: String, first: Match, probe: String, next_span: Match,
-    history: u64) -> u64 {
+fn first_success(
+    pattern: String,
+    input: String,
+    first: Match,
+    probe: String,
+    next_span: Match,
+    history: u64,
+) -> u64 {
     let re = result.unwrap(new(pattern))
     if threshold_trial(re, input, first, probe, next_span, history, 0) != Some(false) {
         return 0
@@ -744,8 +862,14 @@ fn regex_step_thresholds() -> u64 {
     let fresh = first_success("a+", "baab", first, "bbbaa", second, 0)
     let warm = first_success("a+", "baab", first, "bbbaa", second, 1)
     let moved = first_success("a+", "baab", first, "bbbaa", second, 2)
-    let cleared = first_success("abcdefghij", "xabcdefghij", Match(start: 1, end: 11),
-        "xabcdefghijabcdefghij", Match(start: 11, end: 21), 1)
+    let cleared = first_success(
+        "abcdefghij",
+        "xabcdefghij",
+        Match(start: 1, end: 11),
+        "xabcdefghijabcdefghij",
+        Match(start: 11, end: 21),
+        1,
+    )
     if warm > 0 && warm < fresh && moved == warm && cleared > 0 {
         fresh | (warm << 16) | (moved << 32) | (cleared << 48)
     } else {
@@ -774,13 +898,15 @@ fn fixed_capture_trial(re: Regex, budget: u64) -> Option[bool] {
             let mut resumed_cache = take used
             let mut captured = take filled
             let mut resumed = k
-            if !found || group(captured, 0) != Some(Match(start: 1, end: 6)) || group(captured,
-                1) != Some(Match(start: 3, end: 3)) {
+            if !found
+                || group(captured, 0) != Some(Match(start: 1, end: 6))
+                || group(captured, 1) != Some(Match(start: 3, end: 3)) {
                 return None
             }
             let second = next_captures(re, mut resumed_cache, subject, mut resumed, mut captured)
-            if second && group(captured, 0) == Some(Match(start: 6, end: 14)) && group(captured,
-                1) == Some(Match(start: 8, end: 11)) {
+            if second
+                && group(captured, 0) == Some(Match(start: 6, end: 14))
+                && group(captured, 1) == Some(Match(start: 8, end: 11)) {
                 Some(true)
             } else {
                 None
@@ -842,8 +968,9 @@ fn regex_shared_and_moved(tasks: Tasks) -> bool waits {
     let _ = find(re, mut c, "xa", 0)
     let moved = task.spawn(tasks, bytes 65536, (take re, take c), regex_moved_worker)
     let expected = Some(Match(start: 1, end: 2))
-    result.unwrap(task.join(take a)) == expected && result.unwrap(task.join(take b)) == expected &&
-        result.unwrap(task.join(take moved)) == expected
+    result.unwrap(task.join(take a)) == expected
+        && result.unwrap(task.join(take b)) == expected
+        && result.unwrap(task.join(take moved)) == expected
 }
 
 // RE-6. A one-group Regex needs a 16-byte Groups list. A finalizer
@@ -960,16 +1087,35 @@ fn re2_unicode_tables_agree_with_char() -> Result[(), ()] {
 }
 
 fn categories_agree() -> bool {
-    agrees("\\p{Lu}", Leaf(Lu)) && agrees("\\p{Ll}", Leaf(Ll)) && agrees("\\p{Lt}", Leaf(Lt)) &&
-        agrees("\\p{Lm}", Leaf(Lm)) && agrees("\\p{Lo}", Leaf(Lo)) && agrees("\\p{Mn}", Leaf(Mn)) &&
-        agrees("\\p{Mc}", Leaf(Mc)) && agrees("\\p{Me}", Leaf(Me)) && agrees("\\p{Nd}", Leaf(Nd)) &&
-        agrees("\\p{Nl}", Leaf(Nl)) && agrees("\\p{No}", Leaf(No)) && agrees("\\p{Pc}", Leaf(Pc)) &&
-        agrees("\\p{Pd}", Leaf(Pd)) && agrees("\\p{Ps}", Leaf(Ps)) && agrees("\\p{Pe}", Leaf(Pe)) &&
-        agrees("\\p{Pi}", Leaf(Pi)) && agrees("\\p{Pf}", Leaf(Pf)) && agrees("\\p{Po}", Leaf(Po)) &&
-        agrees("\\p{Sm}", Leaf(Sm)) && agrees("\\p{Sc}", Leaf(Sc)) && agrees("\\p{Sk}", Leaf(Sk)) &&
-        agrees("\\p{So}", Leaf(So)) && agrees("\\p{Zs}", Leaf(Zs)) && agrees("\\p{Zl}", Leaf(Zl)) &&
-        agrees("\\p{Zp}", Leaf(Zp)) && agrees("\\p{Cc}", Leaf(Cc)) && agrees("\\p{Cf}", Leaf(Cf)) &&
-        agrees("\\p{Co}", Leaf(Co)) && agrees("\\p{Cn}", Leaf(Cn))
+    agrees("\\p{Lu}", Leaf(Lu))
+        && agrees("\\p{Ll}", Leaf(Ll))
+        && agrees("\\p{Lt}", Leaf(Lt))
+        && agrees("\\p{Lm}", Leaf(Lm))
+        && agrees("\\p{Lo}", Leaf(Lo))
+        && agrees("\\p{Mn}", Leaf(Mn))
+        && agrees("\\p{Mc}", Leaf(Mc))
+        && agrees("\\p{Me}", Leaf(Me))
+        && agrees("\\p{Nd}", Leaf(Nd))
+        && agrees("\\p{Nl}", Leaf(Nl))
+        && agrees("\\p{No}", Leaf(No))
+        && agrees("\\p{Pc}", Leaf(Pc))
+        && agrees("\\p{Pd}", Leaf(Pd))
+        && agrees("\\p{Ps}", Leaf(Ps))
+        && agrees("\\p{Pe}", Leaf(Pe))
+        && agrees("\\p{Pi}", Leaf(Pi))
+        && agrees("\\p{Pf}", Leaf(Pf))
+        && agrees("\\p{Po}", Leaf(Po))
+        && agrees("\\p{Sm}", Leaf(Sm))
+        && agrees("\\p{Sc}", Leaf(Sc))
+        && agrees("\\p{Sk}", Leaf(Sk))
+        && agrees("\\p{So}", Leaf(So))
+        && agrees("\\p{Zs}", Leaf(Zs))
+        && agrees("\\p{Zl}", Leaf(Zl))
+        && agrees("\\p{Zp}", Leaf(Zp))
+        && agrees("\\p{Cc}", Leaf(Cc))
+        && agrees("\\p{Cf}", Leaf(Cf))
+        && agrees("\\p{Co}", Leaf(Co))
+        && agrees("\\p{Cn}", Leaf(Cn))
 }
 
 fn same_class(a: String, b: String) -> bool {
@@ -994,17 +1140,34 @@ fn has(pattern: String, code: u32) -> bool {
 // of Unicode 18.0.0.
 fn ucd_points() -> bool {
     let theta = class_ranges("(?i)\\x{3F4}")
-    has("\\p{Greek}", 0x370) && has("\\p{Greek}", 0x37A) && !has("\\p{Greek}", 0x374) && has(
-        "\\p{Common}", 0x374) && has("\\p{sc=Unknown}", 0x378) && has("\\p{Latin}", 0x41) && has(
-        "\\p{Cyrillic}", 0x416) && has("\\p{Han}", 0x4E00) && has("\\p{Hiragana}", 0x3042) && has(
-        "\\p{Katakana}", 0x30A2) && has("\\p{Arabic}", 0x627) && has("\\p{Hebrew}", 0x5D0) && has(
-        "\\p{Dash}", 0x2015) && !has("\\p{Dash}", 0x2016) && has("\\p{Diacritic}", 0x374) && has(
-        "\\p{ASCII_Hex_Digit}", 0x66) && !has("\\p{ASCII_Hex_Digit}", 0x67) && has("\\p{ID_Start}",
-        0x2118) && !has("\\p{ID_Start}", 0x2E2F) && !has("\\p{ID_Start}", 0x5F) && has(
-        "\\p{ID_Continue}", 0x5F) && same_class("\\p{sc=Grek}", "\\p{Greek}") && same_class(
-        "\\p{is_General_Category : Lowercase-Letter}", "\\p{Ll}") && list.len(theta) == 8 &&
-        in_ranges(theta, 0x398) && in_ranges(theta, 0x3B8) && in_ranges(theta, 0x3D1) && in_ranges(
-        theta, 0x3F4)
+    has("\\p{Greek}", 0x370)
+        && has("\\p{Greek}", 0x37A)
+        && !has("\\p{Greek}", 0x374)
+        && has("\\p{Common}", 0x374)
+        && has("\\p{sc=Unknown}", 0x378)
+        && has("\\p{Latin}", 0x41)
+        && has("\\p{Cyrillic}", 0x416)
+        && has("\\p{Han}", 0x4E00)
+        && has("\\p{Hiragana}", 0x3042)
+        && has("\\p{Katakana}", 0x30A2)
+        && has("\\p{Arabic}", 0x627)
+        && has("\\p{Hebrew}", 0x5D0)
+        && has("\\p{Dash}", 0x2015)
+        && !has("\\p{Dash}", 0x2016)
+        && has("\\p{Diacritic}", 0x374)
+        && has("\\p{ASCII_Hex_Digit}", 0x66)
+        && !has("\\p{ASCII_Hex_Digit}", 0x67)
+        && has("\\p{ID_Start}", 0x2118)
+        && !has("\\p{ID_Start}", 0x2E2F)
+        && !has("\\p{ID_Start}", 0x5F)
+        && has("\\p{ID_Continue}", 0x5F)
+        && same_class("\\p{sc=Grek}", "\\p{Greek}")
+        && same_class("\\p{is_General_Category : Lowercase-Letter}", "\\p{Ll}")
+        && list.len(theta) == 8
+        && in_ranges(theta, 0x398)
+        && in_ranges(theta, 0x3B8)
+        && in_ranges(theta, 0x3D1)
+        && in_ranges(theta, 0x3F4)
 }
 
 /// RE-2. `\p` resolves every General_Category leaf and the Alphabetic, Lowercase,
@@ -1013,9 +1176,18 @@ fn ucd_points() -> bool {
 /// the members the Unicode 18.0.0 files list.
 @test
 fn re2_unicode_properties() -> Result[(), ()] {
-    holds(categories_agree() && agrees("\\p{L}", Letter) && agrees("\\p{N}", Numeric) && agrees(
-        "\\p{Assigned}", Assigned) && agrees("\\p{Any}", Every) && agrees_not("\\p{gc!=Nd}",
-        Decimal) && agrees("\\p{Alphabetic}", Alphabetic) && agrees_not("\\P{Alphabetic}",
-        Alphabetic) && agrees("\\p{Lowercase}", Lowercase) && agrees("\\p{Uppercase}", Uppercase) &&
-        agrees("\\p{White_Space}", WhiteSpace) && ucd_points())
+    holds(
+        categories_agree()
+            && agrees("\\p{L}", Letter)
+            && agrees("\\p{N}", Numeric)
+            && agrees("\\p{Assigned}", Assigned)
+            && agrees("\\p{Any}", Every)
+            && agrees_not("\\p{gc!=Nd}", Decimal)
+            && agrees("\\p{Alphabetic}", Alphabetic)
+            && agrees_not("\\P{Alphabetic}", Alphabetic)
+            && agrees("\\p{Lowercase}", Lowercase)
+            && agrees("\\p{Uppercase}", Uppercase)
+            && agrees("\\p{White_Space}", WhiteSpace)
+            && ucd_points(),
+    )
 }

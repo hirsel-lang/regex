@@ -40,11 +40,14 @@ fn text(spec: String, n: u64) -> String {
     let mut i: u64 = 0
     while string.byte_len(s) < n {
         string.push(mut s, ws[(i * 7 + i / 5) % list.len(ws)])
-        string.push(mut s, if i % 13 == 12 {
-            "\n"
-        } else {
-            " "
-        })
+        string.push(
+            mut s,
+            if i % 13 == 12 {
+                "\n"
+            } else {
+                " "
+            },
+        )
         i += 1
     }
     take s
@@ -53,7 +56,8 @@ fn text(spec: String, n: u64) -> String {
 fn prose() -> String {
     text(
         "the|detective|said|that|Sherlock|was|in|London|with|a|pipe|and|Watson|wrote|it|all|down|while|rain|fell|on|Baker|Street|Holmes|smiled|Moriarty|waited",
-        MIB)
+        MIB,
+    )
 }
 
 fn mixed() -> String {
@@ -110,11 +114,14 @@ fn report(out: Stdout, name: String, op: String, len: u64, ns: u64, answer: u64)
     string.push_u64(mut row, ns)
     if len > 0 {
         string.push(mut row, "\tMB/s=")
-        string.push_u64(mut row, if ns == 0 {
-            0
-        } else {
-            len * 1000 / ns
-        })
+        string.push_u64(
+            mut row,
+            if ns == 0 {
+                0
+            } else {
+                len * 1000 / ns
+            },
+        )
     }
     string.push(mut row, "\tanswer=")
     string.push_u64(mut row, answer)

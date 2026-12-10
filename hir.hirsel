@@ -36,8 +36,12 @@ cold fn compile_hir(s: String) -> Result[Hir, Error] {
     Ok(Hir(nodes: take nodes, ranges: take ranges, names: take names))
 }
 
-cold fn translate(s: String, tree: List[Node], mut nodes: List[Node], mut ranges: List[u32]) ->
-    Result[(), Error] {
+cold fn translate(
+    s: String,
+    tree: List[Node],
+    mut nodes: List[Node],
+    mut ranges: List[u32],
+) -> Result[(), Error] {
     let mut active = UNICODE
     let mut pending: Inline[Translate, 753] = [Translate(i: 0, kind: ENTER_ARM, saved: 0); 753]
     let mut used: u64 = 1
@@ -86,11 +90,15 @@ cold fn translate(s: String, tree: List[Node], mut nodes: List[Node], mut ranges
             } else if n.kind == Repeat {
                 // HIR greed is the combination of the suffix and the scope's U flag.
                 let lazy = (n.more != 0) != ((active & SWAP_GREED) != 0)
-                pending[used] = Translate(i: task.i, kind: EXIT_REPEAT, saved: if lazy {
-                    REPEAT_LAZY
-                } else {
-                    0
-                })
+                pending[used] = Translate(
+                    i: task.i,
+                    kind: EXIT_REPEAT,
+                    saved: if lazy {
+                        REPEAT_LAZY
+                    } else {
+                        0
+                    },
+                )
                 used += 1
                 pending[used] = Translate(i: n.first, kind: ENTER, saved: 0)
                 used += 1
@@ -107,8 +115,15 @@ cold fn translate(s: String, tree: List[Node], mut nodes: List[Node], mut ranges
     Ok(())
 }
 
-cold fn translate_atom(s: String, tree: List[Node], i: u64, n: Node, active: u64, mut nodes: List[
-    Node], mut ranges: List[u32]) -> Result[Node, Error] {
+cold fn translate_atom(
+    s: String,
+    tree: List[Node],
+    i: u64,
+    n: Node,
+    active: u64,
+    mut nodes: List[Node],
+    mut ranges: List[u32],
+) -> Result[Node, Error] {
     let mut result = n
     let unicode = (active & UNICODE) != 0
     let lo = list.len(ranges) / 2
@@ -248,8 +263,13 @@ fn canonical(mut pool: List[u32], lo: u64) {
 
 // Each half (rising, then falling) of the cycle runs is ordered by source. Only the
 // ranges in lo..hi take part.
-fn fold_ranges(mut pool: List[u32], lo: u64, hi: u64, first_run: u64, last_run: u64) -> Result[(),
-    Error] {
+fn fold_ranges(
+    mut pool: List[u32],
+    lo: u64,
+    hi: u64,
+    first_run: u64,
+    last_run: u64,
+) -> Result[(), Error] {
     let requested_start = pool[2 * lo]
     let mut a = first_run
     let mut b = last_run
@@ -446,23 +466,29 @@ fn ascii_ranges(mut pool: List[u32], kind: u64) -> Result[(), Error] {
 
 fn perl_ranges(mut pool: List[u32], kind: u64, unicode: bool) -> Result[(), Error] {
     if unicode {
-        ucd_table(mut pool, if kind == PERL_DECIMAL {
-            UCD_TABLE_DECIMAL
-        } else if kind == PERL_SPACE {
-            UCD_TABLE_WHITE_SPACE
-        } else {
-            UCD_TABLE_PERL_WORD
-        })?
+        ucd_table(
+            mut pool,
+            if kind == PERL_DECIMAL {
+                UCD_TABLE_DECIMAL
+            } else if kind == PERL_SPACE {
+                UCD_TABLE_WHITE_SPACE
+            } else {
+                UCD_TABLE_PERL_WORD
+            },
+        )?
     } else if kind == PERL_SPACE {
         add_range(mut pool, 9, 10)?
         add_range(mut pool, 12, 13)?
         add_range(mut pool, 32, 32)?
     } else {
-        ascii_ranges(mut pool, if kind == PERL_DECIMAL {
-            6
-        } else {
-            13
-        })?
+        ascii_ranges(
+            mut pool,
+            if kind == PERL_DECIMAL {
+                6
+            } else {
+                13
+            },
+        )?
     }
     Ok(())
 }
@@ -471,11 +497,14 @@ fn byte_class_member(at: u64, value: u64, fixed: bool) -> Result[(), Error] {
     if value < 128 {
         return Ok(())
     }
-    Error(syntax(at, if fixed {
-        InvalidUtf8
-    } else {
-        UnicodeNotAllowed
-    }))
+    Error(syntax(
+        at,
+        if fixed {
+            InvalidUtf8
+        } else {
+            UnicodeNotAllowed
+        },
+    ))
 }
 
 fn check_ascii(pool: List[u32], lo: u64, at: u64) -> Result[(), Error] {
@@ -607,11 +636,26 @@ fn put_class_frame(mut nodes: List[Node], i: u64, frame: ClassFrame) {
 // A bracket class consumes only its root HIR slot. While translating it,
 // borrow each bracket's unused HIR fields for the open class's frame.
 // Record the parent on descent because repetition can move a class root.
-fn translate_class(s: String, tree: List[Node], root: u64, active: u64, mut nodes: List[Node],
-    mut pool: List[u32]) -> Result[(), Error] {
+fn translate_class(
+    s: String,
+    tree: List[Node],
+    root: u64,
+    active: u64,
+    mut nodes: List[Node],
+    mut pool: List[u32],
+) -> Result[(), Error] {
     let start = list.len(pool) / 2
-    put_class_frame(mut nodes, root, ClassFrame(parent: 0, segment: root,
-        successor: read(tree, root).first, lo: start, mid: start))
+    put_class_frame(
+        mut nodes,
+        root,
+        ClassFrame(
+            parent: 0,
+            segment: root,
+            successor: read(tree, root).first,
+            lo: start,
+            mid: start,
+        ),
+    )
     let mut open_class_id = root
     let unicode = (active & UNICODE) != 0
     let insensitive = (active & INSENSITIVE) != 0
@@ -651,8 +695,17 @@ fn translate_class(s: String, tree: List[Node], root: u64, active: u64, mut node
             put_class_frame(mut nodes, open_class_id, frame)
             if item.kind == Class {
                 let lo = list.len(pool) / 2
-                put_class_frame(mut nodes, item_id, ClassFrame(parent: open_class_id,
-                    segment: item_id, successor: item.first, lo, mid: lo))
+                put_class_frame(
+                    mut nodes,
+                    item_id,
+                    ClassFrame(
+                        parent: open_class_id,
+                        segment: item_id,
+                        successor: item.first,
+                        lo,
+                        mid: lo,
+                    ),
+                )
                 open_class_id = item_id
             } else {
                 item_ranges(s, item, active, mut pool)?

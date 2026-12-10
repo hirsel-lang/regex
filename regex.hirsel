@@ -116,8 +116,16 @@ fn layout(re: Regex, budget: u64) -> Layout {
     let back = pike + frontiers
     let row = back + frontiers
     let saved = row + 4 * n
-    Layout(words: fixed + per_pair * states, states, pike, front: pike, back, row, saved,
-        stack: saved + 4 * n)
+    Layout(
+        words: fixed + per_pair * states,
+        states,
+        pike,
+        front: pike,
+        back,
+        row,
+        saved,
+        stack: saved + 4 * n,
+    )
 }
 
 // Room for 16 DFA states per forward NFA state in each direction, at least 64 and at
@@ -252,8 +260,10 @@ pub fn unicode_property_message(pattern: String, error: SyntaxError) -> Option[S
             let mut message = string.new()
             string.push(mut message, "Unsupported Unicode property `")
             string.push(mut message, string.slice(pattern, n.a, n.b))
-            string.push(mut message,
-                "`. Supported are General_Category values, Unicode 18.0.0 Script values and the core binary properties.")
+            string.push(
+                mut message,
+                "`. Supported are General_Category values, Unicode 18.0.0 Script values and the core binary properties.",
+            )
             return Some(take message)
         }
     }
@@ -278,15 +288,25 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
             // A failed forward confirmation read into this candidate's region.
             return Error(())
         }
-        let q = DfaQuery(begin: needle, limit: lo, entry: re.pref_reverse_start,
-            ordinary_entry: false, skip_enabled: false)
+        let q = DfaQuery(
+            begin: needle,
+            limit: lo,
+            entry: re.pref_reverse_start,
+            ordinary_entry: false,
+            skip_enabled: false,
+        )
         match dfa_search(re, re.reverse, mut c.work, r, q, s).half {
             Found(start) => {
                 if re.pref_plan.kind == ReverseSuffix {
                     return Ok(Some(Match(start, end: needle + re.pref_plan.width)))
                 }
-                let confirm = DfaQuery(begin: start, limit: end, entry: re.anchored,
-                    ordinary_entry: false, skip_enabled: false)
+                let confirm = DfaQuery(
+                    begin: start,
+                    limit: end,
+                    entry: re.anchored,
+                    ordinary_entry: false,
+                    skip_enabled: false,
+                )
                 let observed = dfa_search(re, re.forward, mut c.work, f, confirm, s)
                 match observed.half {
                     Found(end_at) => return Ok(Some(Match(start, end: end_at))),
@@ -407,8 +427,13 @@ pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> b
     }
 }
 
-fn next_search(re: Regex, mut c: Cache, s: String, mut k: Cursor, groups_wanted: u64) -> Option[
-    Match] {
+fn next_search(
+    re: Regex,
+    mut c: Cache,
+    s: String,
+    mut k: Cursor,
+    groups_wanted: u64,
+) -> Option[Match] {
     if k.finished {
         return None
     }
@@ -582,8 +607,14 @@ fn replacement_reads_groups(re: Regex, replacement: String) -> bool {
     false
 }
 
-fn expand_replacement(re: Regex, g: Groups, whole: Match, s: String, replacement: String,
-    mut out: String) {
+fn expand_replacement(
+    re: Regex,
+    g: Groups,
+    whole: Match,
+    s: String,
+    replacement: String,
+    mut out: String,
+) {
     let width = string.byte_len(replacement)
     let mut at: u64 = 0
     while let Some(dollar) = string.find(replacement, at, "$") {

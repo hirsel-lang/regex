@@ -189,11 +189,14 @@ fn dfa_look(kind: AssertKind, mode: u64, left: u32, right: u32) -> bool {
         let crlf = (mode & CRLF) != 0
         let lines = (mode & MULTILINE) != 0
         if kind == StartLine {
-            return left == DFA_EDGE || (lines && (left == DFA_LF || (crlf && left == DFA_CR &&
-                right != DFA_LF)))
+            return left == DFA_EDGE
+                || (lines && (left == DFA_LF || (crlf && left == DFA_CR && right != DFA_LF)))
         }
-        return right == DFA_EDGE || (lines && ((right == DFA_LF && (!crlf || left != DFA_CR)) ||
-            (crlf && right == DFA_CR)))
+        return right == DFA_EDGE
+            || (
+                lines
+                    && ((right == DFA_LF && (!crlf || left != DFA_CR)) || (crlf && right == DFA_CR))
+            )
     }
     word_assertion(kind, left == DFA_WORD, right == DFA_WORD)
 }
@@ -238,8 +241,14 @@ fn dfa_key(work: List[u32], d: DfaLayout, id: u32) -> u64 {
 
 // A hash cell is current only when the corresponding state's backlink
 // points here. Resetting the used length invalidates all old cells.
-fn dfa_slot(work: List[u32], d: DfaLayout, used: u64, base: u64, len: u64, context: u32) -> (u64,
-    u32) {
+fn dfa_slot(
+    work: List[u32],
+    d: DfaLayout,
+    used: u64,
+    base: u64,
+    len: u64,
+    context: u32,
+) -> (u64, u32) {
     let slots = 2 * d.states
     let mut slot = dfa_key_hash(work, base, len, context) % slots
     // A full probe window clears the hash section. Bounded probes keep
@@ -273,8 +282,14 @@ fn dfa_key_units(len: u64) -> u64 {
     (len + 9) / 8
 }
 
-fn dfa_add(mut work: List[u32], d: DfaLayout, start: u64, len: u64, context: u32, slot: u64) ->
-    u32 {
+fn dfa_add(
+    mut work: List[u32],
+    d: DfaLayout,
+    start: u64,
+    len: u64,
+    context: u32,
+    slot: u64,
+) -> u32 {
     let used: u64 = int.widen(work[d.header + H_USED])
     let arena_at: u64 = int.widen(work[d.header + H_ARENA])
     let key = d.keys + 8 * arena_at
@@ -341,11 +356,15 @@ fn dfa_clear(mut work: List[u32], d: DfaLayout, keep: u32, next_units: u64) -> b
             return false
         }
     }
-    dfa_empty(mut work, d, if clears < 3 {
-        clears + 1
-    } else {
-        clears
-    })
+    dfa_empty(
+        mut work,
+        d,
+        if clears < 3 {
+            clears + 1
+        } else {
+            clears
+        },
+    )
     if has_key {
         let context = work[old + 1]
         let (slot, _) = dfa_slot(work, d, 0, old + 2, len, context)
@@ -358,8 +377,15 @@ fn dfa_clear(mut work: List[u32], d: DfaLayout, keep: u32, next_units: u64) -> b
 // id of from, which a clear renumbers. When the key cannot be kept, the answer is
 // DFA_UNKNOWN: the table is left empty and usable, and the direction sits out a number
 // of searches that doubles each time this happens before a search completes healthily.
-fn dfa_intern(mut work: List[u32], d: DfaLayout, from: u32, base: u64, len: u64, context: u32,
-    mut clears: u64) -> (u32, u32) {
+fn dfa_intern(
+    mut work: List[u32],
+    d: DfaLayout,
+    from: u32,
+    base: u64,
+    len: u64,
+    context: u32,
+    mut clears: u64,
+) -> (u32, u32) {
     let units = dfa_key_units(len)
     if units <= 2 * d.states {
         let used: u64 = int.widen(work[d.header + H_USED])
@@ -394,8 +420,14 @@ fn dfa_intern(mut work: List[u32], d: DfaLayout, from: u32, base: u64, len: u64,
     (from, DFA_UNKNOWN)
 }
 
-fn dfa_start(mut work: List[u32], d: DfaLayout, entry: u64, ch: u64, ordinary: bool,
-    mut clears: u64) -> u32 {
+fn dfa_start(
+    mut work: List[u32],
+    d: DfaLayout,
+    entry: u64,
+    ch: u64,
+    ordinary: bool,
+    mut clears: u64,
+) -> u32 {
     let context = dfa_beside(d, ch)
     // Without look assertions, the anchored prefilter entry can use an
     // otherwise unused context slot. There is one such entry per direction.
@@ -473,8 +505,8 @@ fn dfa_follow(
                 state = int.widen(inst.a)
             } else if op == SaveOp {
                 state = int.widen(inst.b)
-            } else if op == AssertOp && dfa_look(assert_kind(int.widen(inst.a)), int.widen(inst.b),
-                left, right) {
+            } else if op == AssertOp
+                && dfa_look(assert_kind(int.widen(inst.a)), int.widen(inst.b), left, right) {
                 state = int.widen(inst.c)
             } else {
                 if op == MatchOp && valid {
@@ -534,8 +566,18 @@ fn dfa_walk(
             let mut seed: u32 = int.narrow(32 * word)
             while bits != 0 {
                 if (bits & 1) != 0 {
-                    let _ = dfa_follow(program, edges, mut work, d, seed, ch, left, right, valid,
-                        mut visit)
+                    let _ = dfa_follow(
+                        program,
+                        edges,
+                        mut work,
+                        d,
+                        seed,
+                        ch,
+                        left,
+                        right,
+                        valid,
+                        mut visit,
+                    )
                 }
                 bits = bits >> 1
                 seed += 1
@@ -610,8 +652,19 @@ fn dfa_transition(
     } else {
         (behind, ahead)
     }
-    let found = dfa_walk(program, edges, mut work, d, key + 2, len, packed, ch, left, right,
-        at_boundary)
+    let found = dfa_walk(
+        program,
+        edges,
+        mut work,
+        d,
+        key + 2,
+        len,
+        packed,
+        ch,
+        left,
+        right,
+        at_boundary,
+    )
     let start_tag = if d.start_bit != 0 && found.len_out == 1 && work[d.scratch] == d.start_entry {
         d.start_bit
     } else {
@@ -676,8 +729,14 @@ fn dfa_retry(mut work: List[u32], pos: u64) -> DfaRun {
 
 // Runs one direction from query.begin to query.limit and reports the last offset a
 // match was seen at: the end of the leftmost-first match forward, its start in reverse.
-fn dfa_search(re: Regex, program: List[NfaState], mut work: List[u32], d: DfaLayout,
-    query: DfaQuery, s: String) -> DfaRun {
+fn dfa_search(
+    re: Regex,
+    program: List[NfaState],
+    mut work: List[u32],
+    d: DfaLayout,
+    query: DfaQuery,
+    s: String,
+) -> DfaRun {
     let data = string.as_bytes(s)
     let width = list.len(data)
     let reverse = d.reverse
@@ -822,14 +881,24 @@ fn dfa_search(re: Regex, program: List[NfaState], mut work: List[u32], d: DfaLay
 
 fn forward_end(re: Regex, mut c: Cache, s: String, at: u64) -> Half {
     let d = dfa_layout(re, c, false)
-    let q = DfaQuery(begin: at, limit: string.byte_len(s), entry: re.start, ordinary_entry: true,
-        skip_enabled: true)
+    let q = DfaQuery(
+        begin: at,
+        limit: string.byte_len(s),
+        entry: re.start,
+        ordinary_entry: true,
+        skip_enabled: true,
+    )
     dfa_search(re, re.forward, mut c.work, d, q, s).half
 }
 
 fn reverse_start(re: Regex, mut c: Cache, s: String, end: u64, limit: u64) -> Half {
     let d = dfa_layout(re, c, true)
-    let q = DfaQuery(begin: end, limit, entry: re.reverse_start, ordinary_entry: true,
-        skip_enabled: false)
+    let q = DfaQuery(
+        begin: end,
+        limit,
+        entry: re.reverse_start,
+        ordinary_entry: true,
+        skip_enabled: false,
+    )
     dfa_search(re, re.reverse, mut c.work, d, q, s).half
 }

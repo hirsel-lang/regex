@@ -93,8 +93,8 @@ fn assertion(kind: AssertKind, mode: u64, s: String, at: u64) -> bool {
         if kind == StartLine {
             return at == 0 || (lines && (prev == 10 || (crlf && prev == 13 && successor != 10)))
         }
-        return at == width || (lines && ((successor == 10 && (!crlf || prev != 13)) || (crlf &&
-            successor == 13)))
+        return at == width
+            || (lines && ((successor == 10 && (!crlf || prev != 13)) || (crlf && successor == 13)))
     }
     let mut left = ascii_word(prev)
     let mut right = ascii_word(successor)
@@ -135,12 +135,24 @@ type Pike: key {
 }
 
 fn pike_config(re: Regex, c: Cache, groups_wanted: u64) -> Pike {
-    Pike(width: list.len(re.forward), slots: 2 * groups_wanted, row: c.slices.row,
-        saved: c.slices.saved, stack: c.slices.stack)
+    Pike(
+        width: list.len(re.forward),
+        slots: 2 * groups_wanted,
+        row: c.slices.row,
+        saved: c.slices.saved,
+        stack: c.slices.stack,
+    )
 }
 
-fn closure(re: Regex, flow: Pike, mut work: List[u32], mut into: Frontier, s: String, at: u64,
-    entry: u64) {
+fn closure(
+    re: Regex,
+    flow: Pike,
+    mut work: List[u32],
+    mut into: Frontier,
+    s: String,
+    at: u64,
+    entry: u64,
+) {
     let mut filled: u64 = 1
     work[flow.stack] = 0
     work[flow.stack + 1] = int.narrow(entry)
@@ -180,8 +192,12 @@ fn closure(re: Regex, flow: Pike, mut work: List[u32], mut into: Frontier, s: St
                     work[into.offset + flow.width + state] = int.narrow(position)
                     into.ready += 1
                     into.extent += 1
-                    copy_slots(mut work, slot_row(into, flow.width, flow.slots, position), flow.row,
-                        flow.slots)
+                    copy_slots(
+                        mut work,
+                        slot_row(into, flow.width, flow.slots, position),
+                        flow.row,
+                        flow.slots,
+                    )
                     break
                 }
                 work[into.offset + into.extent] = id
@@ -234,8 +250,15 @@ fn nfa_advance(inst: NfaState, edges: List[NfaEdge], ch: u32) -> Option[u64] {
     None
 }
 
-fn pike_search(re: Regex, mut c: Cache, s: String, at: u64, width: u64, entry: u64,
-    groups_wanted: u64) -> Option[Match] {
+fn pike_search(
+    re: Regex,
+    mut c: Cache,
+    s: String,
+    at: u64,
+    width: u64,
+    entry: u64,
+    groups_wanted: u64,
+) -> Option[Match] {
     let flow = pike_config(re, c, groups_wanted)
     let mut now = Frontier(offset: c.slices.front, extent: 0, ready: 0)
     let mut later = Frontier(offset: c.slices.back, extent: 0, ready: 0)
@@ -278,8 +301,14 @@ fn pike_search(re: Regex, mut c: Cache, s: String, at: u64, width: u64, entry: u
                         // Only the lowest-priority scan thread returns to the
                         // unanchored entry. Preserve any threads already advanced.
                         if skip_enabled && successor == entry && later.ready == 0 {
-                            let Some(hit) = prefilter_at(string.as_bytes(s), re.prefilter, pref,
-                                next_pos) else {
+                            let Some(
+                                hit,
+                            ) = prefilter_at(
+                                string.as_bytes(s),
+                                re.prefilter,
+                                pref,
+                                next_pos,
+                            ) else {
                                 return found
                             }
                             if hit != next_pos {

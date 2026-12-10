@@ -92,8 +92,14 @@ type DagPath: key {
 }
 
 fn dag_pool() -> DagPool {
-    DagPool(nodes: list.new(), edges: list.new(), sets: list.new(), cells: list.new(),
-        open: list.new(), widest: 0)
+    DagPool(
+        nodes: list.new(),
+        edges: list.new(),
+        sets: list.new(),
+        cells: list.new(),
+        open: list.new(),
+        widest: 0,
+    )
 }
 
 fn dag_append(mut pool: DagPool, mut path: DagPath, d: u64, range: u32, target: u32) {
@@ -134,8 +140,8 @@ fn dag_grow(mut pool: DagPool, base: u64) {
     list.fill(mut cells, cap, 0)
     for id in base .. list.len(pool.nodes) {
         let entry = pool.nodes[id]
-        let mut slot = dag_hash(pool.edges, int.widen(entry.offset), int.widen(entry.len)) & (cap -
-            1)
+        let mut slot = dag_hash(pool.edges, int.widen(entry.offset), int.widen(entry.len))
+            & (cap - 1)
         while cells[slot] != 0 {
             slot = (slot + 1) & (cap - 1)
         }
@@ -262,8 +268,9 @@ fn dag_reverse(mut pool: DagPool, base: u64, len: u64) -> (u64, u64) {
                 reverse + int.widen(e.target) - base
             }
             let into = pool.nodes[slot]
-            pool.edges[int.widen(into.offset + into.len)] = NfaEdge(lo: e.lo, hi: e.hi,
-                target: back)
+            pool.edges[
+                int.widen(into.offset + into.len)
+            ] = NfaEdge(lo: e.lo, hi: e.hi, target: back)
             pool.nodes[slot].len = into.len + 1
         }
     }
@@ -305,7 +312,9 @@ fn dag_build(mut pool: DagPool, ranges: List[u32], start: u64, end: u64) -> u64 
     if len > pool.widest {
         pool.widest = len
     }
-    list.push(mut pool.sets,
-        DagSet(forward: base, reverse, len, forward_sparse: path.sparse, reverse_sparse))
+    list.push(
+        mut pool.sets,
+        DagSet(forward: base, reverse, len, forward_sparse: path.sparse, reverse_sparse),
+    )
     list.len(pool.sets) - 1
 }

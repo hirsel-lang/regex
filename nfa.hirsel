@@ -39,8 +39,14 @@ fn shape(states: u64, edges: u64, nullable: bool, consuming: bool) -> Shape {
     Shape(states, edges, pgroup: 0, can_empty: nullable, can_consume: consuming)
 }
 
-fn check_size(f: u64, r: u64, edges: u64, names: u64, text: u64, prefix: u64) -> Result[u64,
-    Error] {
+fn check_size(
+    f: u64,
+    r: u64,
+    edges: u64,
+    names: u64,
+    text: u64,
+    prefix: u64,
+) -> Result[u64, Error] {
     let n = 16 * (f + r) + round8(12 * edges) + 256 + 8 * names + round8(text) + round8(prefix)
     if n > SIZE_LIMIT {
         Error(TooBig(SIZE_LIMIT))
@@ -63,8 +69,13 @@ fn size_add(a: Shape, b: Shape, is_alt: bool) -> Result[Shape, Error] {
     } else {
         a.can_empty && b.can_empty
     }
-    Ok(Shape(states, edges, pgroup, can_empty: nullable, can_consume: a.can_consume ||
-        b.can_consume))
+    Ok(Shape(
+        states,
+        edges,
+        pgroup,
+        can_empty: nullable,
+        can_consume: a.can_consume || b.can_consume,
+    ))
 }
 
 fn sized_repeat(m: Shape, lo: u64, hi: u64) -> Result[Shape, Error] {
@@ -92,8 +103,13 @@ fn sized_repeat(m: Shape, lo: u64, hi: u64) -> Result[Shape, Error] {
     let states = m.states * copies + optional
     let edges = m.edges * copies
     let _ = check_size(states, 0, edges, 0, 0, 0)?
-    Ok(Shape(states, edges, pgroup: m.pgroup, can_empty: lo == 0 || m.can_empty,
-        can_consume: m.can_consume))
+    Ok(Shape(
+        states,
+        edges,
+        pgroup: m.pgroup,
+        can_empty: lo == 0 || m.can_empty,
+        can_consume: m.can_consume,
+    ))
 }
 
 fn sized_atom(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, Error] {
@@ -231,22 +247,32 @@ fn sized_set(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, 
         return Ok(shape(1, 0, false, false))
     }
     if h.ranges[2 * n.b - 1] < 128 {
-        return Ok(shape(1, if n.b - n.a > 1 {
-            n.b - n.a
-        } else {
-            0
-        }, false, true))
+        return Ok(shape(
+            1,
+            if n.b - n.a > 1 {
+                n.b - n.a
+            } else {
+                0
+            },
+            false,
+            true,
+        ))
     }
     if !rev {
         n.first = dag_build(mut pool, h.ranges, n.a, n.b) + 1
         write(mut h.nodes, i, n)
     }
     let set = pool.sets[n.first - 1]
-    Ok(shape(set.len, if rev {
-        set.reverse_sparse
-    } else {
-        set.forward_sparse
-    }, false, true))
+    Ok(shape(
+        set.len,
+        if rev {
+            set.reverse_sparse
+        } else {
+            set.forward_sparse
+        },
+        false,
+        true,
+    ))
 }
 
 type Assembler {
@@ -678,15 +704,21 @@ cold fn compile_new(pattern: String, take input_hir: Hir) -> Result[Regex, Error
     let f = sized_alts(mut hir, mut pool, 0, false)?
     let r = sized_alts(mut hir, mut pool, 0, true)?
     let anchored_start = is_start_anchored(hir, 0)
-    let nf = FORWARD_BASE + f.states + if anchored_start {
-        0
-    } else {
-        UNANCHORED_PREFIX
-    }
+    let nf = FORWARD_BASE
+        + f.states
+        + if anchored_start {
+            0
+        } else {
+            UNANCHORED_PREFIX
+        }
     let nr = REVERSE_BASE + r.states
     let offsets = fixed_capture_offsets(hir, f.pgroup)
-    let mut candidates = Needles(values: [Needle(items: [0; 8], width: 0, exact: false); 250],
-        linear: [0; 100], end: 0, full: false)
+    let mut candidates = Needles(
+        values: [Needle(items: [0; 8], width: 0, exact: false); 250],
+        linear: [0; 100],
+        end: 0,
+        full: false,
+    )
     let plan = if anchored_start {
         no_prefilter()
     } else {
@@ -707,10 +739,21 @@ cold fn compile_new(pattern: String, take input_hir: Hir) -> Result[Regex, Error
     write_names(pattern, hir, 0, mut metadata)
     link_backwards(mut hir.nodes)
     let dag_states = admit_u32(pool.widest)?
-    let mut a = Assembler(dag: take pool, dag_states: take dag_states, fw: take forward,
-        rv: take reverse, sparse_edges: take edges, boundaries: [false; 257], rev: false,
-        ops_used: 0, edges_used: 0, has_look: false, quit_non_ascii: false, pref_node: plan.node_id,
-        pref_start: 0)
+    let mut a = Assembler(
+        dag: take pool,
+        dag_states: take dag_states,
+        fw: take forward,
+        rv: take reverse,
+        sparse_edges: take edges,
+        boundaries: [false; 257],
+        rev: false,
+        ops_used: 0,
+        edges_used: 0,
+        has_look: false,
+        quit_non_ascii: false,
+        pref_node: plan.node_id,
+        pref_start: 0,
+    )
     // No class of bytes mixes continuation bytes with bytes that start a scalar, so
     // whether an offset is a scalar boundary follows from the class of the byte there.
     a.boundaries[0] = true
@@ -738,13 +781,37 @@ cold fn compile_new(pattern: String, take input_hir: Hir) -> Result[Regex, Error
         map[b] = int.narrow(classes - 1)
         b += 1
     }
-    let Assembler(fw: take f_program, rv: take r_program, sparse_edges: take transitions, has_look,
-        quit_non_ascii: quit, pref_start: pre_reverse, ..) = take a
+    let Assembler(
+        fw: take f_program,
+        rv: take r_program,
+        sparse_edges: take transitions,
+        has_look,
+        quit_non_ascii: quit,
+        pref_start: pre_reverse,
+        ..,
+    ) = take a
     let NameTable(index: take name_index, text: take name_text, ..) = take metadata
-    Ok(Regex(owner: unique.new(), forward: take f_program, reverse: take r_program,
-        edges: take transitions, class_map: take map, names: take name_index,
-        name_text: take name_text, prefilter: take pref, pref_plan: plan,
-        pref_reverse_start: pre_reverse, charge, group_count: f.pgroup + 1,
-        capture_offsets: offsets, class_count: classes, start, anchored, reverse_start: rev_start,
-        anchored_start, can_empty: f.can_empty, has_look, quit_non_ascii: quit))
+    Ok(Regex(
+        owner: unique.new(),
+        forward: take f_program,
+        reverse: take r_program,
+        edges: take transitions,
+        class_map: take map,
+        names: take name_index,
+        name_text: take name_text,
+        prefilter: take pref,
+        pref_plan: plan,
+        pref_reverse_start: pre_reverse,
+        charge,
+        group_count: f.pgroup + 1,
+        capture_offsets: offsets,
+        class_count: classes,
+        start,
+        anchored,
+        reverse_start: rev_start,
+        anchored_start,
+        can_empty: f.can_empty,
+        has_look,
+        quit_non_ascii: quit,
+    ))
 }
