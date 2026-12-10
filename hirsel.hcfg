@@ -1,13 +1,12 @@
 pkg_v1.Package(
     name: "hirsel.ai/regex",
-    version: "2.0.2",
+    version: "2.0.3",
     min_hirsel: "0.5.0",
     description: Some(
         "Regular expressions over UTF-8 strings with the syntax and leftmost-first semantics of Rust's regex crate, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges.",
     ),
     charge: ChargeV1,
     sources: [
-        ("ucd.hirsel", "regex"),
         ("syntax.hirsel", "regex"),
         ("hir.hirsel", "regex"),
         ("utf8_dag.hirsel", "regex"),
@@ -17,7 +16,10 @@ pkg_v1.Package(
         ("pike.hirsel", "regex"),
         ("regex.hirsel", "regex"),
     ],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("ucd", Published(package: "hirsel.ai/unicode", major: 1, root: "sha256:b64dbc605dac8dd89d2ab3cf9b398b8a6745e1923581b0765803a6d80d546676", locator: Registry("https://pkg.hirsel.ai"), authority: [])),
+    ],
     tests: Some(Tests(
         sources: [("laws.hirsel", "regex"), ("corpus.hirsel", "regex")],
         root_limit: Some(67108864),

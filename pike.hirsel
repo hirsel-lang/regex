@@ -39,7 +39,7 @@ fn unicode_word(s: String, at: u64) -> bool {
 }
 
 // \w under Unicode: Alphabetic, Mark, Decimal_Number, Connector_Punctuation and
-// Join_Control (UTS #18 Annex C), the set UCD_TABLE_PERL_WORD stores.
+// Join_Control (UTS #18 Annex C), the word class used by hirsel.ai/unicode.
 fn word_char(c: char) -> bool {
     if char.is_alphabetic(c) || c == '\u{200c}' || c == '\u{200d}' {
         return true

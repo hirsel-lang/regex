@@ -20,10 +20,15 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@e22b60b17c9d9f87b8e65a702a1e545fd1431be2
     with:
+      # Registry Preview needs a fresh checkpoint for audit.
+      paths: ''
+      tests: '.'
       checks: |
+        hirsel fetch . --locked
+        hirsel fmt --check .
+        hirsel check . --frozen
+        hirsel audit . --locked
         examples/run.sh check
-        python3 tools/gen_ucd.py --fetch "$RUNNER_TEMP/ucd"
-        python3 tools/gen_ucd.py --ucd-dir "$RUNNER_TEMP/ucd" --check
 
   diff-fuzz:
     runs-on: ubuntu-24.04

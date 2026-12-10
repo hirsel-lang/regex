@@ -326,7 +326,11 @@ fn main() -> ExitCode {
     }
 
     let manifest = std::fs::read_to_string("hirsel.hcfg").unwrap();
-    let sources = &manifest[manifest.find("    sources:").unwrap()..manifest.find("    dependencies:").unwrap()];
+    let sources_at = manifest.find("    sources:").unwrap();
+    let dependencies_at = manifest.find("    dependencies:").unwrap();
+    let tests_at = manifest.find("    tests:").unwrap();
+    let sources = &manifest[sources_at..dependencies_at];
+    let dependencies = &manifest[dependencies_at..tests_at];
     std::fs::create_dir_all(out).unwrap();
     for line in sources.split('"').skip(1).step_by(4) {
         std::fs::copy(line, out.join(line)).unwrap();
@@ -334,7 +338,7 @@ fn main() -> ExitCode {
     std::fs::write(
         out.join("hirsel.hcfg"),
         format!(
-            "pkg_v1.Package(\n    name: \"local/fuzz\",\n    version: \"0.0.0\",\n    min_hirsel: \"0.5.0\",\n    charge: ChargeV1,\n{sources}    dependencies: [(\"std\", Toolchain(package: \"std\", major: 1, authority: []))],\n    tests: Some(Tests(sources: [(\"fuzz.hirsel\", \"regex\")], root_limit: Some(67108864), grants: [], runs: [])),\n)\n"
+            "pkg_v1.Package(\n    name: \"local/fuzz\",\n    version: \"0.0.0\",\n    min_hirsel: \"0.5.0\",\n    charge: ChargeV1,\n{sources}{dependencies}    tests: Some(Tests(sources: [(\"fuzz.hirsel\", \"regex\")], root_limit: Some(67108864), grants: [], runs: [])),\n)\n"
         ),
     )
     .unwrap();

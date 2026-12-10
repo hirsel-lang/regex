@@ -136,14 +136,14 @@ cold fn translate_atom(
             return Error(syntax(n.at, InvalidUtf8))
         }
         if (active & DOT_ALL) != 0 {
-            add_range(mut ranges, 0, 0x10FFFF)?
+            ucd.add_range(mut ranges, 0, 0x10FFFF)
         } else {
-            add_range(mut ranges, 0, 9)?
+            ucd.add_range(mut ranges, 0, 9)
             if (active & CRLF) != 0 {
-                add_range(mut ranges, 11, 12)?
-                add_range(mut ranges, 14, 0x10FFFF)?
+                ucd.add_range(mut ranges, 11, 12)
+                ucd.add_range(mut ranges, 14, 0x10FFFF)
             } else {
-                add_range(mut ranges, 11, 0x10FFFF)?
+                ucd.add_range(mut ranges, 11, 0x10FFFF)
             }
         }
     } else if n.kind == Class {
@@ -159,14 +159,14 @@ cold fn translate_atom(
             return Ok(result)
         }
         let ch: u32 = int.narrow(n.a)
-        add_range(mut ranges, ch, ch)?
-        fold(mut ranges, lo, unicode)?
+        ucd.add_range(mut ranges, ch, ch)
+        ucd.fold_case_ranges(mut ranges, lo, unicode)
     }
     let hi = list.len(ranges) / 2
     if hi == lo + 1 && ranges[2 * lo] == ranges[2 * lo + 1] {
         result.kind = Literal
         result.a = int.widen(ranges[2 * lo])
-        range_cut(mut ranges, lo)
+        list.truncate(mut ranges, 2 * lo)
     } else {
         result.kind = CharSet
         result.a = lo
@@ -181,305 +181,179 @@ fn push_u32(mut pool: List[u32], x: u32) -> Result[(), Error] {
     Ok(())
 }
 
-fn add_range(mut pool: List[u32], lo: u32, hi: u32) -> Result[(), Error] {
-    if lo < 0xD800 {
-        let end: u32 = if hi < 0xD800 {
-            hi
-        } else {
-            0xD7FF
-        }
-        push_u32(mut pool, lo)?
-        push_u32(mut pool, end)?
-    }
-    if hi >= 0xE000 {
-        let start: u32 = if lo >= 0xE000 {
-            lo
-        } else {
-            0xE000
-        }
-        push_u32(mut pool, start)?
-        push_u32(mut pool, hi)?
-    }
-    Ok(())
-}
-
-fn range_cut(mut pool: List[u32], end: u64) {
-    list.truncate(mut pool, 2 * end)
-}
-
-fn range_move(mut pool: List[u32], to: u64, from: u64) {
-    pool[2 * to] = pool[2 * from]
-    pool[2 * to + 1] = pool[2 * from + 1]
-}
-
-fn range_swap(mut pool: List[u32], a: u64, b: u64) {
-    list.swap(mut pool, 2 * a, 2 * b)
-    list.swap(mut pool, 2 * a + 1, 2 * b + 1)
-}
-
-fn range_compare(pool: List[u32], a: u64, b: u64) -> Order {
-    let by_start = order.compare(pool[2 * a], pool[2 * b])
-    if by_start == Equal {
-        order.compare(pool[2 * a + 1], pool[2 * b + 1])
+// A property name or value under UAX44-LM3: ASCII case, spaces, `_` and `-` ignored, and a
+// leading `is` dropped except where that leaves `c`. Non-ASCII scalars are dropped, as
+// Rust regex drops them, so they never name anything on their own.
+fn normalize_alias(s: String, lo: u64, hi: u64, free: bool) -> ucd.PropertyAlias {
+    let mut a = ucd.PropertyAlias(letters: [0; 64], len: 0)
+    let mut i = advance_space(s, lo, free)
+    let j = if i < hi {
+        advance_space(s, i + 1, free && byte(s, i) < 128)
     } else {
-        by_start
+        i
     }
-}
-
-fn canonical(mut pool: List[u32], lo: u64) {
-    let hi = list.len(pool) / 2
-    if hi <= lo + 1 {
-        return
+    let has_is = j < hi && (byte(s, i) | 32) == b'i' && (byte(s, j) | 32) == b's'
+    if has_is {
+        i = advance_space(s, j + 1, free)
     }
-    let mut sorted = true
-    let mut scan = lo + 1
-    while scan < hi {
-        if range_compare(pool, scan, scan - 1) == Less {
-            sorted = false
-            break
-        }
-        scan += 1
-    }
-    if !sorted {
-        list.heap_sort_by_index(mut pool, lo, hi, range_compare, range_swap)
-    }
-    let mut i = lo + 1
-    let mut write_at = lo
     while i < hi {
-        let end = pool[2 * write_at + 1]
-        if pool[2 * i] <= end + 1 {
-            let current_end = pool[2 * i + 1]
-            if current_end > end {
-                pool[2 * write_at + 1] = current_end
+        let (c, successor) = scalar(s, i)
+        i = advance_space(s, successor, free)
+        if c < 128 && c != 0x20 && c != 0x5F && c != 0x2D {
+            if a.len == 64 {
+                a.len = 65
+                return a
             }
-        } else {
-            write_at += 1
-            range_move(mut pool, write_at, i)
+            let ch: u8 = int.narrow(c)
+            a.letters[a.len] = if int.is_ascii_alpha(ch) {
+                ch | 32
+            } else {
+                ch
+            }
+            a.len += 1
         }
-        i += 1
     }
-    range_cut(mut pool, write_at + 1)
+    if has_is && a.len == 1 && a.letters[0] == b'c' {
+        a.letters[0] = b'i'
+        a.letters[1] = b's'
+        a.letters[2] = b'c'
+        a.len = 3
+    }
+    a
 }
 
-// Each half (rising, then falling) of the cycle runs is ordered by source. Only the
-// ranges in lo..hi take part.
-fn fold_ranges(
-    mut pool: List[u32],
-    lo: u64,
-    hi: u64,
-    first_run: u64,
-    last_run: u64,
-) -> Result[(), Error] {
-    let requested_start = pool[2 * lo]
-    let mut a = first_run
-    let mut b = last_run
-    while a < b {
-        let mid = a + (b - a) / 2
-        let end: u32 = int.truncate((UCD_FOLD_RUNS[mid] >> 22) & 0x1fffff)
-        if end < requested_start {
-            a = mid + 1
-        } else {
-            b = mid
-        }
-    }
-    let mut i = lo
-    while a < last_run && i < hi {
-        let run = UCD_FOLD_RUNS[a]
-        let first_source: u32 = int.truncate(run >> 43)
-        let last_source: u32 = int.truncate((run >> 22) & 0x1fffff)
-        let class_start = pool[2 * i]
-        let class_end = pool[2 * i + 1]
-        if last_source < class_start {
-            a += 1
-            continue
-        }
-        if first_source > class_end {
-            i += 1
-            continue
-        }
-        let start = if first_source > class_start {
-            first_source
-        } else {
-            class_start
-        }
-        let stop = if last_source < class_end {
-            last_source
-        } else {
-            class_end
-        }
-        let stride_bit: u32 = int.truncate((run >> 21) & 1)
-        let biased_delta: u32 = int.truncate(run & 0x1fffff)
-        let mut from = start + ((start - first_source) & stride_bit)
-        while from <= stop {
-            let to = int.wrapping_sub(from + biased_delta, 0x100000)
-            add_range(mut pool, to, to)?
-            from += stride_bit + 1
-        }
-        if last_source <= class_end {
-            a += 1
-        } else {
-            i += 1
-        }
-    }
-    Ok(())
+type Resolved: key {
+    property: ucd.Property,
+    negate: bool
 }
 
-fn fold(mut pool: List[u32], lo: u64, unicode: bool) -> Result[(), Error] {
-    let hi = list.len(pool) / 2
-    if hi == lo {
-        return Ok(())
-    }
-    if unicode {
-        // Each pass steps every member one link round its case-folding cycle, so the
-        // longest cycle less one passes reach every member's whole class.
-        for _ in 0u64 .. UCD_FOLD_HOPS {
-            let end = list.len(pool) / 2
-            fold_ranges(mut pool, lo, end, 0, UCD_FOLD_SPLIT)?
-            fold_ranges(mut pool, lo, end, UCD_FOLD_SPLIT, UCD_FOLD_COUNT)?
-            canonical(mut pool, lo)
+// Resolves \p{name}, \p{key=value}, \p{key:value} and \p{key!=value} as Rust regex does: a
+// bare name is a binary property first (unless it is cf, sc or lc), then a General
+// Category value, then a Script. Only General_Category and Script take values; any other
+// known key is refused as an unknown value unless the value is one Rust regex has data
+// for, which is refused as an unknown property. A Property node spans the query in a..b;
+// bit 0 of more is \P and bit 1 is free spacing.
+fn resolve_property(s: String, n: Node) -> Result[Resolved, Error] {
+    let free = (n.more & 2) != 0
+    let negated = (n.more & 1) != 0
+    let mut i = advance_space(s, n.a, free)
+    let mut prev = i
+    let mut equ = n.b
+    let mut colon = n.b
+    let mut ne = n.b
+    let mut ne_end = n.b
+    while i < n.b {
+        let (c, successor) = scalar(s, i)
+        if c == 0x3A && colon == n.b {
+            colon = i
+        } else if c == 0x3D {
+            if equ == n.b {
+                equ = i
+            }
+            if prev != i && byte(s, prev) == b'!' && ne == n.b {
+                ne = prev
+                ne_end = successor
+            }
         }
-        return Ok(())
+        prev = i
+        i = advance_space(s, successor, free)
+    }
+    let op = if ne < n.b {
+        ne
+    } else if colon < n.b {
+        colon
     } else {
-        let mut i = lo
-        while i < hi {
-            let start = pool[2 * i]
-            let end = pool[2 * i + 1]
-            if start <= 90 && end >= 65 {
-                let a: u32 = if start < 65 {
-                    65
-                } else {
-                    start
-                }
-                let b: u32 = if end > 90 {
-                    90
-                } else {
-                    end
-                }
-                add_range(mut pool, a + 32, b + 32)?
-            }
-            if start <= 122 && end >= 97 {
-                let a: u32 = if start < 97 {
-                    97
-                } else {
-                    start
-                }
-                let b: u32 = if end > 122 {
-                    122
-                } else {
-                    end
-                }
-                add_range(mut pool, a - 32, b - 32)?
-            }
-            i += 1
+        equ
+    }
+    let key = normalize_alias(s, n.a, op, free)
+    if op == n.b {
+        if let Some(property) = ucd.property(key) {
+            return Ok(Resolved(property, negate: negated))
         }
+        return Error(syntax(n.at, UnicodePropertyNotFound))
     }
-    canonical(mut pool, lo)
-    Ok(())
+    let value = normalize_alias(
+        s,
+        if ne < n.b {
+            ne_end
+        } else {
+            op + 1
+        },
+        n.b,
+        free,
+    )
+    match ucd.property_value(key, value) {
+        Ok(property) => Ok(Resolved(property, negate: negated != (ne < n.b))),
+        Error(UnknownProperty) => Error(syntax(n.at, UnicodePropertyNotFound)),
+        Error(UnknownPropertyValue) => Error(syntax(n.at, UnicodePropertyValueNotFound)),
+    }
 }
 
-fn replace_tail(mut pool: List[u32], lo: u64, from: u64) {
-    let end = list.len(pool) / 2
-    let mut i = from
-    let mut dest = lo
-    while i < end {
-        range_move(mut pool, dest, i)
-        dest += 1
-        i += 1
-    }
-    range_cut(mut pool, dest)
-}
-
-fn negate(mut pool: List[u32], lo: u64, unicode: bool) -> Result[(), Error] {
-    let n = list.len(pool) / 2
-    let mut i = lo
-    let mut from: u32 = 0
-    while i < n {
-        let start = pool[2 * i]
-        let end = pool[2 * i + 1]
-        if start > from {
-            add_range(mut pool, from, start - 1)?
-        }
-        from = end + 1
-        i += 1
-    }
-    let max: u32 = if unicode {
-        0x10FFFF
-    } else {
-        255
-    }
-    if from <= max {
-        add_range(mut pool, from, max)?
-    }
-    replace_tail(mut pool, lo, n)
-    Ok(())
-}
-
-fn ascii_ranges(mut pool: List[u32], kind: u64) -> Result[(), Error] {
+fn ascii_ranges(mut pool: List[u32], kind: u64) {
     if kind == 1 || kind == 6 || kind >= 13 {
-        add_range(mut pool, 48, 57)?
+        ucd.add_range(mut pool, 48, 57)
     }
     if kind == 1 || kind == 2 || kind == 12 || kind == 13 {
-        add_range(mut pool, 65, 90)?
+        ucd.add_range(mut pool, 65, 90)
     }
     if kind == 1 || kind == 2 || kind == 8 || kind == 13 {
-        add_range(mut pool, 97, 122)?
+        ucd.add_range(mut pool, 97, 122)
     }
     match kind {
         3 => {
-            add_range(mut pool, 0, 127)?
+            ucd.add_range(mut pool, 0, 127)
         },
         4 => {
-            add_range(mut pool, 9, 9)?;
-            add_range(mut pool, 32, 32)?
+            ucd.add_range(mut pool, 9, 9);
+            ucd.add_range(mut pool, 32, 32)
         },
         5 => {
-            add_range(mut pool, 0, 31)?;
-            add_range(mut pool, 127, 127)?
+            ucd.add_range(mut pool, 0, 31);
+            ucd.add_range(mut pool, 127, 127)
         },
         7 => {
-            add_range(mut pool, 33, 126)?
+            ucd.add_range(mut pool, 33, 126)
         },
         9 => {
-            add_range(mut pool, 32, 126)?
+            ucd.add_range(mut pool, 32, 126)
         },
         10 => {
-            add_range(mut pool, 33, 47)?
-            add_range(mut pool, 58, 64)?
-            add_range(mut pool, 91, 96)?
-            add_range(mut pool, 123, 126)?
+            ucd.add_range(mut pool, 33, 47)
+            ucd.add_range(mut pool, 58, 64)
+            ucd.add_range(mut pool, 91, 96)
+            ucd.add_range(mut pool, 123, 126)
         },
         11 => {
-            add_range(mut pool, 9, 13)?;
-            add_range(mut pool, 32, 32)?
+            ucd.add_range(mut pool, 9, 13);
+            ucd.add_range(mut pool, 32, 32)
         },
         13 => {
-            add_range(mut pool, 95, 95)?
+            ucd.add_range(mut pool, 95, 95)
         },
         14 => {
-            add_range(mut pool, 65, 70)?;
-            add_range(mut pool, 97, 102)?
+            ucd.add_range(mut pool, 65, 70);
+            ucd.add_range(mut pool, 97, 102)
         },
         _ => {},
     }
-    Ok(())
 }
 
-fn perl_ranges(mut pool: List[u32], kind: u64, unicode: bool) -> Result[(), Error] {
+fn perl_ranges(mut pool: List[u32], kind: u64, unicode: bool) {
     if unicode {
-        ucd_table(
+        ucd.append_class_ranges(
             mut pool,
             if kind == PERL_DECIMAL {
-                UCD_TABLE_DECIMAL
+                Decimal
             } else if kind == PERL_SPACE {
-                UCD_TABLE_WHITE_SPACE
+                WhiteSpace
             } else {
-                UCD_TABLE_PERL_WORD
+                Word
             },
-        )?
+        )
     } else if kind == PERL_SPACE {
-        add_range(mut pool, 9, 10)?
-        add_range(mut pool, 12, 13)?
-        add_range(mut pool, 32, 32)?
+        ucd.add_range(mut pool, 9, 10)
+        ucd.add_range(mut pool, 12, 13)
+        ucd.add_range(mut pool, 32, 32)
     } else {
         ascii_ranges(
             mut pool,
@@ -488,9 +362,8 @@ fn perl_ranges(mut pool: List[u32], kind: u64, unicode: bool) -> Result[(), Erro
             } else {
                 13
             },
-        )?
+        )
     }
-    Ok(())
 }
 
 fn byte_class_member(at: u64, value: u64, fixed: bool) -> Result[(), Error] {
@@ -522,13 +395,13 @@ fn item_ranges(s: String, n: Node, active: u64, mut pool: List[u32]) -> Result[(
         if !unicode {
             byte_class_member(n.at, n.a, n.kind == FixedByte)?
         }
-        add_range(mut pool, int.narrow(n.a), int.narrow(n.a))?
+        ucd.add_range(mut pool, int.narrow(n.a), int.narrow(n.a))
     } else if n.kind == Range {
         if !unicode {
             byte_class_member(n.at, n.a, (n.first & 1) != 0)?
             byte_class_member(n.more, n.b, (n.first & 2) != 0)?
         }
-        add_range(mut pool, int.narrow(n.a), int.narrow(n.b))?
+        ucd.add_range(mut pool, int.narrow(n.a), int.narrow(n.b))
     } else {
         let mut negated = n.b != 0
         if n.kind == Property {
@@ -536,77 +409,26 @@ fn item_ranges(s: String, n: Node, active: u64, mut pool: List[u32]) -> Result[(
                 return Error(syntax(n.at, UnicodeNotAllowed))
             }
             let p = resolve_property(s, n)?
-            ucd_property(mut pool, p.property)?
+            ucd.append_property_ranges(mut pool, p.property)
             negated = p.negate
         } else if n.kind == Perl {
-            perl_ranges(mut pool, n.a, unicode)?
+            perl_ranges(mut pool, n.a, unicode)
         } else {
-            ascii_ranges(mut pool, n.a)?
+            ascii_ranges(mut pool, n.a)
         }
-        canonical(mut pool, lo)
+        ucd.canonical(mut pool, lo)
         // As in Rust regex, a property or POSIX class folds before it negates and a Perl
         // class does not fold.
         if n.kind != Perl && (active & INSENSITIVE) != 0 {
-            fold(mut pool, lo, unicode)?
+            ucd.fold_case_ranges(mut pool, lo, unicode)
         }
         if negated {
-            negate(mut pool, lo, unicode)?
+            ucd.negate(mut pool, lo, unicode)
         }
         if !unicode {
             check_ascii(pool, lo, n.at)?
         }
     }
-    Ok(())
-}
-
-fn includes(op: u64, a: bool, b: bool) -> bool {
-    if op == INTERSECTION {
-        a && b
-    } else if op == DIFFERENCE {
-        a && !b
-    } else {
-        a != b
-    }
-}
-
-fn combine(mut pool: List[u32], lo: u64, mid: u64, op: u64) -> Result[(), Error] {
-    let end = list.len(pool) / 2
-    let mut a = 2 * lo
-    let mut b = 2 * mid
-    let mut from: u32 = 0
-    while a < 2 * mid || b < 2 * end {
-        let tie_a: u32 = int.narrow(a & 1)
-        let bound_a = if a < 2 * mid {
-            pool[a] + tie_a
-        } else {
-            0x110001
-        }
-        let tie_b: u32 = int.narrow(b & 1)
-        let bound_b = if b < 2 * end {
-            pool[b] + tie_b
-        } else {
-            0x110001
-        }
-        let edge = if bound_a < bound_b {
-            bound_a
-        } else {
-            bound_b
-        }
-        let before = includes(op, a % 2 == 1, b % 2 == 1)
-        if bound_a == edge {
-            a += 1
-        }
-        if bound_b == edge {
-            b += 1
-        }
-        let after = includes(op, a % 2 == 1, b % 2 == 1)
-        if before && !after {
-            add_range(mut pool, from, edge - 1)?
-        } else if !before && after {
-            from = edge
-        }
-    }
-    replace_tail(mut pool, lo, end)
     Ok(())
 }
 
@@ -662,13 +484,20 @@ fn translate_class(
     loop {
         let mut frame = class_frame(nodes, open_class_id)
         if frame.successor == 0 {
-            canonical(mut pool, frame.mid)
+            ucd.canonical(mut pool, frame.mid)
             if insensitive {
-                fold(mut pool, frame.mid, unicode)?
+                ucd.fold_case_ranges(mut pool, frame.mid, unicode)
             }
             let segment = read(tree, frame.segment)
             if segment.kind == Segment {
-                combine(mut pool, frame.lo, frame.mid, segment.a)?
+                let op: ucd.RangeOp = if segment.a == INTERSECTION {
+                    Intersection
+                } else if segment.a == DIFFERENCE {
+                    Difference
+                } else {
+                    SymmetricDifference
+                }
+                ucd.combine(mut pool, frame.lo, frame.mid, op)
             }
             if segment.more != 0 {
                 frame.segment = segment.more
@@ -678,7 +507,7 @@ fn translate_class(
             } else {
                 let class = read(tree, open_class_id)
                 if class.a != 0 {
-                    negate(mut pool, frame.lo, unicode)?
+                    ucd.negate(mut pool, frame.lo, unicode)
                 }
                 if !unicode {
                     check_ascii(pool, frame.lo, class.at)?

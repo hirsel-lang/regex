@@ -3,8 +3,16 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/regex@2", LockRow(
             kind: Member(
-                version: "2.0.2",
+                version: "2.0.3",
                 dir: ".",
+            ),
+            edges: ["hirsel.ai/unicode@1", "std@1"],
+        )),
+        ("hirsel.ai/unicode@1", LockRow(
+            kind: Published(
+                version: "1.1.0",
+                root: "sha256:b64dbc605dac8dd89d2ab3cf9b398b8a6745e1923581b0765803a6d80d546676",
+                source: Registry("https://pkg.hirsel.ai"),
             ),
             edges: ["std@1"],
         )),

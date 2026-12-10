@@ -82,13 +82,13 @@ pinned Rust `regex` crate: syntax verdicts, searches over the crate's own test d
 explicit rows compared across `is_match`, `find`, `captures`, both iterators and `count`,
 group names, and six log-scanning counts, one per prefilter kind. `laws.hirsel` checks the hand-derived cache
 layouts, charges, refusals, step bounds, failure causes and size limits of SPEC.md, and
-that the Unicode tables agree with `std.char` on every scalar. `ucd.hirsel` is generated
-by [`tools/gen_ucd.py`](tools/README.md), and [`tools/diff_fuzz.rs`](tools/README.md)
-compares the package with the crate on random patterns and haystacks.
+that the Unicode classes from `hirsel.ai/unicode` agree with `std.char` on every scalar.
+[`tools/diff_fuzz.rs`](tools/README.md) compares the package with the crate on random
+patterns and haystacks.
 [`bench/`](bench/README.md) times six workloads.
 
 ## License
 
 MIT. The syntax, semantics and conformance corpus follow Rust's `regex` crate (MIT), and
-the Unicode tables derive from the Unicode Character Database (Unicode License v3). See
+`hirsel.ai/unicode` supplies the Unicode Character Database tables. See
 [NOTICES.md](NOTICES.md).

@@ -4,7 +4,7 @@
 //! the package root with --write HIRSEL CHECKOUT or --check HIRSEL CHECKOUT, where HIRSEL is
 //! the hirsel executable and CHECKOUT the pinned regex checkout, whose testdata/*.toml rows
 //! feed the search corpus. It writes all of corpus.hirsel. The Unicode tables come from the
-//! UCD through tools/gen_ucd.py, never from this crate.
+//! UCD through hirsel.ai/unicode.
 
 use regex_syntax::{ast, hir};
 use std::collections::BTreeSet;
