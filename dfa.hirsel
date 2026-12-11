@@ -1,3 +1,5 @@
+//! UTF-8 regular expressions with leftmost-first semantics, Unicode 18 properties, and a bounded lazy DFA.
+
 // The lazy DFA: one determinized state per set of NFA states, built on the first input
 // that reaches it and kept in the caller's Cache. Every transition is cached, for
 // ASCII and for each byte of a multi-byte scalar alike, in both directions.

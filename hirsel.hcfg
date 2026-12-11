@@ -1,10 +1,11 @@
 pkg_v1.Package(
     name: "hirsel.ai/regex",
-    version: "2.0.3",
+    version: "2.0.4",
     min_hirsel: "0.5.0",
     description: Some(
         "Regular expressions over UTF-8 strings with the syntax and leftmost-first semantics of Rust's regex crate, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges.",
     ),
+    topics: Some(["regex", "pattern-matching", "text", "unicode", "dfa"]),
     charge: ChargeV1,
     sources: [
         ("syntax.hirsel", "regex"),
