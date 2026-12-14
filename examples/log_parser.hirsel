@@ -31,7 +31,7 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
         let hits = regex.count(re, mut cache, log)
         string.push(mut report, label)
         string.push(mut report, ": ")
-        string.push_u64(mut report, hits)
+        string.push(mut report, "\(hits)")
         string.push(mut report, "\n")
     }
     stdout.write(out, report) ?=> |_| Exit(status: 2u8)
