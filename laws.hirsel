@@ -1232,3 +1232,110 @@ pub fn test262_two_hundred_nested_groups() -> Result[(), String] {
     }
     Ok(())
 }
+
+/// Exact sets preserve every bit through the last column and across a lane boundary.
+@test
+fn exact_set_lanes_and_tail() -> Result[(), ()] {
+    let re = result.unwrap(new("abcd[xy]123|qrst[uv]456"))
+    let mut c = cache_with_budget(re, 0)
+    let mut text = string.new()
+    string.push_repeat(mut text, ".", 31)
+    string.push(mut text, "abcdx123abcdy124qrstuv56qrstv456")
+    string.push_repeat(mut text, ".", 35)
+    string.push(mut text, "abcdy123")
+    holds(
+        re.pref_plan.kind == ExactSet
+            && count(re, mut c, text) == 3
+            && find(re, mut c, text, 0) == Some(Match(start: 31, end: 39))
+            && find(re, mut c, text, 32) == Some(Match(start: 55, end: 63))
+            && find(re, mut c, text, 63) == Some(Match(start: 98, end: 106))
+            && dfa_misses(c) == 0,
+    )
+}
+
+/// Short alternatives, nonoverlap, UTF-8 scalar boundaries and capture priority.
+@test
+fn exact_set_captures() -> Result[(), ()] {
+    let re = result.unwrap(new("(aa)|(a[ab])|é"))
+    let mut c = cache(re)
+    let mut out = string.from("old contents")
+    replace_into(re, mut c, "aaabéaaa", "<$1:$2>", mut out)
+    holds(
+        re.pref_plan.kind == ExactSet
+            && out == "<aa:><:ab><:><aa:>a"
+            && count(re, mut c, "aaabéaaa") == 4
+            && replace(re, mut c, "éaab", "!") == "!!b",
+    )
+}
+
+/// A prefix that is not the whole language still needs the automata.
+@test
+fn exact_set_rejects_partial_prefixes() -> Result[(), ()] {
+    for pattern in [
+        "ax$|by",
+        "aa|bbb",
+        "ab.*|cd",
+        "xy[0-9]+|zz",
+        "123456789|abcdefghi",
+        "x[abcdefghi]",
+        "(?:aa|bb)cc",
+        "abc{1,2}|def",
+    ] {
+        let re = result.unwrap(new(pattern))
+        if direct(re.pref_plan.kind) {
+            return Error(())
+        }
+    }
+    let re = result.unwrap(new("ax$|by"))
+    let mut c = cache(re)
+    holds(find(re, mut c, "axby", 0) == Some(Match(start: 2, end: 4)))
+}
+
+/// Only the closing scalar is excluded. Empty pairs and a bare closer are handled in order.
+@test
+fn delimited_unicode_and_unclosed() -> Result[(), ()] {
+    let re = result.unwrap(new("x[^y]*y|y"))
+    let mut c = cache(re)
+    let mut out = string.with_capacity(64)
+    replace_into(re, mut c, "yxéxyxyx", "#", mut out)
+    holds(
+        direct(re.pref_plan.kind)
+            && out == "###x"
+            && count(re, mut c, "x😺yxxy") == 2
+            && replace(re, mut c, "xéyxx", "($0)") == "(xéy)xx"
+            && find(re, mut c, "xx", 0) == None
+            && dfa_misses(c) == 0,
+    )
+}
+
+/// A separator rejected for an empty interior can start the next match.
+@test
+fn delimited_nonempty_and_fallback() -> Result[(), ()] {
+    for pattern in ["Q[^Q]+Q", "Q[^Q][^Q]*Q"] {
+        let re = result.unwrap(new(pattern))
+        let mut c = cache(re)
+        if !direct(re.pref_plan.kind)
+            || replace(re, mut c, "QQéQQaQQ", "-") != "Q--Q"
+            || find(re, mut c, "QQQ", 0) != None {
+            return Error(())
+        }
+    }
+    for pattern in [
+        "x.*y",
+        "x[^yz]*y",
+        "x[^y]{2,}y",
+        "x[^y]*y|z",
+        "x[^y]*yz",
+        "x[^y]+y|y",
+        "x[^y][^z]*y",
+        "x[^y]*y|y|z",
+        "t[^t]*t|t",
+        "x[^é]*é",
+    ] {
+        let re = result.unwrap(new(pattern))
+        if direct(re.pref_plan.kind) {
+            return Error(())
+        }
+    }
+    Ok(())
+}

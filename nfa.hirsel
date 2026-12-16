@@ -718,6 +718,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir) -> Result[Regex, Error
         linear: [0; 100],
         end: 0,
         full: false,
+        has_assertion: false,
     )
     let plan = if anchored_start {
         no_prefilter()

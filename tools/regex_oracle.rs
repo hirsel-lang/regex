@@ -349,9 +349,9 @@ const MATCH_HELPERS: &str = r#"
 fn show_span(mut out: String, found: Option[Match]) -> Result[(), Capacity] {
     match found {
         Some(m) => {
-            string.push_u64(mut out, m.start)
+            string.push(mut out, "\(m.start)")
             string.push(mut out, ",")
-            string.push_u64(mut out, m.end)
+            string.push(mut out, "\(m.end)")
             string.push(mut out, ";")
         },
         None => { string.push(mut out, "-;") },
@@ -406,7 +406,7 @@ fn observe_match(re: Regex, s: String, at: u64, budget: u64, mut out: String) ->
         i += 1
     }
     string.push(mut out, "|")
-    Ok(string.push_u64(mut out, count(re, mut c, s)))
+    Ok(string.push(mut out, "\(count(re, mut c, s))"))
 }
 
 fn oracle_match(pattern: String, s: String, at: u64, n: u64, expected: String) -> bool {

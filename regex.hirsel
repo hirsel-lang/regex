@@ -327,9 +327,29 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
     Ok(None)
 }
 
+fn direct_match(re: Regex, s: String, at: u64) -> Option[Match] {
+    if let Delimited(d) = re.pref_plan.kind {
+        return delimited_at(string.as_bytes(s), d, at)
+    }
+    let Some(start) = teddy_at(string.as_bytes(s), re.prefilter, re.pref_plan, at) else {
+        return None
+    }
+    Some(Match(start, end: start + re.pref_plan.width))
+}
+
+fn direct(kind: PrefilterKind) -> bool {
+    match kind {
+        ExactSet | Delimited(_) => true,
+        _ => false,
+    }
+}
+
 // A pattern that can only match at offset 0 needs no start search, and its forward
 // DFA has no unanchored prefix, so it dies at the first byte no match can hold.
 fn match_span(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Option[Match], ()] {
+    if direct(re.pref_plan.kind) {
+        return Ok(direct_match(re, s, at))
+    }
     if re.anchored_start {
         if at != 0 {
             return Ok(None)
@@ -481,6 +501,12 @@ pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: G
 }
 
 fn search_end(re: Regex, mut c: Cache, s: String, at: u64) -> Option[u64] {
+    if direct(re.pref_plan.kind) {
+        let Some(span) = direct_match(re, s, at) else {
+            return None
+        }
+        return Some(span.end)
+    }
     let width = string.byte_len(s)
     if re.anchored_start && at != 0 {
         return None
@@ -530,11 +556,33 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
 
 /// Replaces all matches in cursor order, expanding capture references.
 pub fn replace(re: Regex, mut c: Cache, s: String, replacement: String) -> String {
-    check_cache(re, c)
-    let mut k = cursor(0)
     let mut out = string.new()
+    replace_into(re, mut c, s, replacement, mut out)
+    take out
+}
+
+/// Overwrites out, retaining its capacity for repeated replacements.
+pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut out: String) {
+    check_cache(re, c)
+    string.truncate(mut out, 0)
+    let mut k = cursor(0)
     let mut at: u64 = 0
-    if replacement_reads_groups(re, replacement) {
+    if string.find(replacement, 0, "$") == None {
+        let complete = direct(re.pref_plan.kind)
+        loop {
+            let found = if complete {
+                direct_match(re, s, at)
+            } else {
+                next_search(re, mut c, s, mut k, 1)
+            }
+            let Some(span) = found else {
+                break
+            }
+            string.push(mut out, string.slice(s, at, span.start))
+            string.push(mut out, replacement)
+            at = span.end
+        }
+    } else if replacement_reads_groups(re, replacement) {
         let mut g = groups(re)
         while next_captures(re, mut c, s, mut k, mut g) {
             let span = option.unwrap(group(g, 0))
@@ -552,7 +600,6 @@ pub fn replace(re: Regex, mut c: Cache, s: String, replacement: String) -> Strin
         }
     }
     string.push(mut out, string.slice(s, at, string.byte_len(s)))
-    take out
 }
 
 fn replacement_ref(text: String, start: u64) -> Option[(u64, u64, u64)] {

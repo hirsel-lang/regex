@@ -1,7 +1,15 @@
-// How a search skips to candidate matches. Memchr, Memmem and Teddy find a literal
+// ExactSet and Delimited decide spans directly. Memchr, Memmem and Teddy find a literal
 // every match starts with. ReverseSuffix and ReverseInner find a literal byte every
 // match ends with or contains, and the reverse DFA walks back from it.
-type PrefilterKind: key = NoPrefilter | Memchr | Memmem | Teddy | ReverseSuffix | ReverseInner
+type PrefilterKind: key =
+    NoPrefilter
+    | Memchr
+    | Memmem
+    | Teddy
+    | ExactSet
+    | Delimited(Delimiter)
+    | ReverseSuffix
+    | ReverseInner
 
 fn scans_prefix(kind: PrefilterKind) -> bool {
     kind == Memchr || kind == Memmem || kind == Teddy
@@ -31,7 +39,8 @@ type Needles: key {
     values: Inline[Needle, 250],
     linear: Inline[u8, 100],
     end: u64,
-    full: bool
+    full: bool,
+    has_assertion: bool
 }
 
 type Prefilter: key {
@@ -147,6 +156,9 @@ fn extract_atom(h: Hir, id: u64, mut needles: Needles, first: u64, max_end: u64,
         }
     } else if n.kind == CharSet {
         extract_class(h, n, mut needles, first, max_end)
+    } else if n.kind == Assert {
+        // A look consumes no bytes but still requires the automaton to check it.
+        needles.has_assertion = true
     } else if n.kind == Repeat {
         // A zero-minimum repetition preserves the prefix accumulated so far.
         // Its skip path can continue, but that prefix alone remains mandatory.
@@ -553,8 +565,129 @@ fn linear_pair(output: Inline[u8, 100], width: u64) -> (u64, u64) {
     (a, b)
 }
 
+// A delimiter pair is a complete matcher when every interior scalar except
+// the closer is allowed. The optional second arm matches the closer alone.
+type Delimiter: key {
+    open: u8,
+    close: u8,
+    nonempty: bool,
+    bare: bool
+}
+
+fn except_scalar(h: Hir, n: Node, ch: u32) -> bool {
+    if n.kind != CharSet {
+        return false
+    }
+    let mut at = 2 * n.a
+    if ch != 0 {
+        if at == 2 * n.b || h.ranges[at] != 0 || h.ranges[at + 1] != ch - 1 {
+            return false
+        }
+        at += 2
+    }
+    at + 4 == 2 * n.b
+        && h.ranges[at] == ch + 1
+        && h.ranges[at + 1] == 0xD7FF
+        && h.ranges[at + 2] == 0xE000
+        && h.ranges[at + 3] == 0x10FFFF
+}
+
+cold fn delimiter(h: Hir, root: Node) -> Option[Delimiter] {
+    let first = read(h.nodes, root.first)
+    if first.kind != Literal || first.a >= 128 || first.successor == 0 {
+        return None
+    }
+    let body = read(h.nodes, first.successor)
+    let extra = body.kind == CharSet
+    // The plus form and an identical class followed by its star are equivalent.
+    let rep = if extra {
+        read(h.nodes, body.successor)
+    } else {
+        body
+    }
+    if rep.kind != Repeat || rep.b != UNBOUNDED || rep.a > 1 || (extra && rep.a != 0) {
+        return None
+    }
+    let last = read(h.nodes, rep.successor)
+    if last.kind != Literal || last.a >= 128 || last.successor != 0 {
+        return None
+    }
+    let ch: u32 = int.narrow(last.a)
+    if !except_scalar(h, read(h.nodes, rep.first), ch) || (extra && !except_scalar(h, body, ch)) {
+        return None
+    }
+    if root.more != 0 {
+        let arm = read(h.nodes, root.more)
+        let single = read(h.nodes, arm.first)
+        if arm.more != 0
+            || single.kind != Literal
+            || single.a != last.a
+            || single.successor != 0
+            || first.a == last.a
+            || extra
+            || rep.a != 0 {
+            return None
+        }
+    }
+    Some(Delimiter(
+        open: int.narrow(first.a),
+        close: int.narrow(last.a),
+        nonempty: extra || rep.a == 1,
+        bare: root.more != 0,
+    ))
+}
+
+fn delimited_at(data: Bytes, d: Delimiter, at: u64) -> Option[Match] {
+    let end = list.len(data)
+    let mut pos = at
+    loop {
+        let hit = if d.bare {
+            list.find_byte2(data, pos, end, d.open, d.close)
+        } else {
+            list.find_byte(data, pos, end, d.open)
+        }
+        let Some(start) = hit else {
+            return None
+        }
+        if d.bare && data[start] == d.close {
+            return Some(Match(start, end: start + 1))
+        }
+        let Some(stop) = list.find_byte(data, start + 1, end, d.close) else {
+            return None
+        }
+        if !d.nonempty || stop > start + 1 {
+            return Some(Match(start, end: stop + 1))
+        }
+        // An empty pair failed. Its closer can itself start another pair.
+        pos = stop
+    }
+}
+
+// One bit per complete literal makes the nibble intersection exact. No
+// truncated, variable-width or assertion-dependent prefix may enter this path.
+fn exact_set(needles: Needles) -> bool {
+    if needles.has_assertion
+        || needles.full
+        || needles.end < 2
+        || needles.end > 8
+        || needles.values[0].width < 2 {
+        return false
+    }
+    for i in 0u64 .. needles.end {
+        if !needles.values[i].exact || needles.values[i].width != needles.values[0].width {
+            return false
+        }
+    }
+    true
+}
+
 cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
     let root = read(h.nodes, 0)
+    if let Some(d) = delimiter(h, root) {
+        let mut plan = no_prefilter()
+        plan.kind = Delimited(d)
+        return plan
+    }
     if root.more == 0 {
         let mut width: u64 = 0
         let _ = linear_sequence(h, root.first, mut needles.linear, mut width, 0)
@@ -573,6 +706,19 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
         }
     }
     extract_prefixes(h, mut needles)
+    if exact_set(needles) {
+        let width = needle_width(needles.values[0])
+        return Prefilter(
+            kind: ExactSet,
+            width,
+            literals: needles.end,
+            rare_a: 0,
+            rare_b: 0,
+            bytes_count: 32 * width,
+            reverse_prev: None,
+            node_id: 0,
+        )
+    }
     let p = choose_prefix(mut needles)
     if p.kind == NoPrefilter {
         choose_reverse(h, mut needles)
@@ -582,7 +728,7 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
 }
 
 fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
-    if p.kind == Teddy {
+    if p.kind == Teddy || p.kind == ExactSet {
         for i in 0u64 .. p.literals {
             let shift: u8 = int.narrow(i % 8)
             let bit: u8 = 1 << shift
@@ -592,7 +738,9 @@ fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
                 let high: u64 = int.widen(ch >> 4)
                 table[32 * j + low] |= bit
                 table[32 * j + 16 + high] |= bit
-                table[32 * p.width + i * p.width + j] = ch
+                if p.kind == Teddy {
+                    table[32 * p.width + i * p.width + j] = ch
+                }
             }
         }
     } else if p.kind == Memchr {
@@ -699,6 +847,9 @@ fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
             return false
         }
     }
+    if p.kind == ExactSet {
+        return true
+    }
     let first = 32 * p.width
     while buckets != 0 {
         let mut i: u64 = int.widen(int.trailing_zeros(buckets))
@@ -748,12 +899,12 @@ fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     } else {
         neutral
     }
-    let low3: Simd[u8, 16] = if p.width == 4 {
+    let low3: Simd[u8, 16] = if p.width >= 4 {
         list.lanes(table, 96)
     } else {
         neutral
     }
-    let high3: Simd[u8, 16] = if p.width == 4 {
+    let high3: Simd[u8, 16] = if p.width >= 4 {
         list.lanes(table, 112)
     } else {
         neutral
@@ -767,10 +918,28 @@ fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
         if p.width >= 3 {
             votes &= teddy_votes(data, pos + 2, low2, high2)
         }
-        if p.width == 4 {
+        if p.width >= 4 {
             votes &= teddy_votes(data, pos + 3, low3, high3)
         }
         let mut hits = simd.bitmask(~simd.eq(votes, simd.splat(0)))
+        if p.kind == ExactSet && hits != 0 {
+            // Reject a whole block with the first four columns before loading the rest.
+            if p.width > 4 {
+                for j in 4u64 .. p.width {
+                    votes &= teddy_votes(
+                        data,
+                        pos + j,
+                        list.lanes(table, 32 * j),
+                        list.lanes(table, 32 * j + 16),
+                    )
+                }
+                hits = simd.bitmask(~simd.eq(votes, simd.splat(0)))
+            }
+            if hits != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(hits))
+                return Some(pos + offset)
+            }
+        }
         while hits != 0 {
             let offset: u64 = int.widen(int.trailing_zeros(hits))
             let candidate = pos + offset

@@ -58,6 +58,9 @@ returns the owned pieces between matches, including empty pieces at the ends and
 adjacent matches. Both allocate their output under the current byte limit and can raise
 `Capacity`.
 
+Use `replace_into(re, mut cache, text, replacement, mut out)` to overwrite an existing
+string and reuse its capacity. It applies the same match and capture rules as `replace`.
+
 `unicode_property_message(pattern, error)` names an unsupported Unicode property in a
 syntax error. Pass the pattern that produced the error.
 
