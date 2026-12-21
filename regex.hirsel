@@ -297,12 +297,8 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
         )
         match dfa_search(re, re.reverse, mut c.work, r, q, s).half {
             Found(start) => {
-                match re.pref_plan.kind {
-                    ReverseSuffix => return Ok(Some(Match(
-                        start,
-                        end: needle + re.pref_plan.width,
-                    ))),
-                    _ => {},
+                if re.pref_plan.kind == ReverseSuffix {
+                    return Ok(Some(Match(start, end: needle + re.pref_plan.width)))
                 }
                 let confirm = DfaQuery(
                     begin: start,
@@ -350,9 +346,10 @@ fn direct(kind: PrefilterKind) -> bool {
 
 fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Option[Match] {
     let width = string.byte_len(s)
-    let vm_groups: u64 = match re.capture_offsets {
-        Some(_) => 1,
-        None => groups_wanted,
+    let vm_groups: u64 = if re.capture_offsets != None {
+        1
+    } else {
+        groups_wanted
     }
     if direct(re.pref_plan.kind) {
         let Some(span) = direct_match(re, s, at) else {
@@ -500,10 +497,7 @@ fn publish_groups(re: Regex, c: Cache, mut g: Groups, span: Match) {
 pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool {
     check_cache(re, c)
     check_start(s, at)
-    match search_end(re, mut c, s, at) {
-        Some(_) => true,
-        None => false,
-    }
+    search_end(re, mut c, s, at) != None
 }
 
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
@@ -625,9 +619,10 @@ fn search_with_layouts(
     width: u64,
     groups_wanted: u64,
 ) -> Option[Match] {
-    let vm_groups: u64 = match re.capture_offsets {
-        Some(_) => 1,
-        None => groups_wanted,
+    let vm_groups: u64 = if re.capture_offsets != None {
+        1
+    } else {
+        groups_wanted
     }
     if direct(re.pref_plan.kind) {
         let Some(span) = direct_match(re, s, at) else {
@@ -842,15 +837,17 @@ fn search_end_with_layout(
 
 pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     check_cache(re, c)
-    match re.pref_plan.kind {
-        Delimited(d) => return count_delimited(string.as_bytes(s), d),
-        ExactSet => return count_exact_set(string.as_bytes(s), re.prefilter, re.pref_plan),
-        _ => {},
+    if let Delimited(d) = re.pref_plan.kind {
+        return count_delimited(string.as_bytes(s), d)
+    }
+    if re.pref_plan.kind == ExactSet {
+        return count_exact_set(string.as_bytes(s), re.prefilter, re.pref_plan)
     }
     if re.anchored_start {
-        return match search_end(re, mut c, s, 0) {
-            Some(_) => 1,
-            None => 0,
+        return if search_end(re, mut c, s, 0) != None {
+            1
+        } else {
+            0
         }
     }
     let width = string.byte_len(s)
@@ -978,75 +975,69 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
     let width = string.byte_len(s)
     let mut k = cursor(0)
     let mut at: u64 = 0
-    match string.find(replacement, 0, "$") {
-        None => {
-            match re.pref_plan.kind {
-                Delimited(d) => {
-                    replace_delimited(s, d, replacement, mut out)
-                    return
-                },
-                ExactSet => {
-                    replace_exact_set(s, re.prefilter, re.pref_plan, replacement, mut out)
-                    return
-                },
-                _ => {},
+    if string.find(replacement, 0, "$") == None {
+        if let Delimited(d) = re.pref_plan.kind {
+            replace_delimited(s, d, replacement, mut out)
+            return
+        }
+        if re.pref_plan.kind == ExactSet {
+            replace_exact_set(s, re.prefilter, re.pref_plan, replacement, mut out)
+            return
+        }
+        let f = dfa_layout(re, c, false)
+        let r = dfa_layout(re, c, true)
+        let has_rep = string.byte_len(replacement) != 0
+        while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
+            if at < span.start {
+                string.push(mut out, string.slice(s, at, span.start))
             }
-            let f = dfa_layout(re, c, false)
-            let r = dfa_layout(re, c, true)
-            let has_rep = string.byte_len(replacement) != 0
+            if has_rep {
+                string.push(mut out, replacement)
+            }
+            at = span.end
+        }
+    } else {
+        let (parts, reads_groups) = compile_replacement(re, replacement)
+        let f = dfa_layout(re, c, false)
+        let r = dfa_layout(re, c, true)
+        if reads_groups {
+            let mut g = groups(re)
+            while let Some(
+                span,
+            ) = next_search_layouts(re, mut c, f, r, s, width, mut k, re.group_count) {
+                publish_groups(re, c, mut g, span)
+                if at < span.start {
+                    string.push(mut out, string.slice(s, at, span.start))
+                }
+                emit_replacement(parts, g, span, s, replacement, mut out)
+                at = span.end
+            }
+        } else if list.len(parts) == 3
+            && parts[0].group == REP_LITERAL
+            && parts[1].group == 0
+            && parts[2].group == REP_LITERAL {
+            let pre = string.slice(replacement, parts[0].lo, parts[0].hi)
+            let suf = string.slice(replacement, parts[2].lo, parts[2].hi)
             while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
                 if at < span.start {
                     string.push(mut out, string.slice(s, at, span.start))
                 }
-                if has_rep {
-                    string.push(mut out, replacement)
-                }
+                string.push(mut out, pre)
+                string.push(mut out, string.slice(s, span.start, span.end))
+                string.push(mut out, suf)
                 at = span.end
             }
-        },
-        Some(_) => {
-            let (parts, reads_groups) = compile_replacement(re, replacement)
-            let f = dfa_layout(re, c, false)
-            let r = dfa_layout(re, c, true)
-            if reads_groups {
-                let mut g = groups(re)
-                while let Some(
-                    span,
-                ) = next_search_layouts(re, mut c, f, r, s, width, mut k, re.group_count) {
-                    publish_groups(re, c, mut g, span)
-                    if at < span.start {
-                        string.push(mut out, string.slice(s, at, span.start))
-                    }
-                    emit_replacement(parts, g, span, s, replacement, mut out)
-                    at = span.end
+        } else {
+            // Nothing reads a group but the whole match, so no search records captures.
+            let g = Groups(owner: re.owner, spans: list.new())
+            while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
+                if at < span.start {
+                    string.push(mut out, string.slice(s, at, span.start))
                 }
-            } else if list.len(parts) == 3
-                && parts[0].group == REP_LITERAL
-                && parts[1].group == 0
-                && parts[2].group == REP_LITERAL {
-                let pre = string.slice(replacement, parts[0].lo, parts[0].hi)
-                let suf = string.slice(replacement, parts[2].lo, parts[2].hi)
-                while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
-                    if at < span.start {
-                        string.push(mut out, string.slice(s, at, span.start))
-                    }
-                    string.push(mut out, pre)
-                    string.push(mut out, string.slice(s, span.start, span.end))
-                    string.push(mut out, suf)
-                    at = span.end
-                }
-            } else {
-                // Nothing reads a group but the whole match, so no search records captures.
-                let g = Groups(owner: re.owner, spans: list.new())
-                while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
-                    if at < span.start {
-                        string.push(mut out, string.slice(s, at, span.start))
-                    }
-                    emit_replacement(parts, g, span, s, replacement, mut out)
-                    at = span.end
-                }
+                emit_replacement(parts, g, span, s, replacement, mut out)
+                at = span.end
             }
-        },
+        }
     }
     if at < width {
         string.push(mut out, string.slice(s, at, width))

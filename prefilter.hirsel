@@ -12,17 +12,11 @@ type PrefilterKind: key =
     | ReverseInner
 
 fn scans_prefix(kind: PrefilterKind) -> bool {
-    match kind {
-        Memchr | Memmem | Teddy => true,
-        _ => false,
-    }
+    kind == Memchr || kind == Memmem || kind == Teddy
 }
 
 fn scans_reverse(kind: PrefilterKind) -> bool {
-    match kind {
-        ReverseSuffix | ReverseInner => true,
-        _ => false,
-    }
+    kind == ReverseSuffix || kind == ReverseInner
 }
 
 const MAX_LITERALS: u64 = 250
@@ -1211,65 +1205,52 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
         return plan_exact_set(needles)
     }
     let p = choose_prefix(mut needles)
-    match p.kind {
-        NoPrefilter => choose_reverse(h, mut needles),
-        _ => p,
+    if p.kind == NoPrefilter {
+        choose_reverse(h, mut needles)
+    } else {
+        p
     }
 }
 
 fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
-    match p.kind {
-        Teddy | ExactSet => {
-            if p.scan_exact {
-                return
-            }
-            let is_teddy_scan = match p.scan {
-                ScanTeddy => true,
-                _ => false,
-            }
-            if !is_teddy_scan && p.literals <= 8 {
-                for i in 0u64 .. p.literals {
-                    for j in 0u64 .. p.width {
-                        table[8 * i + j] = needles.values[i].items[j]
-                    }
-                }
-                return
-            }
-            let is_teddy = match p.kind {
-                Teddy => true,
-                _ => false,
-            }
+    if p.kind == Teddy || p.kind == ExactSet {
+        if p.scan_exact {
+            return
+        }
+        if p.scan != ScanTeddy && p.literals <= 8 {
             for i in 0u64 .. p.literals {
-                let shift: u8 = int.narrow(i % 8)
-                let bit: u8 = 1 << shift
                 for j in 0u64 .. p.width {
-                    let ch = needles.values[i].items[j]
-                    let low: u64 = int.widen(ch & 15)
-                    let high: u64 = int.widen(ch >> 4)
-                    table[32 * j + low] |= bit
-                    table[32 * j + 16 + high] |= bit
-                    if is_teddy {
-                        table[32 * p.width + i * p.width + j] = ch
-                    }
+                    table[8 * i + j] = needles.values[i].items[j]
                 }
             }
-        },
-        Memchr => {
-            for i in 0u64 .. p.literals {
-                table[i] = needles.values[i].items[0]
-            }
-        },
-        _ => {
-            if p.width > SHARED_LITERAL_WIDTH {
-                for i in 0u64 .. p.width {
-                    table[i] = needles.linear[i]
+            return
+        }
+        for i in 0u64 .. p.literals {
+            let shift: u8 = int.narrow(i % 8)
+            let bit: u8 = 1 << shift
+            for j in 0u64 .. p.width {
+                let ch = needles.values[i].items[j]
+                let low: u64 = int.widen(ch & 15)
+                let high: u64 = int.widen(ch >> 4)
+                table[32 * j + low] |= bit
+                table[32 * j + 16 + high] |= bit
+                if p.kind == Teddy {
+                    table[32 * p.width + i * p.width + j] = ch
                 }
-            } else {
-                for i in 0u64 .. p.width {
-                    table[i] = needles.values[0].items[i]
-                }
             }
-        },
+        }
+    } else if p.kind == Memchr {
+        for i in 0u64 .. p.literals {
+            table[i] = needles.values[i].items[0]
+        }
+    } else if p.width > SHARED_LITERAL_WIDTH {
+        for i in 0u64 .. p.width {
+            table[i] = needles.linear[i]
+        }
+    } else {
+        for i in 0u64 .. p.width {
+            table[i] = needles.values[0].items[i]
+        }
     }
 }
 
@@ -1362,9 +1343,8 @@ fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
             return false
         }
     }
-    match p.kind {
-        ExactSet => return true,
-        _ => {},
+    if p.kind == ExactSet {
+        return true
     }
     let first = 32 * p.width
     while buckets != 0 {
@@ -1425,10 +1405,7 @@ fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     } else {
         neutral
     }
-    let is_exact = match p.kind {
-        ExactSet => true,
-        _ => false,
-    }
+    let is_exact = p.kind == ExactSet
     let zero: Simd[u8, 32] = simd.splat(0)
     let mut pos = at
     while end - pos >= 32 {
@@ -1840,10 +1817,7 @@ fn scan_tuple2_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u6
         return None
     }
     let end = len - p.width + 1
-    let is_quad = match p.scan {
-        ScanQuad2 => true,
-        _ => false,
-    }
+    let is_quad = p.scan == ScanQuad2
     let c0: u64 = int.widen(p.scan_cols[0])
     let c1: u64 = int.widen(p.scan_cols[1])
     let c2: u64 = int.widen(p.scan_cols[2])
@@ -2350,10 +2324,7 @@ fn count_exact_tuple2(data: Bytes, table: Bytes, p: Prefilter) -> u64 {
         return 0
     }
     let end = len - width + 1
-    let is_quad = match p.scan {
-        ScanQuad2 => true,
-        _ => false,
-    }
+    let is_quad = p.scan == ScanQuad2
     let c0: u64 = int.widen(p.scan_cols[0])
     let c1: u64 = int.widen(p.scan_cols[1])
     let c2: u64 = int.widen(p.scan_cols[2])
@@ -2980,10 +2951,7 @@ fn replace_exact_tuple2(
     }
     let end = len - width + 1
     let has_rep = string.byte_len(replacement) != 0
-    let is_quad = match p.scan {
-        ScanQuad2 => true,
-        _ => false,
-    }
+    let is_quad = p.scan == ScanQuad2
     let c0: u64 = int.widen(p.scan_cols[0])
     let c1: u64 = int.widen(p.scan_cols[1])
     let c2: u64 = int.widen(p.scan_cols[2])
