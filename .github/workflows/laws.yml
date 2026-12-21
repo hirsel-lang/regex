@@ -69,7 +69,7 @@ jobs:
         hirsel.ai/regex@2/regex/upstream_word_boundary
         hirsel.ai/regex@2/regex/upstream_word_boundary_special
         hirsel.ai/regex@2/regex/test262_two_hundred_nested_groups
-      floors: '{". --grant Tasks": 92}'
+      floors: '{". --grant Tasks": 94}'
 
   diff-fuzz:
     runs-on: ubuntu-24.04

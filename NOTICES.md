@@ -5,6 +5,7 @@
 | Rust `regex` and `regex-syntax` crates | Pattern syntax, matching semantics, property-name resolution order, literal prefilter ranking and the conformance oracle | `syntax.hirsel`, `hir.hirsel`, `regex.hirsel`, `corpus.hirsel`, `tools/regex_oracle.rs`, `tools/diff_fuzz.rs` | rust-lang/regex `fde4946d4a3cb367338a21493ec91ec7106a12b4` | MIT (Rust regex) |
 | Rust `regex` test data | Pattern and haystack inputs of the search corpus (expected spans come from running the crate) | `corpus.hirsel` | rust-lang/regex `fde4946d4a3cb367338a21493ec91ec7106a12b4` `testdata/` | MIT (Rust regex) |
 | Rust `regex` test data | Every test row with its expected `matches`, searches and refusals | `upstream_testdata.hirsel`, `tools/README.md` | rust-lang/regex `fde4946d4a3cb367338a21493ec91ec7106a12b4` `testdata/` | MIT (Rust regex) |
+| Rust `regex` tests | The rows of `tests/replace.rs` with their expected strings | `laws.hirsel` (`upstream_replace`) | rust-lang/regex `fde4946d4a3cb367338a21493ec91ec7106a12b4` `tests/` | MIT (Rust regex) |
 | Test262 | The 200-deep nested group pattern and its expected groups from `S15.10.2.8_A3_T15` and `_T16` | `laws.hirsel` (`test262_two_hundred_nested_groups`) | tc39/test262 `3bdf15a6e251c469fea90cc613486b84272785a7` | BSD (Test262) |
 
 The Rust `regex` crates are dual-licensed MIT or Apache-2.0; this package uses them under MIT.

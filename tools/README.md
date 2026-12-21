@@ -58,6 +58,16 @@ each refused row fails `new`, and checks that every row is searched, refused or 
 | `StartInsideScalar` | 2 | The start bound falls inside a scalar; `cursor(at)` needs a scalar boundary. |
 | `HaystackNotUtf8` | 0 | A haystack that is not UTF-8 in a UTF-8 row. |
 
+The law `upstream_replace` in `laws.hirsel` runs `tests/replace.rs` at the same pin: 26 rows,
+13 run and 13 excluded.
+
+| Excluded rows | Rows | Why the package cannot run the row |
+|---|---|---|
+| `first`, `impl_string*`, `impl_cow_str_*` | 7 | `replace` stops at the first of several matches; the package replaces all of them. |
+| `replacen_*` | 2 | A replacement count, which the package does not offer. |
+| `no_expand*` | 2 | `NoExpand`; a template always expands `$`. |
+| `closure_*` | 2 | A closure replacement, which the package does not offer. |
+
 The 25 refusals are the 5 rows with `compiles = false` and 20 rows the crate accepts but
 RE-2 refuses: `Emoji`, `Extended_Pictographic`, `Regional_Indicator`, and the
 `Grapheme_Cluster_Break`, `Word_Break` and `Sentence_Break` values, which the TOML expects
