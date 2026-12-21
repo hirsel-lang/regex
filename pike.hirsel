@@ -500,7 +500,8 @@ fn pike_search(
                 MatchOp => {
                     if string.is_boundary(s, pos) {
                         let lo: u64 = (int.widen(c.work[row + 1]) << 32) | int.widen(c.work[row])
-                        let hi: u64 = (int.widen(c.work[row + 3]) << 32) | int.widen(c.work[row + 2])
+                        let hi: u64 = (int.widen(c.work[row + 3]) << 32)
+                            | int.widen(c.work[row + 2])
                         found = Some(Match(start: lo, end: hi))
                         let mut k: u64 = 0
                         while k < words {
@@ -516,7 +517,9 @@ fn pike_search(
                         if (interval & 255) <= ch && ch <= (interval >> 8) {
                             let successor: u64 = int.widen(inst.b)
                             if skip_enabled && successor == entry && later.ready == 0 {
-                                let Some(hit) = prefilter_at(data, re.prefilter, pref, next_pos) else {
+                                let Some(
+                                    hit,
+                                ) = prefilter_at(data, re.prefilter, pref, next_pos) else {
                                     return found
                                 }
                                 if hit != next_pos {
@@ -549,7 +552,9 @@ fn pike_search(
                         }
                         if has_next {
                             if skip_enabled && successor == entry && later.ready == 0 {
-                                let Some(hit) = prefilter_at(data, re.prefilter, pref, next_pos) else {
+                                let Some(
+                                    hit,
+                                ) = prefilter_at(data, re.prefilter, pref, next_pos) else {
                                     return found
                                 }
                                 if hit != next_pos {

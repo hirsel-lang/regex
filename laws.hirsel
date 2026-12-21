@@ -1445,7 +1445,16 @@ fn nested_alt_prefilter_and_replacements() -> Result[(), ()] {
         return Error(())
     }
     let mut lc = cache(levels)
-    if !pike_onepass(levels, mut lc.work, lc.slices.saved, 2 * levels.group_count, "ERROR: 42", 0, 9, levels.anchored) {
+    if !pike_onepass(
+        levels,
+        mut lc.work,
+        lc.slices.saved,
+        2 * levels.group_count,
+        "ERROR: 42",
+        0,
+        9,
+        levels.anchored,
+    ) {
         return Error(())
     }
     let mut log_text = string.new()
@@ -1468,18 +1477,24 @@ fn nested_alt_prefilter_and_replacements() -> Result[(), ()] {
             return Error(())
         }
         if hits == 0
-            && (string.slice(log_text, m1.start, m1.end) != "ERROR"
-                || string.slice(log_text, m2.start, m2.end) != "42") {
+            && (
+                string.slice(log_text, m1.start, m1.end) != "ERROR"
+                    || string.slice(log_text, m2.start, m2.end) != "42"
+            ) {
             return Error(())
         }
         if hits == 1
-            && (string.slice(log_text, m1.start, m1.end) != "WARN"
-                || string.slice(log_text, m2.start, m2.end) != "7") {
+            && (
+                string.slice(log_text, m1.start, m1.end) != "WARN"
+                    || string.slice(log_text, m2.start, m2.end) != "7"
+            ) {
             return Error(())
         }
         if hits == 2
-            && (string.slice(log_text, m1.start, m1.end) != "INFO"
-                || string.slice(log_text, m2.start, m2.end) != "1003") {
+            && (
+                string.slice(log_text, m1.start, m1.end) != "INFO"
+                    || string.slice(log_text, m2.start, m2.end) != "1003"
+            ) {
             return Error(())
         }
         hits += 1
@@ -1491,7 +1506,8 @@ fn nested_alt_prefilter_and_replacements() -> Result[(), ()] {
     if replace(levels, mut c, sample, "[$0]") != "x [ERROR: 42] y [WARN: 7] z" {
         return Error(())
     }
-    if replace(levels, mut c, sample, "$$:${lvl}=${2}:$99:$!") != "x $:ERROR=42::$! y $:WARN=7::$! z" {
+    if replace(levels, mut c, sample, "$$:${lvl}=${2}:$99:$!")
+        != "x $:ERROR=42::$! y $:WARN=7::$! z" {
         return Error(())
     }
     if replace(levels, mut c, sample, "$1$") != "x ERROR$ y WARN$ z" {
@@ -1541,8 +1557,7 @@ fn onepass_and_ambiguous_captures() -> Result[(), ()] {
     let amb2 = result.unwrap(new("(a+)a"))
     let mut c2 = cache(amb2)
     let mut g2 = groups(amb2)
-    if !captures(amb2, mut c2, "aaa", 0, mut g2)
-        || group(g2, 1) != Some(Match(start: 0, end: 2)) {
+    if !captures(amb2, mut c2, "aaa", 0, mut g2) || group(g2, 1) != Some(Match(start: 0, end: 2)) {
         return Error(())
     }
     let amb3 = result.unwrap(new("(a+?)(a+)"))

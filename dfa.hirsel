@@ -196,7 +196,10 @@ fn dfa_look(kind: AssertKind, mode: u64, left: u32, right: u32) -> bool {
             right == DFA_EDGE
                 || (
                     lines
-                        && ((right == DFA_LF && (!crlf || left != DFA_CR)) || (crlf && right == DFA_CR))
+                        && (
+                            (right == DFA_LF && (!crlf || left != DFA_CR))
+                                || (crlf && right == DFA_CR)
+                        )
                 )
         },
         _ => word_assertion(kind, left == DFA_WORD, right == DFA_WORD),

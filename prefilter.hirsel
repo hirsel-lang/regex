@@ -162,14 +162,7 @@ fn extract_class(h: Hir, n: Node, mut needles: Needles, first: u64, max_end: u64
     needles.end = first + old_width * used
 }
 
-fn extract_group_alts(
-    h: Hir,
-    id: u64,
-    mut needles: Needles,
-    first: u64,
-    max_end: u64,
-    depth: u64,
-) {
+fn extract_group_alts(h: Hir, id: u64, mut needles: Needles, first: u64, max_end: u64, depth: u64) {
     let old_width = needles.end - first
     let budget = max_end - first
     let mut branches: u64 = 1
@@ -2723,10 +2716,11 @@ fn replace_exact_pair2(s: String, p: Prefilter, replacement: String, mut out: St
         }
     }
     let mut stage: Bytes = list.new()
-    let has_stage = len >= 512 && match list.try_reserve(mut stage, 16384) {
-        Ok(()) => true,
-        Error(_) => false,
-    }
+    let has_stage = len >= 512
+        && match list.try_reserve(mut stage, 16384) {
+            Ok(()) => true,
+            Error(_) => false,
+        }
     if has_stage {
         let _ = list.fill_within(mut stage, 16384, 0u8)
     }
@@ -3338,10 +3332,11 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
         }
     }
     let mut stage: Bytes = list.new()
-    let has_stage = len >= 512 && match list.try_reserve(mut stage, 16384) {
-        Ok(()) => true,
-        Error(_) => false,
-    }
+    let has_stage = len >= 512
+        && match list.try_reserve(mut stage, 16384) {
+            Ok(()) => true,
+            Error(_) => false,
+        }
     if has_stage {
         let _ = list.fill_within(mut stage, 16384, 0u8)
     }
