@@ -21,6 +21,8 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@27f46e447df4de5ff3bb2d15158bbc16a187ea60
     with:
       package-store: vendor
+      tests: |
+        . --grant Tasks
       checks: |
         (cd tools/stage && hirsel run . --frozen -- .stage)
         cd .stage
@@ -67,7 +69,7 @@ jobs:
         hirsel.ai/regex@2/regex/upstream_word_boundary
         hirsel.ai/regex@2/regex/upstream_word_boundary_special
         hirsel.ai/regex@2/regex/test262_two_hundred_nested_groups
-      floors: '{".": 92}'
+      floors: '{". --grant Tasks": 92}'
 
   diff-fuzz:
     runs-on: ubuntu-24.04

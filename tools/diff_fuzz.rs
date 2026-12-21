@@ -364,7 +364,7 @@ fn main() -> ExitCode {
     let status = Command::new(hirsel)
         .arg("test")
         .arg(out)
-        .args(["--rerun", "--test-timeout", "600", "-j", "4"])
+        .args(["--all", "--rerun", "--test-timeout", "600", "-j", "4"])
         .status()
         .unwrap();
     println!(
