@@ -1,0 +1,225 @@
+// Every searched row of the crate's testdata/**/*.toml, at both cache budgets, against the
+// TOML `matches`; tools/README.md lists each skip reason.
+fn upstream_observe(re: Regex, row: UpstreamRow, budget: u64) -> String {
+    let mut c = cache_with_budget(re, budget)
+    let mut g = groups(re)
+    let mut out = string.new()
+    let width = if row.groups == 0 {
+        1
+    } else {
+        group_len(re)
+    }
+    let mut k = cursor(row.at)
+    let mut seen: u64 = 0
+    let mut want = row.at
+    loop {
+        if row.limit != 0 && seen == row.limit {
+            break
+        }
+        if !next_captures(re, mut c, row.haystack, mut k, mut g) {
+            break
+        }
+        let Some(whole) = group(g, 0) else {
+            string.push(mut out, "match without group 0")
+            break
+        }
+        if row.anchored && whole.start != want {
+            break
+        }
+        if seen == 0 && !row.anchored && find(re, mut c, row.haystack, row.at) != Some(whole) {
+            string.push(mut out, "find disagreed")
+        }
+        want = if whole.start == whole.end {
+            whole.end + 1
+        } else {
+            whole.end
+        }
+        for i in 0u64 .. width {
+            if i > 0 {
+                string.push(mut out, "/")
+            }
+            match group(g, i) {
+                Some(m) => string.push(mut out, "\(m.start),\(m.end)"),
+                None => string.push(mut out, "-"),
+            }
+        }
+        string.push(mut out, ";")
+        seen += 1
+    }
+    out
+}
+
+fn upstream_file_matches(file: String) -> Result[(), String] {
+    let mut checked: u64 = 0
+    for row in upstream_rows() {
+        if row.file != file {
+            continue
+        }
+        let re = match new(row.pattern) {
+            Ok(re) => re,
+            Error(_) => return Error("\(row.file)/\(row.name): refused \(row.pattern)"),
+        }
+        if row.groups != 0 && group_len(re) != row.groups {
+            return Error("\(row.file)/\(row.name): \(group_len(re)) groups, upstream \(row.groups)")
+        }
+        for budget in [1048576u64, 0u64] {
+            let seen = upstream_observe(re, row, budget)
+            if seen != row.expected {
+                return Error(
+                    "\(row.file)/\(row.name) budget \(budget): got \(seen) want \(row.expected)",
+                )
+            }
+        }
+        checked += 1
+    }
+    for f in upstream_files() {
+        if f.file == file && f.searched != checked {
+            return Error("\(file): searched \(checked) of \(f.searched)")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn upstream_anchored() -> Result[(), String] {
+    upstream_file_matches("anchored")
+}
+
+@test
+fn upstream_crazy() -> Result[(), String] {
+    upstream_file_matches("crazy")
+}
+
+@test
+fn upstream_crlf() -> Result[(), String] {
+    upstream_file_matches("crlf")
+}
+
+@test
+fn upstream_empty() -> Result[(), String] {
+    upstream_file_matches("empty")
+}
+
+@test
+fn upstream_expensive() -> Result[(), String] {
+    upstream_file_matches("expensive")
+}
+
+@test
+fn upstream_flags() -> Result[(), String] {
+    upstream_file_matches("flags")
+}
+
+@test
+fn upstream_fowler_basic() -> Result[(), String] {
+    upstream_file_matches("fowler/basic")
+}
+
+@test
+fn upstream_fowler_nullsubexpr() -> Result[(), String] {
+    upstream_file_matches("fowler/nullsubexpr")
+}
+
+@test
+fn upstream_fowler_repetition() -> Result[(), String] {
+    upstream_file_matches("fowler/repetition")
+}
+
+@test
+fn upstream_iter() -> Result[(), String] {
+    upstream_file_matches("iter")
+}
+
+@test
+fn upstream_misc() -> Result[(), String] {
+    upstream_file_matches("misc")
+}
+
+@test
+fn upstream_multiline() -> Result[(), String] {
+    upstream_file_matches("multiline")
+}
+
+@test
+fn upstream_no_unicode() -> Result[(), String] {
+    upstream_file_matches("no-unicode")
+}
+
+@test
+fn upstream_regression() -> Result[(), String] {
+    upstream_file_matches("regression")
+}
+
+@test
+fn upstream_substring() -> Result[(), String] {
+    upstream_file_matches("substring")
+}
+
+@test
+fn upstream_unicode() -> Result[(), String] {
+    upstream_file_matches("unicode")
+}
+
+@test
+fn upstream_utf8() -> Result[(), String] {
+    upstream_file_matches("utf8")
+}
+
+@test
+fn upstream_word_boundary() -> Result[(), String] {
+    upstream_file_matches("word-boundary")
+}
+
+@test
+fn upstream_word_boundary_special() -> Result[(), String] {
+    upstream_file_matches("word-boundary-special")
+}
+
+@test
+fn upstream_refusals_do_not_compile() -> Result[(), String] {
+    for r in upstream_refusals() {
+        if let Ok(_) = new(r.pattern) {
+            return Error("\(r.file)/\(r.name): compiled \(r.pattern)")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn upstream_every_row_is_searched_refused_or_skipped() -> Result[(), String] {
+    let rows = upstream_rows()
+    let refusals = upstream_refusals()
+    let skips = upstream_skips()
+    let mut total: u64 = 0
+    for f in upstream_files() {
+        let mut searched: u64 = 0
+        let mut refused: u64 = 0
+        let mut skipped: u64 = 0
+        for r in rows {
+            if r.file == f.file {
+                searched += 1
+            }
+        }
+        for r in refusals {
+            if r.file == f.file {
+                refused += 1
+            }
+        }
+        for s in skips {
+            if s.file == f.file {
+                skipped += 1
+            }
+        }
+        if searched != f.searched
+            || refused != f.refused
+            || skipped != f.skipped
+            || searched + refused + skipped != f.rows {
+            return Error("\(f.file): \(searched)+\(refused)+\(skipped) of \(f.rows)")
+        }
+        total += f.rows
+    }
+    if total != list.len(rows) + list.len(refusals) + list.len(skips) {
+        return Error("rows outside the inventory")
+    }
+    Ok(())
+}

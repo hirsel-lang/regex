@@ -36,7 +36,12 @@ pkg_v1.Package(
         ),
     ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "regex"), ("corpus.hirsel", "regex")],
+        sources: [
+            ("laws.hirsel", "regex"),
+            ("corpus.hirsel", "regex"),
+            ("upstream.hirsel", "regex"),
+            ("upstream_testdata.hirsel", "regex"),
+        ],
         root_limit: Some(67108864),
         grants: [Tasks],
         runs: [
