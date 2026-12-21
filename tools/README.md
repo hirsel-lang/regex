@@ -1,7 +1,7 @@
 # Tools
 
 The oracle and differential fuzzer keep the package honest. None of them is part of the
-package: `hirsel.hcfg` lists only the `.hirsel` sources.
+package: `hirsel.hdata` lists only the `.hirsel` sources.
 
 ## regex_oracle.rs: the conformance corpus
 

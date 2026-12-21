@@ -325,7 +325,7 @@ fn main() -> ExitCode {
         ));
     }
 
-    let manifest = std::fs::read_to_string("hirsel.hcfg").unwrap();
+    let manifest = std::fs::read_to_string("hirsel.hdata").unwrap();
     let sources_at = manifest.find("    sources:").unwrap();
     let dependencies_at = manifest.find("    dependencies:").unwrap();
     let tests_at = manifest.find("    tests:").unwrap();
@@ -336,7 +336,7 @@ fn main() -> ExitCode {
         std::fs::copy(line, out.join(line)).unwrap();
     }
     std::fs::write(
-        out.join("hirsel.hcfg"),
+        out.join("hirsel.hdata"),
         format!(
             "pkg_v1.Package(\n    name: \"local/fuzz\",\n    version: \"0.0.0\",\n    min_hirsel: \"0.5.0\",\n    charge: ChargeV1,\n{sources}{dependencies}    tests: Some(Tests(sources: [(\"fuzz.hirsel\", \"regex\")], root_limit: Some(67108864), grants: [], runs: [])),\n)\n"
         ),

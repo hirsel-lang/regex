@@ -7,9 +7,9 @@ workspace=$(mktemp -d)
 trap 'rm -rf -- "$workspace"' EXIT
 
 mkdir "$workspace/regex" "$workspace/examples"
-cp "$repo"/*.hirsel "$repo/hirsel.hcfg" "$workspace/regex/"
-cp "$examples/log_parser.hirsel" "$examples/hirsel.hcfg" "$workspace/examples/"
-printf '%s\n' 'pkg_v1.Workspace(members: ["regex", "examples"])' > "$workspace/hirsel.hcfg"
+cp "$repo"/*.hirsel "$repo/hirsel.hdata" "$workspace/regex/"
+cp "$examples/log_parser.hirsel" "$examples/hirsel.hdata" "$workspace/examples/"
+printf '%s\n' 'pkg_v1.Workspace(members: ["regex", "examples"])' > "$workspace/hirsel.hdata"
 
 cd "$workspace"
 hirsel lock . >/dev/null
