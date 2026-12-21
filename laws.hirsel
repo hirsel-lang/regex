@@ -1339,3 +1339,100 @@ fn delimited_nonempty_and_fallback() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// Fused SIMD ExactSet strategies agree with `find` across 32, 64, 128-byte and tail boundaries.
+@test
+fn exact_set_scan_strategies_and_overlaps() -> Result[(), ()] {
+    let cases: Inline[
+        (String, ScanPlan),
+        8,
+    ] = [
+        ("tHa[Nt]", ScanBytes),
+        ("aND|caN|Ha[DS]|WaS", ScanBytes),
+        ("a[NSt]|BY", ScanPair2),
+        ("[NSt]a|YB", ScanPair2),
+        ("aaa|bbb", ScanTriple2),
+        ("aa[ae]a|bb[io]b", ScanTriple2),
+        ("agggtaaa|tttaccct", ScanQuad2),
+        ("ag[act]gtaaa|tttac[agt]ct", ScanQuad2),
+    ]
+    for (pattern, expected_scan) in cases {
+        let re = result.unwrap(new(pattern))
+        if re.pref_plan.kind != ExactSet || re.pref_plan.scan != expected_scan {
+            return Error(())
+        }
+        let mut c = cache(re)
+        let mut text = string.new()
+        string.push_repeat(mut text, "z", 29)
+        string.push(mut text, "tHaNtHaN")
+        string.push_repeat(mut text, "z", 22)
+        string.push(mut text, "aNDcaNHaDWaS")
+        string.push_repeat(mut text, "z", 50)
+        string.push(mut text, "aaaaBYaNaSaSaYBta")
+        string.push_repeat(mut text, "z", 20)
+        string.push(mut text, "aaaaabbbbbbbaaaabbobaaea")
+        string.push_repeat(mut text, "z", 40)
+        string.push(mut text, "agggtaaagggtaaatttaccctagagtaaaagcgtaaattacacttttacgct")
+        string.push_repeat(mut text, "z", 6)
+        string.push(mut text, "tHaN")
+        string.push(mut text, "BY")
+        string.push(mut text, "aaa")
+        string.push(mut text, "agggtaaa")
+        let mut k = cursor(0)
+        let mut iter_count: u64 = 0
+        let mut iter_replaced = string.new()
+        let mut at: u64 = 0
+        while let Some(m) = next(re, mut c, text, mut k) {
+            iter_count += 1
+            string.push(mut iter_replaced, string.slice(text, at, m.start))
+            string.push(mut iter_replaced, "#")
+            at = m.end
+        }
+        string.push(mut iter_replaced, string.slice(text, at, string.byte_len(text)))
+        if count(re, mut c, text) != iter_count
+            || replace(re, mut c, text, "#") != iter_replaced
+            || dfa_misses(c) != 0 {
+            return Error(())
+        }
+    }
+    Ok(())
+}
+
+/// Fused SIMD Delimited loops agree with cursor `next` across 32-byte boundaries.
+@test
+fn delimited_simd_boundaries() -> Result[(), ()] {
+    let patterns: Inline[String, 4] = [">[^\\n]*\\n|\\n", "<[^>]*>", "<[^>]+>", "\\|[^|]+\\|"]
+    let mut text = string.new()
+    string.push_repeat(mut text, "a", 31)
+    string.push(mut text, ">hdr\n")
+    string.push_repeat(mut text, "b", 26)
+    string.push(mut text, "<>")
+    string.push(mut text, "<x>")
+    string.push_repeat(mut text, "c", 28)
+    string.push(mut text, "||a||b|c|")
+    string.push_repeat(mut text, "d", 30)
+    string.push(mut text, "<tail")
+    string.push(mut text, "\n<ok>|end|")
+    for pattern in patterns {
+        let re = result.unwrap(new(pattern))
+        let mut c = cache(re)
+        let mut k = cursor(0)
+        let mut iter_count: u64 = 0
+        let mut iter_replaced = string.new()
+        let mut at: u64 = 0
+        while let Some(m) = next(re, mut c, text, mut k) {
+            iter_count += 1
+            string.push(mut iter_replaced, string.slice(text, at, m.start))
+            string.push(mut iter_replaced, "!")
+            at = m.end
+        }
+        string.push(mut iter_replaced, string.slice(text, at, string.byte_len(text)))
+        if !direct(re.pref_plan.kind)
+            || count(re, mut c, text) != iter_count
+            || replace(re, mut c, text, "!") != iter_replaced
+            || dfa_misses(c) != 0 {
+            return Error(())
+        }
+    }
+    Ok(())
+}

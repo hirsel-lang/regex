@@ -331,7 +331,7 @@ fn direct_match(re: Regex, s: String, at: u64) -> Option[Match] {
     if let Delimited(d) = re.pref_plan.kind {
         return delimited_at(string.as_bytes(s), d, at)
     }
-    let Some(start) = teddy_at(string.as_bytes(s), re.prefilter, re.pref_plan, at) else {
+    let Some(start) = scan_at(string.as_bytes(s), re.prefilter, re.pref_plan, at) else {
         return None
     }
     Some(Match(start, end: start + re.pref_plan.width))
@@ -530,6 +530,12 @@ fn search_end(re: Regex, mut c: Cache, s: String, at: u64) -> Option[u64] {
 
 pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     check_cache(re, c)
+    if let Delimited(d) = re.pref_plan.kind {
+        return count_delimited(string.as_bytes(s), d)
+    }
+    if re.pref_plan.kind == ExactSet {
+        return count_exact_set(string.as_bytes(s), re.prefilter, re.pref_plan)
+    }
     let mut at: u64 = 0
     let mut matches_found: u64 = 0
     while let Some(end) = search_end(re, mut c, s, at) {
@@ -568,18 +574,22 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
     let mut k = cursor(0)
     let mut at: u64 = 0
     if string.find(replacement, 0, "$") == None {
-        let complete = direct(re.pref_plan.kind)
-        loop {
-            let found = if complete {
-                direct_match(re, s, at)
-            } else {
-                next_search(re, mut c, s, mut k, 1)
+        if let Delimited(d) = re.pref_plan.kind {
+            replace_delimited(s, d, replacement, mut out)
+            return
+        }
+        if re.pref_plan.kind == ExactSet {
+            replace_exact_set(s, re.prefilter, re.pref_plan, replacement, mut out)
+            return
+        }
+        let has_rep = string.byte_len(replacement) != 0
+        while let Some(span) = next_search(re, mut c, s, mut k, 1) {
+            if at < span.start {
+                string.push(mut out, string.slice(s, at, span.start))
             }
-            let Some(span) = found else {
-                break
+            if has_rep {
+                string.push(mut out, replacement)
             }
-            string.push(mut out, string.slice(s, at, span.start))
-            string.push(mut out, replacement)
             at = span.end
         }
     } else if replacement_reads_groups(re, replacement) {

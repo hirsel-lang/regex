@@ -43,13 +43,19 @@ type Needles: key {
     has_assertion: bool
 }
 
+type ScanPlan: key = ScanTeddy | ScanBytes | ScanPair2 | ScanTriple2 | ScanQuad2
+
 type Prefilter: key {
     kind: PrefilterKind,
+    scan: ScanPlan,
     width: u64,
     literals: u64,
     rare_a: u64,
     rare_b: u64,
     bytes_count: u64,
+    scan_exact: bool,
+    scan_cols: Inline[u8, 4],
+    scan_bytes: Inline[u8, 12],
     reverse_prev: Option[u8],
     node_id: u64
 }
@@ -57,11 +63,15 @@ type Prefilter: key {
 fn no_prefilter() -> Prefilter {
     Prefilter(
         kind: NoPrefilter,
+        scan: ScanTeddy,
         width: 0,
         literals: 0,
         rare_a: 0,
         rare_b: 0,
         bytes_count: 0,
+        scan_exact: false,
+        scan_cols: [0; 4],
+        scan_bytes: [0; 12],
         reverse_prev: None,
         node_id: 0,
     )
@@ -303,6 +313,469 @@ fn rare_pair(needle: Needle) -> (u64, u64) {
     (a, b)
 }
 
+fn byte_weight(ch: u8) -> u64 {
+    let r = byte_rank(ch)
+    if r < 128 {
+        1
+    } else if r < 180 {
+        4
+    } else if r < 210 {
+        12
+    } else if r < 235 {
+        32
+    } else if r < 250 {
+        80
+    } else {
+        200
+    }
+}
+
+fn best_byte_column(needles: Needles, width: u64) -> (bool, u64, u64, Inline[u8, 4], u64) {
+    let mut found = false
+    let mut best_col: u64 = 0
+    let mut best_k: u64 = 0
+    let mut best_bytes: Inline[u8, 4] = [0; 4]
+    let mut best_w: u64 = 0xFFFFFFFFFFFFFFFF
+    for col in 0u64 .. width {
+        let mut uniq: Inline[u8, 4] = [0; 4]
+        let mut k: u64 = 0
+        let mut ok = true
+        for i in 0u64 .. needles.end {
+            let b = needles.values[i].items[col]
+            let mut seen = false
+            for j in 0u64 .. k {
+                if uniq[j] == b {
+                    seen = true
+                    break
+                }
+            }
+            if !seen {
+                if k == 4 {
+                    ok = false
+                    break
+                }
+                uniq[k] = b
+                k += 1
+            }
+        }
+        if ok && k > 0 {
+            let mut w: u64 = 0
+            for j in 0u64 .. k {
+                w += byte_weight(uniq[j])
+            }
+            if !found || w < best_w || (w == best_w && k < best_k) {
+                found = true
+                best_col = col
+                best_k = k
+                for j in k .. 4 {
+                    uniq[j] = uniq[0]
+                }
+                best_bytes = uniq
+                best_w = w
+            }
+        }
+    }
+    (found, best_col, best_k, best_bytes, best_w)
+}
+
+fn try_pair2(needles: Needles) -> Option[(u64, Inline[u8, 12])] {
+    let mut best_found = false
+    let mut best_col: u64 = 0
+    let mut best_anchors: u64 = 3
+    let mut best_partners: u64 = 99
+    let mut best_bytes: Inline[u8, 12] = [0; 12]
+    for anchor_col in 0u64 .. 2 {
+        let other_col = 1 - anchor_col
+        let mut a0: u8 = 0
+        let mut a1: u8 = 0
+        let mut anchors: u64 = 0
+        let mut p0: Inline[u8, 4] = [0; 4]
+        let mut p1: Inline[u8, 4] = [0; 4]
+        let mut n0: u64 = 0
+        let mut n1: u64 = 0
+        let mut ok = true
+        for i in 0u64 .. needles.end {
+            let a = needles.values[i].items[anchor_col]
+            let b = needles.values[i].items[other_col]
+            if anchors == 0 {
+                a0 = a
+                anchors = 1
+                p0[0] = b
+                n0 = 1
+            } else if a == a0 {
+                let mut seen = false
+                for j in 0u64 .. n0 {
+                    if p0[j] == b {
+                        seen = true
+                        break
+                    }
+                }
+                if !seen {
+                    if n0 == 4 {
+                        ok = false
+                        break
+                    }
+                    p0[n0] = b
+                    n0 += 1
+                }
+            } else if anchors == 1 {
+                a1 = a
+                anchors = 2
+                p1[0] = b
+                n1 = 1
+            } else if a == a1 {
+                let mut seen = false
+                for j in 0u64 .. n1 {
+                    if p1[j] == b {
+                        seen = true
+                        break
+                    }
+                }
+                if !seen {
+                    if n1 == 4 {
+                        ok = false
+                        break
+                    }
+                    p1[n1] = b
+                    n1 += 1
+                }
+            } else {
+                ok = false
+                break
+            }
+        }
+        if ok && n0 > 0 {
+            let partners = n0 + n1
+            if !best_found
+                || anchors < best_anchors
+                || (anchors == best_anchors && partners < best_partners) {
+                for j in n0 .. 4 {
+                    p0[j] = p0[0]
+                }
+                if n1 > 0 {
+                    for j in n1 .. 4 {
+                        p1[j] = p1[0]
+                    }
+                }
+                best_found = true
+                best_col = anchor_col
+                best_anchors = anchors
+                best_partners = partners
+                best_bytes = [
+                    a0,
+                    int.narrow(n0),
+                    p0[0],
+                    p0[1],
+                    p0[2],
+                    p0[3],
+                    a1,
+                    int.narrow(n1),
+                    p1[0],
+                    p1[1],
+                    p1[2],
+                    p1[3],
+                ]
+            }
+        }
+    }
+    if best_found {
+        Some((best_col, best_bytes))
+    } else {
+        None
+    }
+}
+
+fn try_tuple2(
+    needles: Needles,
+    width: u64,
+    target: u64,
+) -> Option[(Inline[u8, 4], Inline[u8, 12])] {
+    if width < target {
+        return None
+    }
+    let mut best_found = false
+    let mut best_score: u64 = 0xFFFFFFFFFFFFFFFF
+    let mut best_cols: Inline[u8, 4] = [0; 4]
+    let mut best_bytes: Inline[u8, 12] = [0; 12]
+    for seed in 0u64 .. width {
+        let x = needles.values[0].items[seed]
+        let mut has_y = false
+        let mut y: u8 = 0
+        let mut two_way = true
+        for i in 1u64 .. needles.end {
+            let b = needles.values[i].items[seed]
+            if b != x {
+                if !has_y {
+                    has_y = true
+                    y = b
+                } else if b != y {
+                    two_way = false
+                    break
+                }
+            }
+        }
+        if !two_way || !has_y {
+            continue
+        }
+        let mut cols: Inline[u8, 8] = [0; 8]
+        let mut col_a: Inline[u8, 8] = [0; 8]
+        let mut col_b: Inline[u8, 8] = [0; 8]
+        let mut col_w: Inline[u64, 8] = [0; 8]
+        let mut valid: u64 = 0
+        for c in 0u64 .. width {
+            let mut has_a = false
+            let mut has_b = false
+            let mut va: u8 = 0
+            let mut vb: u8 = 0
+            let mut ok = true
+            for i in 0u64 .. needles.end {
+                let b = needles.values[i].items[c]
+                if needles.values[i].items[seed] == x {
+                    if !has_a {
+                        has_a = true
+                        va = b
+                    } else if b != va {
+                        ok = false
+                        break
+                    }
+                } else {
+                    if !has_b {
+                        has_b = true
+                        vb = b
+                    } else if b != vb {
+                        ok = false
+                        break
+                    }
+                }
+            }
+            if ok && has_a && has_b {
+                cols[valid] = int.narrow(c)
+                col_a[valid] = va
+                col_b[valid] = vb
+                col_w[valid] = byte_weight(va) + byte_weight(vb)
+                valid += 1
+            }
+        }
+        if valid >= target {
+            let mut used: Inline[bool, 8] = [false; 8]
+            let mut chosen_cols: Inline[u8, 4] = [0; 4]
+            let mut chosen_bytes: Inline[u8, 12] = [0; 12]
+            let mut score: u64 = 0
+            for slot in 0u64 .. target {
+                let mut pick: u64 = 0
+                let mut pick_w: u64 = 0xFFFFFFFFFFFFFFFF
+                for j in 0u64 .. valid {
+                    if !used[j] && col_w[j] < pick_w {
+                        pick = j
+                        pick_w = col_w[j]
+                    }
+                }
+                used[pick] = true
+                chosen_cols[slot] = cols[pick]
+                chosen_bytes[slot] = col_a[pick]
+                chosen_bytes[4 + slot] = col_b[pick]
+                score += pick_w
+            }
+            if !best_found || score < best_score {
+                best_found = true
+                best_score = score
+                best_cols = chosen_cols
+                best_bytes = chosen_bytes
+            }
+        }
+    }
+    if best_found {
+        Some((best_cols, best_bytes))
+    } else {
+        None
+    }
+}
+
+fn plan_exact_set(needles: Needles) -> Prefilter {
+    let width = needle_width(needles.values[0])
+    let literals = needles.end
+    let (has_col, col, col_k, col_bytes, col_w) = best_byte_column(needles, width)
+    if has_col && col_w <= 50 {
+        let mut p = no_prefilter()
+        p.kind = ExactSet
+        p.scan = ScanBytes
+        p.width = width
+        p.literals = literals
+        p.rare_a = col
+        p.rare_b = col_k
+        p.bytes_count = 8 * literals
+        p.scan_bytes[0] = col_bytes[0]
+        p.scan_bytes[1] = col_bytes[1]
+        p.scan_bytes[2] = col_bytes[2]
+        p.scan_bytes[3] = col_bytes[3]
+        return p
+    }
+    if width == 2 {
+        if let Some(found) = try_pair2(needles) {
+            let (anchor_col, pat) = found
+            let mut p = no_prefilter()
+            p.kind = ExactSet
+            p.scan = ScanPair2
+            p.width = 2
+            p.literals = literals
+            p.rare_a = anchor_col
+            p.bytes_count = 0
+            p.scan_exact = true
+            p.scan_bytes = pat
+            return p
+        }
+    }
+    if width >= 4 {
+        if let Some(found) = try_tuple2(needles, width, 4) {
+            let (cols, pat) = found
+            let exact = width == 4 && literals == 2
+            let mut p = no_prefilter()
+            p.kind = ExactSet
+            p.scan = ScanQuad2
+            p.width = width
+            p.literals = literals
+            p.bytes_count = if exact {
+                0
+            } else {
+                8 * literals
+            }
+            p.scan_exact = exact
+            p.scan_cols = cols
+            p.scan_bytes = pat
+            return p
+        }
+    }
+    if width >= 3 {
+        if let Some(found) = try_tuple2(needles, width, 3) {
+            let (cols, pat) = found
+            let exact = width == 3 && literals == 2
+            let mut p = no_prefilter()
+            p.kind = ExactSet
+            p.scan = ScanTriple2
+            p.width = width
+            p.literals = literals
+            p.bytes_count = if exact {
+                0
+            } else {
+                8 * literals
+            }
+            p.scan_exact = exact
+            p.scan_cols = cols
+            p.scan_bytes = pat
+            return p
+        }
+    }
+    if has_col {
+        let mut p = no_prefilter()
+        p.kind = ExactSet
+        p.scan = ScanBytes
+        p.width = width
+        p.literals = literals
+        p.rare_a = col
+        p.rare_b = col_k
+        p.bytes_count = 8 * literals
+        p.scan_bytes[0] = col_bytes[0]
+        p.scan_bytes[1] = col_bytes[1]
+        p.scan_bytes[2] = col_bytes[2]
+        p.scan_bytes[3] = col_bytes[3]
+        return p
+    }
+    let mut p = no_prefilter()
+    p.kind = ExactSet
+    p.scan = ScanTeddy
+    p.width = width
+    p.literals = literals
+    p.bytes_count = 32 * width
+    p
+}
+
+fn plan_teddy(needles: Needles, width: u64) -> Prefilter {
+    let literals = needles.end
+    let table_bytes = if literals <= 8 {
+        8 * literals
+    } else {
+        width * (32 + literals)
+    }
+    let (has_col, col, col_k, col_bytes, col_w) = best_byte_column(needles, width)
+    if has_col && col_w <= 120 {
+        let mut p = no_prefilter()
+        p.kind = Teddy
+        p.scan = ScanBytes
+        p.width = width
+        p.literals = literals
+        p.rare_a = col
+        p.rare_b = col_k
+        p.bytes_count = table_bytes
+        p.scan_bytes[0] = col_bytes[0]
+        p.scan_bytes[1] = col_bytes[1]
+        p.scan_bytes[2] = col_bytes[2]
+        p.scan_bytes[3] = col_bytes[3]
+        return p
+    }
+    if width >= 4 {
+        if let Some(found) = try_tuple2(needles, width, 4) {
+            let (cols, pat) = found
+            let exact = width == 4 && literals == 2
+            let mut p = no_prefilter()
+            p.kind = Teddy
+            p.scan = ScanQuad2
+            p.width = width
+            p.literals = literals
+            p.bytes_count = if exact {
+                0
+            } else {
+                table_bytes
+            }
+            p.scan_exact = exact
+            p.scan_cols = cols
+            p.scan_bytes = pat
+            return p
+        }
+    }
+    if width >= 3 {
+        if let Some(found) = try_tuple2(needles, width, 3) {
+            let (cols, pat) = found
+            let exact = width == 3 && literals == 2
+            let mut p = no_prefilter()
+            p.kind = Teddy
+            p.scan = ScanTriple2
+            p.width = width
+            p.literals = literals
+            p.bytes_count = if exact {
+                0
+            } else {
+                table_bytes
+            }
+            p.scan_exact = exact
+            p.scan_cols = cols
+            p.scan_bytes = pat
+            return p
+        }
+    }
+    if has_col {
+        let mut p = no_prefilter()
+        p.kind = Teddy
+        p.scan = ScanBytes
+        p.width = width
+        p.literals = literals
+        p.rare_a = col
+        p.rare_b = col_k
+        p.bytes_count = table_bytes
+        p.scan_bytes[0] = col_bytes[0]
+        p.scan_bytes[1] = col_bytes[1]
+        p.scan_bytes[2] = col_bytes[2]
+        p.scan_bytes[3] = col_bytes[3]
+        return p
+    }
+    let mut p = no_prefilter()
+    p.kind = Teddy
+    p.scan = ScanTeddy
+    p.width = width
+    p.literals = literals
+    p.bytes_count = width * (32 + literals)
+    p
+}
+
 fn choose_prefix(mut needles: Needles) -> Prefilter {
     if needles.full || needles.end == 0 {
         return no_prefilter()
@@ -334,43 +807,32 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
     }
     if needles.end == 1 {
         let needle = needles.values[0]
+        let mut p = no_prefilter()
         if needle.width == 1 {
-            return Prefilter(
-                kind: Memchr,
-                width: 1,
-                literals: 1,
-                rare_a: 0,
-                rare_b: 0,
-                bytes_count: 1,
-                reverse_prev: None,
-                node_id: 0,
-            )
+            p.kind = Memchr
+            p.width = 1
+            p.literals = 1
+            p.bytes_count = 1
+            return p
         }
         let (rare_a, rare_b) = rare_pair(needle)
-        return Prefilter(
-            kind: Memmem,
-            width: needle_width(needle),
-            literals: 1,
-            rare_a,
-            rare_b,
-            bytes_count: needle_width(needle),
-            reverse_prev: None,
-            node_id: 0,
-        )
+        p.kind = Memmem
+        p.width = needle_width(needle)
+        p.literals = 1
+        p.rare_a = rare_a
+        p.rare_b = rare_b
+        p.bytes_count = needle_width(needle)
+        return p
     }
     if min_width == 1 || needles.values[0].width == 1 {
         trim_needles(mut needles, 1)
         if needles.end <= 3 {
-            return Prefilter(
-                kind: Memchr,
-                width: 1,
-                literals: needles.end,
-                rare_a: 0,
-                rare_b: 0,
-                bytes_count: needles.end,
-                reverse_prev: None,
-                node_id: 0,
-            )
+            let mut p = no_prefilter()
+            p.kind = Memchr
+            p.width = 1
+            p.literals = needles.end
+            p.bytes_count = needles.end
+            return p
         }
         return no_prefilter()
     }
@@ -385,16 +847,7 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
         }
     }
     trim_needles(mut needles, width)
-    Prefilter(
-        kind: Teddy,
-        width,
-        literals: needles.end,
-        rare_a: 0,
-        rare_b: 0,
-        bytes_count: width * (32 + needles.end),
-        reverse_prev: None,
-        node_id: 0,
-    )
+    plan_teddy(needles, width)
 }
 
 fn mark_ascii(mut seen: Inline[bool, 128], lo: u64, hi: u64) {
@@ -478,20 +931,18 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
     needles.values[0] = blank_needle()
     append_scalar(mut needles.values[0], n.a)
     needles.end = 1
-    Prefilter(
-        kind: if n.successor == 0 {
-            ReverseSuffix
-        } else {
-            ReverseInner
-        },
-        width: 1,
-        literals: 1,
-        rare_a: 0,
-        rare_b: 0,
-        bytes_count: 1,
-        reverse_prev: needle_previous,
-        node_id: last,
-    )
+    let mut p = no_prefilter()
+    p.kind = if n.successor == 0 {
+        ReverseSuffix
+    } else {
+        ReverseInner
+    }
+    p.width = 1
+    p.literals = 1
+    p.bytes_count = 1
+    p.reverse_prev = needle_previous
+    p.node_id = last
+    p
 }
 
 // A single mandatory prefix can keep the extractor's full width. Multiple
@@ -693,31 +1144,20 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
         let _ = linear_sequence(h, root.first, mut needles.linear, mut width, 0)
         if width > SHARED_LITERAL_WIDTH {
             let (a, b) = linear_pair(needles.linear, width)
-            return Prefilter(
-                kind: Memmem,
-                width,
-                literals: 1,
-                rare_a: a,
-                rare_b: b,
-                bytes_count: width,
-                reverse_prev: None,
-                node_id: 0,
-            )
+            let mut p = no_prefilter()
+            p.kind = Memmem
+            p.width = width
+            p.literals = 1
+            p.rare_a = a
+            p.rare_b = b
+            p.bytes_count = width
+            return p
         }
     }
     extract_prefixes(h, mut needles)
     if exact_set(needles) {
-        let width = needle_width(needles.values[0])
-        return Prefilter(
-            kind: ExactSet,
-            width,
-            literals: needles.end,
-            rare_a: 0,
-            rare_b: 0,
-            bytes_count: 32 * width,
-            reverse_prev: None,
-            node_id: 0,
-        )
+        dedup_needles(mut needles)
+        return plan_exact_set(needles)
     }
     let p = choose_prefix(mut needles)
     if p.kind == NoPrefilter {
@@ -729,6 +1169,17 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
 
 fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
     if p.kind == Teddy || p.kind == ExactSet {
+        if p.scan_exact {
+            return
+        }
+        if p.scan != ScanTeddy && p.literals <= 8 {
+            for i in 0u64 .. p.literals {
+                for j in 0u64 .. p.width {
+                    table[8 * i + j] = needles.values[i].items[j]
+                }
+            }
+            return
+        }
         for i in 0u64 .. p.literals {
             let shift: u8 = int.narrow(i % 8)
             let bit: u8 = 1 << shift
@@ -959,12 +1410,2086 @@ fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     None
 }
 
+fn width_mask(width: u64) -> u64 {
+    if width >= 8 {
+        0xFFFFFFFFFFFFFFFF
+    } else {
+        (1u64 << (8 * width)) - 1
+    }
+}
+
+fn packed_lits(table: Bytes, literals: u64) -> (u64, u64, u64, u64, u64, u64, u64, u64) {
+    let l0: u64 = list.word_le(table, 0)
+    let l1: u64 = if literals > 1 {
+        list.word_le(table, 8)
+    } else {
+        l0
+    }
+    let l2: u64 = if literals > 2 {
+        list.word_le(table, 16)
+    } else {
+        l0
+    }
+    let l3: u64 = if literals > 3 {
+        list.word_le(table, 24)
+    } else {
+        l0
+    }
+    let l4: u64 = if literals > 4 {
+        list.word_le(table, 32)
+    } else {
+        l0
+    }
+    let l5: u64 = if literals > 5 {
+        list.word_le(table, 40)
+    } else {
+        l0
+    }
+    let l6: u64 = if literals > 6 {
+        list.word_le(table, 48)
+    } else {
+        l0
+    }
+    let l7: u64 = if literals > 7 {
+        list.word_le(table, 56)
+    } else {
+        l0
+    }
+    (l0, l1, l2, l3, l4, l5, l6, l7)
+}
+
+fn tail_word(data: Bytes, pos: u64, width: u64, mask: u64) -> u64 {
+    if list.len(data) - pos >= 8 {
+        let w: u64 = list.word_le(data, pos)
+        return w & mask
+    }
+    let mut v: u64 = 0
+    for i in 0u64 .. width {
+        let b: u64 = int.widen(data[pos + i])
+        v |= b << (8 * i)
+    }
+    v
+}
+
+fn scan_bytes_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    let len = list.len(data)
+    if len - at < p.width {
+        return None
+    }
+    let end = len - p.width + 1
+    let col = p.rare_a
+    let count = p.rare_b
+    let b0 = p.scan_bytes[0]
+    let b1 = p.scan_bytes[1]
+    let b2 = p.scan_bytes[2]
+    let b3 = p.scan_bytes[3]
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let v2: Simd[u8, 32] = simd.splat(b2)
+    let v3: Simd[u8, 32] = simd.splat(b3)
+    let packed = p.literals <= 8
+    let more4 = p.literals > 4
+    let mask = width_mask(p.width)
+    let (l0, l1, l2, l3, l4, l5, l6, l7) = if packed {
+        packed_lits(table, p.literals)
+    } else {
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    }
+    let mut pos = at
+    while len - pos >= 135 {
+        let a: Simd[u8, 32] = list.lanes(data, pos + col)
+        let b: Simd[u8, 32] = list.lanes(data, pos + col + 32)
+        let c: Simd[u8, 32] = list.lanes(data, pos + col + 64)
+        let d: Simd[u8, 32] = list.lanes(data, pos + col + 96)
+        let mut ma = simd.eq(a, v0)
+        let mut mb = simd.eq(b, v0)
+        let mut mc = simd.eq(c, v0)
+        let mut md = simd.eq(d, v0)
+        if count >= 2 {
+            ma = ma | simd.eq(a, v1)
+            mb = mb | simd.eq(b, v1)
+            mc = mc | simd.eq(c, v1)
+            md = md | simd.eq(d, v1)
+            if count >= 3 {
+                ma = ma | simd.eq(a, v2)
+                mb = mb | simd.eq(b, v2)
+                mc = mc | simd.eq(c, v2)
+                md = md | simd.eq(d, v2)
+                if count == 4 {
+                    ma = ma | simd.eq(a, v3)
+                    mb = mb | simd.eq(b, v3)
+                    mc = mc | simd.eq(c, v3)
+                    md = md | simd.eq(d, v3)
+                }
+            }
+        }
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let mut low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            while low != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(low))
+                let candidate = pos + offset
+                let hit = if packed {
+                    let w: u64 = list.word_le(data, candidate)
+                    let v = w & mask
+                    v == l0
+                        || v == l1
+                        || v == l2
+                        || v == l3
+                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+                } else {
+                    teddy_confirm(data, table, p, candidate)
+                }
+                if hit {
+                    return Some(candidate)
+                }
+                low &= int.wrapping_sub(low, 1)
+            }
+            let mut high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            while high != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(high))
+                let candidate = pos + 64 + offset
+                let hit = if packed {
+                    let w: u64 = list.word_le(data, candidate)
+                    let v = w & mask
+                    v == l0
+                        || v == l1
+                        || v == l2
+                        || v == l3
+                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+                } else {
+                    teddy_confirm(data, table, p, candidate)
+                }
+                if hit {
+                    return Some(candidate)
+                }
+                high &= int.wrapping_sub(high, 1)
+            }
+        }
+        pos += 128
+    }
+    while len - pos >= 39 {
+        let a: Simd[u8, 32] = list.lanes(data, pos + col)
+        let mut ma = simd.eq(a, v0)
+        if count >= 2 {
+            ma = ma | simd.eq(a, v1)
+            if count >= 3 {
+                ma = ma | simd.eq(a, v2)
+                if count == 4 {
+                    ma = ma | simd.eq(a, v3)
+                }
+            }
+        }
+        let mut hits = simd.bitmask(ma)
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            let candidate = pos + offset
+            let hit = if packed {
+                let w: u64 = list.word_le(data, candidate)
+                let v = w & mask
+                v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+            } else {
+                teddy_confirm(data, table, p, candidate)
+            }
+            if hit {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        let ch = data[pos + col]
+        if ch == b0
+            || (count >= 2 && ch == b1)
+            || (count >= 3 && ch == b2)
+            || (count == 4 && ch == b3) {
+            let hit = if packed {
+                let v = tail_word(data, pos, p.width, mask)
+                v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+            } else {
+                teddy_confirm(data, table, p, pos)
+            }
+            if hit {
+                return Some(pos)
+            }
+        }
+        pos += 1
+    }
+    None
+}
+
+fn scan_pair2_at(data: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    let len = list.len(data)
+    if len - at < 2 {
+        return None
+    }
+    let end = len - 1
+    let anchor_col = p.rare_a
+    let other_col = 1 - anchor_col
+    let a0 = p.scan_bytes[0]
+    let n0 = p.scan_bytes[1]
+    let p00 = p.scan_bytes[2]
+    let p01 = p.scan_bytes[3]
+    let p02 = p.scan_bytes[4]
+    let p03 = p.scan_bytes[5]
+    let a1 = p.scan_bytes[6]
+    let n1 = p.scan_bytes[7]
+    let p10 = p.scan_bytes[8]
+    let p11 = p.scan_bytes[9]
+    let p12 = p.scan_bytes[10]
+    let p13 = p.scan_bytes[11]
+    let vs0: Simd[u8, 32] = simd.splat(a0)
+    let vp00: Simd[u8, 32] = simd.splat(p00)
+    let vp01: Simd[u8, 32] = simd.splat(p01)
+    let vp02: Simd[u8, 32] = simd.splat(p02)
+    let vp03: Simd[u8, 32] = simd.splat(p03)
+    let vs1: Simd[u8, 32] = simd.splat(a1)
+    let vp10: Simd[u8, 32] = simd.splat(p10)
+    let vp11: Simd[u8, 32] = simd.splat(p11)
+    let vp12: Simd[u8, 32] = simd.splat(p12)
+    let vp13: Simd[u8, 32] = simd.splat(p13)
+    let mut pos = at
+    while len - pos >= 33 {
+        let va: Simd[u8, 32] = list.lanes(data, pos + anchor_col)
+        let vb: Simd[u8, 32] = list.lanes(data, pos + other_col)
+        let mut g0 = simd.eq(vb, vp00)
+        if n0 >= 2 {
+            g0 = g0 | simd.eq(vb, vp01)
+            if n0 >= 3 {
+                g0 = g0 | simd.eq(vb, vp02)
+                if n0 == 4 {
+                    g0 = g0 | simd.eq(vb, vp03)
+                }
+            }
+        }
+        let mut m = simd.eq(va, vs0) & g0
+        if n1 != 0 {
+            let mut g1 = simd.eq(vb, vp10)
+            if n1 >= 2 {
+                g1 = g1 | simd.eq(vb, vp11)
+                if n1 >= 3 {
+                    g1 = g1 | simd.eq(vb, vp12)
+                    if n1 == 4 {
+                        g1 = g1 | simd.eq(vb, vp13)
+                    }
+                }
+            }
+            m = m | (simd.eq(va, vs1) & g1)
+        }
+        let hits = simd.bitmask(m)
+        if hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            return Some(pos + offset)
+        }
+        pos += 32
+    }
+    while pos < end {
+        let a = data[pos + anchor_col]
+        let b = data[pos + other_col]
+        let hit = (
+            a == a0
+                && (
+                    b == p00
+                        || (n0 >= 2 && b == p01)
+                        || (n0 >= 3 && b == p02)
+                        || (n0 == 4 && b == p03)
+                )
+        )
+            || (
+                n1 != 0
+                    && a == a1
+                    && (
+                        b == p10
+                            || (n1 >= 2 && b == p11)
+                            || (n1 >= 3 && b == p12)
+                            || (n1 == 4 && b == p13)
+                    )
+            )
+        if hit {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn scan_tuple2_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    let len = list.len(data)
+    if len - at < p.width {
+        return None
+    }
+    let end = len - p.width + 1
+    let is_quad = p.scan == ScanQuad2
+    let c0: u64 = int.widen(p.scan_cols[0])
+    let c1: u64 = int.widen(p.scan_cols[1])
+    let c2: u64 = int.widen(p.scan_cols[2])
+    let c3: u64 = int.widen(p.scan_cols[3])
+    let a0 = p.scan_bytes[0]
+    let a1 = p.scan_bytes[1]
+    let a2 = p.scan_bytes[2]
+    let a3 = p.scan_bytes[3]
+    let b0 = p.scan_bytes[4]
+    let b1 = p.scan_bytes[5]
+    let b2 = p.scan_bytes[6]
+    let b3 = p.scan_bytes[7]
+    let va0: Simd[u8, 32] = simd.splat(a0)
+    let va1: Simd[u8, 32] = simd.splat(a1)
+    let va2: Simd[u8, 32] = simd.splat(a2)
+    let va3: Simd[u8, 32] = simd.splat(a3)
+    let vb0: Simd[u8, 32] = simd.splat(b0)
+    let vb1: Simd[u8, 32] = simd.splat(b1)
+    let vb2: Simd[u8, 32] = simd.splat(b2)
+    let vb3: Simd[u8, 32] = simd.splat(b3)
+    let exact = p.scan_exact
+    let packed = !exact && p.literals <= 8
+    let more4 = p.literals > 4
+    let mask = width_mask(p.width)
+    let (l0, l1, l2, l3, l4, l5, l6, l7) = if packed {
+        packed_lits(table, p.literals)
+    } else {
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    }
+    let mut pos = at
+    while len - pos >= 71 {
+        let u0: Simd[u8, 32] = list.lanes(data, pos + c0)
+        let u1: Simd[u8, 32] = list.lanes(data, pos + c1)
+        let u2: Simd[u8, 32] = list.lanes(data, pos + c2)
+        let mut ma0 = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
+        let mut mb0 = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
+        if is_quad {
+            let u3: Simd[u8, 32] = list.lanes(data, pos + c3)
+            ma0 = ma0 & simd.eq(u3, va3)
+            mb0 = mb0 & simd.eq(u3, vb3)
+        }
+        let m0 = ma0 | mb0
+        let w0: Simd[u8, 32] = list.lanes(data, pos + 32 + c0)
+        let w1: Simd[u8, 32] = list.lanes(data, pos + 32 + c1)
+        let w2: Simd[u8, 32] = list.lanes(data, pos + 32 + c2)
+        let mut ma1 = (simd.eq(w0, va0) & simd.eq(w1, va1)) & simd.eq(w2, va2)
+        let mut mb1 = (simd.eq(w0, vb0) & simd.eq(w1, vb1)) & simd.eq(w2, vb2)
+        if is_quad {
+            let w3: Simd[u8, 32] = list.lanes(data, pos + 32 + c3)
+            ma1 = ma1 & simd.eq(w3, va3)
+            mb1 = mb1 & simd.eq(w3, vb3)
+        }
+        let m1 = ma1 | mb1
+        if simd.bitmask(m0 | m1) != 0 {
+            let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+            while hits != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(hits))
+                let candidate = pos + offset
+                let hit = if exact {
+                    true
+                } else if packed {
+                    let w: u64 = list.word_le(data, candidate)
+                    let v = w & mask
+                    v == l0
+                        || v == l1
+                        || v == l2
+                        || v == l3
+                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+                } else {
+                    teddy_confirm(data, table, p, candidate)
+                }
+                if hit {
+                    return Some(candidate)
+                }
+                hits &= int.wrapping_sub(hits, 1)
+            }
+        }
+        pos += 64
+    }
+    while len - pos >= 39 {
+        let u0: Simd[u8, 32] = list.lanes(data, pos + c0)
+        let u1: Simd[u8, 32] = list.lanes(data, pos + c1)
+        let u2: Simd[u8, 32] = list.lanes(data, pos + c2)
+        let mut ma0 = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
+        let mut mb0 = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
+        if is_quad {
+            let u3: Simd[u8, 32] = list.lanes(data, pos + c3)
+            ma0 = ma0 & simd.eq(u3, va3)
+            mb0 = mb0 & simd.eq(u3, vb3)
+        }
+        let mut hits = simd.bitmask(ma0 | mb0)
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            let candidate = pos + offset
+            let hit = if exact {
+                true
+            } else if packed {
+                let w: u64 = list.word_le(data, candidate)
+                let v = w & mask
+                v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+            } else {
+                teddy_confirm(data, table, p, candidate)
+            }
+            if hit {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        let d0 = data[pos + c0]
+        let d1 = data[pos + c1]
+        let d2 = data[pos + c2]
+        let filter = (d0 == a0 && d1 == a1 && d2 == a2 && (!is_quad || data[pos + c3] == a3))
+            || (d0 == b0 && d1 == b1 && d2 == b2 && (!is_quad || data[pos + c3] == b3))
+        if filter {
+            let hit = if exact {
+                true
+            } else if packed {
+                let v = tail_word(data, pos, p.width, mask)
+                v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+            } else {
+                teddy_confirm(data, table, p, pos)
+            }
+            if hit {
+                return Some(pos)
+            }
+        }
+        pos += 1
+    }
+    None
+}
+
+fn scan_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    match p.scan {
+        ScanBytes => scan_bytes_at(data, table, p, at),
+        ScanPair2 => scan_pair2_at(data, p, at),
+        ScanTriple2 | ScanQuad2 => scan_tuple2_at(data, table, p, at),
+        ScanTeddy => teddy_at(data, table, p, at),
+    }
+}
+
+fn count_exact_bytes(data: Bytes, table: Bytes, p: Prefilter) -> u64 {
+    let len = list.len(data)
+    let width = p.width
+    if len < width {
+        return 0
+    }
+    let end = len - width + 1
+    let col = p.rare_a
+    let count = p.rare_b
+    let b0 = p.scan_bytes[0]
+    let b1 = p.scan_bytes[1]
+    let b2 = p.scan_bytes[2]
+    let b3 = p.scan_bytes[3]
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let v2: Simd[u8, 32] = simd.splat(b2)
+    let v3: Simd[u8, 32] = simd.splat(b3)
+    let more4 = p.literals > 4
+    let mask = width_mask(width)
+    let (l0, l1, l2, l3, l4, l5, l6, l7) = packed_lits(table, p.literals)
+    let mut matches: u64 = 0
+    let mut next_min: u64 = 0
+    let mut pos: u64 = 0
+    while len - pos >= 135 {
+        let a: Simd[u8, 32] = list.lanes(data, pos + col)
+        let b: Simd[u8, 32] = list.lanes(data, pos + col + 32)
+        let c: Simd[u8, 32] = list.lanes(data, pos + col + 64)
+        let d: Simd[u8, 32] = list.lanes(data, pos + col + 96)
+        let mut ma = simd.eq(a, v0)
+        let mut mb = simd.eq(b, v0)
+        let mut mc = simd.eq(c, v0)
+        let mut md = simd.eq(d, v0)
+        if count >= 2 {
+            ma = ma | simd.eq(a, v1)
+            mb = mb | simd.eq(b, v1)
+            mc = mc | simd.eq(c, v1)
+            md = md | simd.eq(d, v1)
+            if count >= 3 {
+                ma = ma | simd.eq(a, v2)
+                mb = mb | simd.eq(b, v2)
+                mc = mc | simd.eq(c, v2)
+                md = md | simd.eq(d, v2)
+                if count == 4 {
+                    ma = ma | simd.eq(a, v3)
+                    mb = mb | simd.eq(b, v3)
+                    mc = mc | simd.eq(c, v3)
+                    md = md | simd.eq(d, v3)
+                }
+            }
+        }
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let mut low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            if next_min > pos {
+                low &= 0xFFFFFFFFFFFFFFFFu64 << (next_min - pos)
+            }
+            while low != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(low))
+                let candidate = pos + offset
+                let w: u64 = list.word_le(data, candidate)
+                let v = w & mask
+                if v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                    matches += 1
+                    next_min = candidate + width
+                    let next_off = offset + width
+                    if next_off >= 64 {
+                        break
+                    }
+                    low &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+                } else {
+                    low &= int.wrapping_sub(low, 1)
+                }
+            }
+            let hi_base = pos + 64
+            let mut high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if next_min > hi_base {
+                high &= 0xFFFFFFFFFFFFFFFFu64 << (next_min - hi_base)
+            }
+            while high != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(high))
+                let candidate = hi_base + offset
+                let w: u64 = list.word_le(data, candidate)
+                let v = w & mask
+                if v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                    matches += 1
+                    next_min = candidate + width
+                    let next_off = offset + width
+                    if next_off >= 64 {
+                        break
+                    }
+                    high &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+                } else {
+                    high &= int.wrapping_sub(high, 1)
+                }
+            }
+        }
+        pos += 128
+    }
+    while len - pos >= 39 {
+        let a: Simd[u8, 32] = list.lanes(data, pos + col)
+        let mut ma = simd.eq(a, v0)
+        if count >= 2 {
+            ma = ma | simd.eq(a, v1)
+            if count >= 3 {
+                ma = ma | simd.eq(a, v2)
+                if count == 4 {
+                    ma = ma | simd.eq(a, v3)
+                }
+            }
+        }
+        let mut hits = simd.bitmask(ma)
+        if next_min > pos {
+            hits &= 0xFFFFFFFFFFFFFFFFu64 << (next_min - pos)
+        }
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            let candidate = pos + offset
+            let w: u64 = list.word_le(data, candidate)
+            let v = w & mask
+            if v == l0
+                || v == l1
+                || v == l2
+                || v == l3
+                || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                matches += 1
+                next_min = candidate + width
+                let next_off = offset + width
+                if next_off >= 32 {
+                    break
+                }
+                hits &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+            } else {
+                hits &= int.wrapping_sub(hits, 1)
+            }
+        }
+        pos += 32
+    }
+    if next_min > pos {
+        pos = next_min
+    }
+    while pos < end {
+        let ch = data[pos + col]
+        if ch == b0
+            || (count >= 2 && ch == b1)
+            || (count >= 3 && ch == b2)
+            || (count == 4 && ch == b3) {
+            let v = tail_word(data, pos, width, mask)
+            if v == l0
+                || v == l1
+                || v == l2
+                || v == l3
+                || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                matches += 1
+                pos += width
+                continue
+            }
+        }
+        pos += 1
+    }
+    matches
+}
+
+fn count_exact_pair2(data: Bytes, p: Prefilter) -> u64 {
+    let len = list.len(data)
+    if len < 2 {
+        return 0
+    }
+    let end = len - 1
+    let anchor_col = p.rare_a
+    let other_col = 1 - anchor_col
+    let a0 = p.scan_bytes[0]
+    let n0 = p.scan_bytes[1]
+    let p00 = p.scan_bytes[2]
+    let p01 = p.scan_bytes[3]
+    let p02 = p.scan_bytes[4]
+    let p03 = p.scan_bytes[5]
+    let a1 = p.scan_bytes[6]
+    let n1 = p.scan_bytes[7]
+    let p10 = p.scan_bytes[8]
+    let p11 = p.scan_bytes[9]
+    let p12 = p.scan_bytes[10]
+    let p13 = p.scan_bytes[11]
+    let vs0: Simd[u8, 32] = simd.splat(a0)
+    let vp00: Simd[u8, 32] = simd.splat(p00)
+    let vp01: Simd[u8, 32] = simd.splat(p01)
+    let vp02: Simd[u8, 32] = simd.splat(p02)
+    let vp03: Simd[u8, 32] = simd.splat(p03)
+    let vs1: Simd[u8, 32] = simd.splat(a1)
+    let vp10: Simd[u8, 32] = simd.splat(p10)
+    let vp11: Simd[u8, 32] = simd.splat(p11)
+    let vp12: Simd[u8, 32] = simd.splat(p12)
+    let vp13: Simd[u8, 32] = simd.splat(p13)
+    let mut matches: u64 = 0
+    let mut next_min: u64 = 0
+    let mut pos: u64 = 0
+    while len - pos >= 65 {
+        let va0: Simd[u8, 32] = list.lanes(data, pos + anchor_col)
+        let vb0: Simd[u8, 32] = list.lanes(data, pos + other_col)
+        let mut g0 = simd.eq(vb0, vp00)
+        if n0 >= 2 {
+            g0 = g0 | simd.eq(vb0, vp01)
+            if n0 >= 3 {
+                g0 = g0 | simd.eq(vb0, vp02)
+                if n0 == 4 {
+                    g0 = g0 | simd.eq(vb0, vp03)
+                }
+            }
+        }
+        let mut m0 = simd.eq(va0, vs0) & g0
+        if n1 != 0 {
+            let mut h0 = simd.eq(vb0, vp10)
+            if n1 >= 2 {
+                h0 = h0 | simd.eq(vb0, vp11)
+                if n1 >= 3 {
+                    h0 = h0 | simd.eq(vb0, vp12)
+                    if n1 == 4 {
+                        h0 = h0 | simd.eq(vb0, vp13)
+                    }
+                }
+            }
+            m0 = m0 | (simd.eq(va0, vs1) & h0)
+        }
+        let va1: Simd[u8, 32] = list.lanes(data, pos + 32 + anchor_col)
+        let vb1: Simd[u8, 32] = list.lanes(data, pos + 32 + other_col)
+        let mut g1 = simd.eq(vb1, vp00)
+        if n0 >= 2 {
+            g1 = g1 | simd.eq(vb1, vp01)
+            if n0 >= 3 {
+                g1 = g1 | simd.eq(vb1, vp02)
+                if n0 == 4 {
+                    g1 = g1 | simd.eq(vb1, vp03)
+                }
+            }
+        }
+        let mut m1 = simd.eq(va1, vs0) & g1
+        if n1 != 0 {
+            let mut h1 = simd.eq(vb1, vp10)
+            if n1 >= 2 {
+                h1 = h1 | simd.eq(vb1, vp11)
+                if n1 >= 3 {
+                    h1 = h1 | simd.eq(vb1, vp12)
+                    if n1 == 4 {
+                        h1 = h1 | simd.eq(vb1, vp13)
+                    }
+                }
+            }
+            m1 = m1 | (simd.eq(va1, vs1) & h1)
+        }
+        let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+        if next_min > pos {
+            hits &= 0xFFFFFFFFFFFFFFFFu64 << (next_min - pos)
+        }
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            matches += 1
+            next_min = pos + offset + 2
+            let next_off = offset + 2
+            if next_off >= 64 {
+                break
+            }
+            hits &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+        }
+        pos += 64
+    }
+    if next_min > pos {
+        pos = next_min
+    }
+    while pos < end {
+        let a = data[pos + anchor_col]
+        let b = data[pos + other_col]
+        let hit = (
+            a == a0
+                && (
+                    b == p00
+                        || (n0 >= 2 && b == p01)
+                        || (n0 >= 3 && b == p02)
+                        || (n0 == 4 && b == p03)
+                )
+        )
+            || (
+                n1 != 0
+                    && a == a1
+                    && (
+                        b == p10
+                            || (n1 >= 2 && b == p11)
+                            || (n1 >= 3 && b == p12)
+                            || (n1 == 4 && b == p13)
+                    )
+            )
+        if hit {
+            matches += 1
+            pos += 2
+        } else {
+            pos += 1
+        }
+    }
+    matches
+}
+
+fn count_exact_tuple2(data: Bytes, table: Bytes, p: Prefilter) -> u64 {
+    let len = list.len(data)
+    let width = p.width
+    if len < width {
+        return 0
+    }
+    let end = len - width + 1
+    let is_quad = p.scan == ScanQuad2
+    let c0: u64 = int.widen(p.scan_cols[0])
+    let c1: u64 = int.widen(p.scan_cols[1])
+    let c2: u64 = int.widen(p.scan_cols[2])
+    let c3: u64 = int.widen(p.scan_cols[3])
+    let a0 = p.scan_bytes[0]
+    let a1 = p.scan_bytes[1]
+    let a2 = p.scan_bytes[2]
+    let a3 = p.scan_bytes[3]
+    let b0 = p.scan_bytes[4]
+    let b1 = p.scan_bytes[5]
+    let b2 = p.scan_bytes[6]
+    let b3 = p.scan_bytes[7]
+    let va0: Simd[u8, 32] = simd.splat(a0)
+    let va1: Simd[u8, 32] = simd.splat(a1)
+    let va2: Simd[u8, 32] = simd.splat(a2)
+    let va3: Simd[u8, 32] = simd.splat(a3)
+    let vb0: Simd[u8, 32] = simd.splat(b0)
+    let vb1: Simd[u8, 32] = simd.splat(b1)
+    let vb2: Simd[u8, 32] = simd.splat(b2)
+    let vb3: Simd[u8, 32] = simd.splat(b3)
+    let exact = p.scan_exact
+    let more4 = p.literals > 4
+    let mask = width_mask(width)
+    let (l0, l1, l2, l3, l4, l5, l6, l7) = if exact {
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    } else {
+        packed_lits(table, p.literals)
+    }
+    let mut matches: u64 = 0
+    let mut next_min: u64 = 0
+    let mut pos: u64 = 0
+    while len - pos >= 71 {
+        let u0: Simd[u8, 32] = list.lanes(data, pos + c0)
+        let u1: Simd[u8, 32] = list.lanes(data, pos + c1)
+        let u2: Simd[u8, 32] = list.lanes(data, pos + c2)
+        let mut ma0 = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
+        let mut mb0 = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
+        if is_quad {
+            let u3: Simd[u8, 32] = list.lanes(data, pos + c3)
+            ma0 = ma0 & simd.eq(u3, va3)
+            mb0 = mb0 & simd.eq(u3, vb3)
+        }
+        let m0 = ma0 | mb0
+        let w0: Simd[u8, 32] = list.lanes(data, pos + 32 + c0)
+        let w1: Simd[u8, 32] = list.lanes(data, pos + 32 + c1)
+        let w2: Simd[u8, 32] = list.lanes(data, pos + 32 + c2)
+        let mut ma1 = (simd.eq(w0, va0) & simd.eq(w1, va1)) & simd.eq(w2, va2)
+        let mut mb1 = (simd.eq(w0, vb0) & simd.eq(w1, vb1)) & simd.eq(w2, vb2)
+        if is_quad {
+            let w3: Simd[u8, 32] = list.lanes(data, pos + 32 + c3)
+            ma1 = ma1 & simd.eq(w3, va3)
+            mb1 = mb1 & simd.eq(w3, vb3)
+        }
+        let m1 = ma1 | mb1
+        if simd.bitmask(m0 | m1) != 0 {
+            let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+            if next_min > pos {
+                hits &= 0xFFFFFFFFFFFFFFFFu64 << (next_min - pos)
+            }
+            while hits != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(hits))
+                let candidate = pos + offset
+                let hit = if exact {
+                    true
+                } else {
+                    let w: u64 = list.word_le(data, candidate)
+                    let v = w & mask
+                    v == l0
+                        || v == l1
+                        || v == l2
+                        || v == l3
+                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+                }
+                if hit {
+                    matches += 1
+                    next_min = candidate + width
+                    let next_off = offset + width
+                    if next_off >= 64 {
+                        break
+                    }
+                    hits &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+                } else {
+                    hits &= int.wrapping_sub(hits, 1)
+                }
+            }
+        }
+        pos += 64
+    }
+    if next_min > pos {
+        pos = next_min
+    }
+    while pos < end {
+        let d0 = data[pos + c0]
+        let d1 = data[pos + c1]
+        let d2 = data[pos + c2]
+        let filter = (d0 == a0 && d1 == a1 && d2 == a2 && (!is_quad || data[pos + c3] == a3))
+            || (d0 == b0 && d1 == b1 && d2 == b2 && (!is_quad || data[pos + c3] == b3))
+        if filter {
+            let hit = if exact {
+                true
+            } else {
+                let v = tail_word(data, pos, width, mask)
+                v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+            }
+            if hit {
+                matches += 1
+                pos += width
+                continue
+            }
+        }
+        pos += 1
+    }
+    matches
+}
+
+fn count_exact_set(data: Bytes, table: Bytes, p: Prefilter) -> u64 {
+    match p.scan {
+        ScanBytes => count_exact_bytes(data, table, p),
+        ScanPair2 => count_exact_pair2(data, p),
+        ScanTriple2 | ScanQuad2 => count_exact_tuple2(data, table, p),
+        ScanTeddy => {
+            let mut at: u64 = 0
+            let mut matches: u64 = 0
+            while let Some(start) = teddy_at(data, table, p, at) {
+                matches += 1
+                at = start + p.width
+            }
+            matches
+        },
+    }
+}
+
+fn replace_exact_bytes(
+    s: String,
+    table: Bytes,
+    p: Prefilter,
+    replacement: String,
+    mut out: String,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let width = p.width
+    if len < width {
+        string.push(mut out, s)
+        return
+    }
+    let end = len - width + 1
+    let col = p.rare_a
+    let count = p.rare_b
+    let has_rep = string.byte_len(replacement) != 0
+    let b0 = p.scan_bytes[0]
+    let b1 = p.scan_bytes[1]
+    let b2 = p.scan_bytes[2]
+    let b3 = p.scan_bytes[3]
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let v2: Simd[u8, 32] = simd.splat(b2)
+    let v3: Simd[u8, 32] = simd.splat(b3)
+    let more4 = p.literals > 4
+    let mask = width_mask(width)
+    let (l0, l1, l2, l3, l4, l5, l6, l7) = packed_lits(table, p.literals)
+    let mut emit_from: u64 = 0
+    let mut pos: u64 = 0
+    while len - pos >= 135 {
+        let a: Simd[u8, 32] = list.lanes(data, pos + col)
+        let b: Simd[u8, 32] = list.lanes(data, pos + col + 32)
+        let c: Simd[u8, 32] = list.lanes(data, pos + col + 64)
+        let d: Simd[u8, 32] = list.lanes(data, pos + col + 96)
+        let mut ma = simd.eq(a, v0)
+        let mut mb = simd.eq(b, v0)
+        let mut mc = simd.eq(c, v0)
+        let mut md = simd.eq(d, v0)
+        if count >= 2 {
+            ma = ma | simd.eq(a, v1)
+            mb = mb | simd.eq(b, v1)
+            mc = mc | simd.eq(c, v1)
+            md = md | simd.eq(d, v1)
+            if count >= 3 {
+                ma = ma | simd.eq(a, v2)
+                mb = mb | simd.eq(b, v2)
+                mc = mc | simd.eq(c, v2)
+                md = md | simd.eq(d, v2)
+                if count == 4 {
+                    ma = ma | simd.eq(a, v3)
+                    mb = mb | simd.eq(b, v3)
+                    mc = mc | simd.eq(c, v3)
+                    md = md | simd.eq(d, v3)
+                }
+            }
+        }
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let mut low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            if emit_from > pos {
+                low &= 0xFFFFFFFFFFFFFFFFu64 << (emit_from - pos)
+            }
+            while low != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(low))
+                let candidate = pos + offset
+                let w: u64 = list.word_le(data, candidate)
+                let v = w & mask
+                if v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                    if emit_from < candidate {
+                        string.push(mut out, string.slice(s, emit_from, candidate))
+                    }
+                    if has_rep {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = candidate + width
+                    let next_off = offset + width
+                    if next_off >= 64 {
+                        break
+                    }
+                    low &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+                } else {
+                    low &= int.wrapping_sub(low, 1)
+                }
+            }
+            let hi_base = pos + 64
+            let mut high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if emit_from > hi_base {
+                high &= 0xFFFFFFFFFFFFFFFFu64 << (emit_from - hi_base)
+            }
+            while high != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(high))
+                let candidate = hi_base + offset
+                let w: u64 = list.word_le(data, candidate)
+                let v = w & mask
+                if v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                    if emit_from < candidate {
+                        string.push(mut out, string.slice(s, emit_from, candidate))
+                    }
+                    if has_rep {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = candidate + width
+                    let next_off = offset + width
+                    if next_off >= 64 {
+                        break
+                    }
+                    high &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+                } else {
+                    high &= int.wrapping_sub(high, 1)
+                }
+            }
+        }
+        pos += 128
+    }
+    while len - pos >= 39 {
+        let a: Simd[u8, 32] = list.lanes(data, pos + col)
+        let mut ma = simd.eq(a, v0)
+        if count >= 2 {
+            ma = ma | simd.eq(a, v1)
+            if count >= 3 {
+                ma = ma | simd.eq(a, v2)
+                if count == 4 {
+                    ma = ma | simd.eq(a, v3)
+                }
+            }
+        }
+        let mut hits = simd.bitmask(ma)
+        if emit_from > pos {
+            hits &= 0xFFFFFFFFFFFFFFFFu64 << (emit_from - pos)
+        }
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            let candidate = pos + offset
+            let w: u64 = list.word_le(data, candidate)
+            let v = w & mask
+            if v == l0
+                || v == l1
+                || v == l2
+                || v == l3
+                || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                if emit_from < candidate {
+                    string.push(mut out, string.slice(s, emit_from, candidate))
+                }
+                if has_rep {
+                    string.push(mut out, replacement)
+                }
+                emit_from = candidate + width
+                let next_off = offset + width
+                if next_off >= 32 {
+                    break
+                }
+                hits &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+            } else {
+                hits &= int.wrapping_sub(hits, 1)
+            }
+        }
+        pos += 32
+    }
+    if emit_from > pos {
+        pos = emit_from
+    }
+    while pos < end {
+        let ch = data[pos + col]
+        if ch == b0
+            || (count >= 2 && ch == b1)
+            || (count >= 3 && ch == b2)
+            || (count == 4 && ch == b3) {
+            let v = tail_word(data, pos, width, mask)
+            if v == l0
+                || v == l1
+                || v == l2
+                || v == l3
+                || (more4 && (v == l4 || v == l5 || v == l6 || v == l7)) {
+                if emit_from < pos {
+                    string.push(mut out, string.slice(s, emit_from, pos))
+                }
+                if has_rep {
+                    string.push(mut out, replacement)
+                }
+                emit_from = pos + width
+                pos = emit_from
+                continue
+            }
+        }
+        pos += 1
+    }
+    if emit_from < len {
+        string.push(mut out, string.slice(s, emit_from, len))
+    }
+}
+
+cold fn push_stage(mut out: String, chunk: Bytes) {
+    string.push(mut out, option.unwrap(string.view_utf8(chunk)))
+}
+
+fn replace_exact_pair2(s: String, p: Prefilter, replacement: String, mut out: String) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    if len < 2 {
+        string.push(mut out, s)
+        return
+    }
+    let end = len - 1
+    let rep = string.as_bytes(replacement)
+    let rep_len = list.len(rep)
+    let mut rep_word: u64 = 0
+    if rep_len <= 8 {
+        for i in 0u64 .. rep_len {
+            let b: u64 = int.widen(rep[i])
+            rep_word |= b << (8 * i)
+        }
+    }
+    let mut stage: Bytes = list.new()
+    let has_stage = len >= 512 && match list.try_reserve(mut stage, 8192) {
+        Ok(()) => true,
+        Error(_) => false,
+    }
+    if has_stage {
+        let _ = list.fill_within(mut stage, 8192, 0u8)
+    }
+    let mut used: u64 = 0
+    let anchor_col = p.rare_a
+    let other_col = 1 - anchor_col
+    let a0 = p.scan_bytes[0]
+    let n0 = p.scan_bytes[1]
+    let p00 = p.scan_bytes[2]
+    let p01 = p.scan_bytes[3]
+    let p02 = p.scan_bytes[4]
+    let p03 = p.scan_bytes[5]
+    let a1 = p.scan_bytes[6]
+    let n1 = p.scan_bytes[7]
+    let p10 = p.scan_bytes[8]
+    let p11 = p.scan_bytes[9]
+    let p12 = p.scan_bytes[10]
+    let p13 = p.scan_bytes[11]
+    let vs0: Simd[u8, 32] = simd.splat(a0)
+    let vp00: Simd[u8, 32] = simd.splat(p00)
+    let vp01: Simd[u8, 32] = simd.splat(p01)
+    let vp02: Simd[u8, 32] = simd.splat(p02)
+    let vp03: Simd[u8, 32] = simd.splat(p03)
+    let vs1: Simd[u8, 32] = simd.splat(a1)
+    let vp10: Simd[u8, 32] = simd.splat(p10)
+    let vp11: Simd[u8, 32] = simd.splat(p11)
+    let vp12: Simd[u8, 32] = simd.splat(p12)
+    let vp13: Simd[u8, 32] = simd.splat(p13)
+    let mut emit_from: u64 = 0
+    let mut pos: u64 = 0
+    while len - pos >= 65 {
+        let va0: Simd[u8, 32] = list.lanes(data, pos + anchor_col)
+        let vb0: Simd[u8, 32] = list.lanes(data, pos + other_col)
+        let mut g0 = simd.eq(vb0, vp00)
+        if n0 >= 2 {
+            g0 = g0 | simd.eq(vb0, vp01)
+            if n0 >= 3 {
+                g0 = g0 | simd.eq(vb0, vp02)
+                if n0 == 4 {
+                    g0 = g0 | simd.eq(vb0, vp03)
+                }
+            }
+        }
+        let mut m0 = simd.eq(va0, vs0) & g0
+        if n1 != 0 {
+            let mut h0 = simd.eq(vb0, vp10)
+            if n1 >= 2 {
+                h0 = h0 | simd.eq(vb0, vp11)
+                if n1 >= 3 {
+                    h0 = h0 | simd.eq(vb0, vp12)
+                    if n1 == 4 {
+                        h0 = h0 | simd.eq(vb0, vp13)
+                    }
+                }
+            }
+            m0 = m0 | (simd.eq(va0, vs1) & h0)
+        }
+        let va1: Simd[u8, 32] = list.lanes(data, pos + 32 + anchor_col)
+        let vb1: Simd[u8, 32] = list.lanes(data, pos + 32 + other_col)
+        let mut g1 = simd.eq(vb1, vp00)
+        if n0 >= 2 {
+            g1 = g1 | simd.eq(vb1, vp01)
+            if n0 >= 3 {
+                g1 = g1 | simd.eq(vb1, vp02)
+                if n0 == 4 {
+                    g1 = g1 | simd.eq(vb1, vp03)
+                }
+            }
+        }
+        let mut m1 = simd.eq(va1, vs0) & g1
+        if n1 != 0 {
+            let mut h1 = simd.eq(vb1, vp10)
+            if n1 >= 2 {
+                h1 = h1 | simd.eq(vb1, vp11)
+                if n1 >= 3 {
+                    h1 = h1 | simd.eq(vb1, vp12)
+                    if n1 == 4 {
+                        h1 = h1 | simd.eq(vb1, vp13)
+                    }
+                }
+            }
+            m1 = m1 | (simd.eq(va1, vs1) & h1)
+        }
+        let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+        if emit_from > pos {
+            hits &= 0xFFFFFFFFFFFFFFFFu64 << (emit_from - pos)
+        }
+        while hits != 0 {
+            let offset: u64 = int.widen(int.trailing_zeros(hits))
+            let candidate = pos + offset
+            let gap = candidate - emit_from
+            if used > 8112 {
+                push_stage(mut out, list.slice(stage, 0, used))
+                used = 0
+            }
+            if has_stage && gap <= 64 && rep_len <= 8 && len - emit_from >= 64 {
+                if gap <= 8 {
+                    if gap != 0 {
+                        let w: u64 = list.word_le(data, emit_from)
+                        list.set_word_le(mut stage, used, w)
+                        used += gap
+                    }
+                } else if gap <= 32 {
+                    let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                    list.set_lanes(mut stage, used, s0)
+                    used += gap
+                } else {
+                    let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                    let s1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                    list.set_lanes(mut stage, used, s0)
+                    list.set_lanes(mut stage, used + 32, s1)
+                    used += gap
+                }
+                if rep_len != 0 {
+                    list.set_word_le(mut stage, used, rep_word)
+                    used += rep_len
+                }
+            } else {
+                if used != 0 {
+                    push_stage(mut out, list.slice(stage, 0, used))
+                    used = 0
+                }
+                if gap != 0 {
+                    string.push(mut out, string.slice(s, emit_from, candidate))
+                }
+                if rep_len != 0 {
+                    string.push(mut out, replacement)
+                }
+            }
+            emit_from = candidate + 2
+            let next_off = offset + 2
+            if next_off >= 64 {
+                break
+            }
+            hits &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+        }
+        pos += 64
+    }
+    if used != 0 {
+        push_stage(mut out, list.slice(stage, 0, used))
+    }
+    if emit_from > pos {
+        pos = emit_from
+    }
+    while pos < end {
+        let a = data[pos + anchor_col]
+        let b = data[pos + other_col]
+        let hit = (
+            a == a0
+                && (
+                    b == p00
+                        || (n0 >= 2 && b == p01)
+                        || (n0 >= 3 && b == p02)
+                        || (n0 == 4 && b == p03)
+                )
+        )
+            || (
+                n1 != 0
+                    && a == a1
+                    && (
+                        b == p10
+                            || (n1 >= 2 && b == p11)
+                            || (n1 >= 3 && b == p12)
+                            || (n1 == 4 && b == p13)
+                    )
+            )
+        if hit {
+            if emit_from < pos {
+                string.push(mut out, string.slice(s, emit_from, pos))
+            }
+            if rep_len != 0 {
+                string.push(mut out, replacement)
+            }
+            emit_from = pos + 2
+            pos = emit_from
+        } else {
+            pos += 1
+        }
+    }
+    if emit_from < len {
+        string.push(mut out, string.slice(s, emit_from, len))
+    }
+}
+
+fn replace_exact_tuple2(
+    s: String,
+    table: Bytes,
+    p: Prefilter,
+    replacement: String,
+    mut out: String,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let width = p.width
+    if len < width {
+        string.push(mut out, s)
+        return
+    }
+    let end = len - width + 1
+    let has_rep = string.byte_len(replacement) != 0
+    let is_quad = p.scan == ScanQuad2
+    let c0: u64 = int.widen(p.scan_cols[0])
+    let c1: u64 = int.widen(p.scan_cols[1])
+    let c2: u64 = int.widen(p.scan_cols[2])
+    let c3: u64 = int.widen(p.scan_cols[3])
+    let a0 = p.scan_bytes[0]
+    let a1 = p.scan_bytes[1]
+    let a2 = p.scan_bytes[2]
+    let a3 = p.scan_bytes[3]
+    let b0 = p.scan_bytes[4]
+    let b1 = p.scan_bytes[5]
+    let b2 = p.scan_bytes[6]
+    let b3 = p.scan_bytes[7]
+    let va0: Simd[u8, 32] = simd.splat(a0)
+    let va1: Simd[u8, 32] = simd.splat(a1)
+    let va2: Simd[u8, 32] = simd.splat(a2)
+    let va3: Simd[u8, 32] = simd.splat(a3)
+    let vb0: Simd[u8, 32] = simd.splat(b0)
+    let vb1: Simd[u8, 32] = simd.splat(b1)
+    let vb2: Simd[u8, 32] = simd.splat(b2)
+    let vb3: Simd[u8, 32] = simd.splat(b3)
+    let exact = p.scan_exact
+    let more4 = p.literals > 4
+    let mask = width_mask(width)
+    let (l0, l1, l2, l3, l4, l5, l6, l7) = if exact {
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    } else {
+        packed_lits(table, p.literals)
+    }
+    let mut emit_from: u64 = 0
+    let mut pos: u64 = 0
+    while len - pos >= 71 {
+        let u0: Simd[u8, 32] = list.lanes(data, pos + c0)
+        let u1: Simd[u8, 32] = list.lanes(data, pos + c1)
+        let u2: Simd[u8, 32] = list.lanes(data, pos + c2)
+        let mut ma0 = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
+        let mut mb0 = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
+        if is_quad {
+            let u3: Simd[u8, 32] = list.lanes(data, pos + c3)
+            ma0 = ma0 & simd.eq(u3, va3)
+            mb0 = mb0 & simd.eq(u3, vb3)
+        }
+        let m0 = ma0 | mb0
+        let w0: Simd[u8, 32] = list.lanes(data, pos + 32 + c0)
+        let w1: Simd[u8, 32] = list.lanes(data, pos + 32 + c1)
+        let w2: Simd[u8, 32] = list.lanes(data, pos + 32 + c2)
+        let mut ma1 = (simd.eq(w0, va0) & simd.eq(w1, va1)) & simd.eq(w2, va2)
+        let mut mb1 = (simd.eq(w0, vb0) & simd.eq(w1, vb1)) & simd.eq(w2, vb2)
+        if is_quad {
+            let w3: Simd[u8, 32] = list.lanes(data, pos + 32 + c3)
+            ma1 = ma1 & simd.eq(w3, va3)
+            mb1 = mb1 & simd.eq(w3, vb3)
+        }
+        let m1 = ma1 | mb1
+        if simd.bitmask(m0 | m1) != 0 {
+            let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+            if emit_from > pos {
+                hits &= 0xFFFFFFFFFFFFFFFFu64 << (emit_from - pos)
+            }
+            while hits != 0 {
+                let offset: u64 = int.widen(int.trailing_zeros(hits))
+                let candidate = pos + offset
+                let hit = if exact {
+                    true
+                } else {
+                    let w: u64 = list.word_le(data, candidate)
+                    let v = w & mask
+                    v == l0
+                        || v == l1
+                        || v == l2
+                        || v == l3
+                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+                }
+                if hit {
+                    if emit_from < candidate {
+                        string.push(mut out, string.slice(s, emit_from, candidate))
+                    }
+                    if has_rep {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = candidate + width
+                    let next_off = offset + width
+                    if next_off >= 64 {
+                        break
+                    }
+                    hits &= 0xFFFFFFFFFFFFFFFFu64 << next_off
+                } else {
+                    hits &= int.wrapping_sub(hits, 1)
+                }
+            }
+        }
+        pos += 64
+    }
+    if emit_from > pos {
+        pos = emit_from
+    }
+    while pos < end {
+        let d0 = data[pos + c0]
+        let d1 = data[pos + c1]
+        let d2 = data[pos + c2]
+        let filter = (d0 == a0 && d1 == a1 && d2 == a2 && (!is_quad || data[pos + c3] == a3))
+            || (d0 == b0 && d1 == b1 && d2 == b2 && (!is_quad || data[pos + c3] == b3))
+        if filter {
+            let hit = if exact {
+                true
+            } else {
+                let v = tail_word(data, pos, width, mask)
+                v == l0
+                    || v == l1
+                    || v == l2
+                    || v == l3
+                    || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
+            }
+            if hit {
+                if emit_from < pos {
+                    string.push(mut out, string.slice(s, emit_from, pos))
+                }
+                if has_rep {
+                    string.push(mut out, replacement)
+                }
+                emit_from = pos + width
+                pos = emit_from
+                continue
+            }
+        }
+        pos += 1
+    }
+    if emit_from < len {
+        string.push(mut out, string.slice(s, emit_from, len))
+    }
+}
+
+fn replace_exact_set(s: String, table: Bytes, p: Prefilter, replacement: String, mut out: String) {
+    match p.scan {
+        ScanBytes => replace_exact_bytes(s, table, p, replacement, mut out),
+        ScanPair2 => replace_exact_pair2(s, p, replacement, mut out),
+        ScanTriple2 | ScanQuad2 => replace_exact_tuple2(s, table, p, replacement, mut out),
+        ScanTeddy => {
+            let data = string.as_bytes(s)
+            let has_rep = string.byte_len(replacement) != 0
+            let mut at: u64 = 0
+            while let Some(start) = teddy_at(data, table, p, at) {
+                if at < start {
+                    string.push(mut out, string.slice(s, at, start))
+                }
+                if has_rep {
+                    string.push(mut out, replacement)
+                }
+                at = start + p.width
+            }
+            if at < list.len(data) {
+                string.push(mut out, string.slice(s, at, list.len(data)))
+            }
+        },
+    }
+}
+
+fn count_delimited(data: Bytes, d: Delimiter) -> u64 {
+    let len = list.len(data)
+    let v_open: Simd[u8, 32] = simd.splat(d.open)
+    let v_close: Simd[u8, 32] = simd.splat(d.close)
+    let mut matches: u64 = 0
+    let mut in_open = false
+    let mut open_start: u64 = 0
+    let mut pos: u64 = 0
+    if d.bare {
+        while len - pos >= 32 {
+            let blk: Simd[u8, 32] = list.lanes(data, pos)
+            let mut opens = simd.bitmask(simd.eq(blk, v_open))
+            let mut closes = simd.bitmask(simd.eq(blk, v_close))
+            if !in_open && opens == 0 {
+                matches += int.widen(int.count_ones(closes))
+            } else if opens != 0 || closes != 0 {
+                while opens != 0 || closes != 0 {
+                    if in_open {
+                        if closes == 0 {
+                            break
+                        }
+                        let c_off: u64 = int.widen(int.trailing_zeros(closes))
+                        matches += 1
+                        in_open = false
+                        if c_off == 31 {
+                            break
+                        }
+                        let keep = 0xFFFFFFFFFFFFFFFFu64 << (c_off + 1)
+                        opens &= keep
+                        closes &= keep
+                    } else {
+                        let o_off: u64 = if opens != 0 {
+                            int.widen(int.trailing_zeros(opens))
+                        } else {
+                            32
+                        }
+                        let c_off: u64 = if closes != 0 {
+                            int.widen(int.trailing_zeros(closes))
+                        } else {
+                            32
+                        }
+                        if c_off < o_off {
+                            matches += 1
+                            closes &= int.wrapping_sub(closes, 1)
+                        } else {
+                            in_open = true
+                            open_start = pos + o_off
+                            if o_off == 31 {
+                                break
+                            }
+                            let keep = 0xFFFFFFFFFFFFFFFFu64 << (o_off + 1)
+                            opens &= keep
+                            closes &= keep
+                        }
+                    }
+                }
+            }
+            pos += 32
+        }
+        while pos < len {
+            let b = data[pos]
+            if in_open {
+                if b == d.close {
+                    matches += 1
+                    in_open = false
+                }
+            } else if b == d.close {
+                matches += 1
+            } else if b == d.open {
+                in_open = true
+                open_start = pos
+            }
+            pos += 1
+        }
+        return matches
+    }
+    if d.open == d.close {
+        while len - pos >= 32 {
+            let mut hits = simd.bitmask(simd.eq(list.lanes(data, pos), v_open))
+            while hits != 0 {
+                let off: u64 = int.widen(int.trailing_zeros(hits))
+                let at = pos + off
+                hits &= int.wrapping_sub(hits, 1)
+                if !in_open {
+                    in_open = true
+                    open_start = at
+                } else if !d.nonempty || at > open_start + 1 {
+                    matches += 1
+                    in_open = false
+                } else {
+                    open_start = at
+                }
+            }
+            pos += 32
+        }
+        while pos < len {
+            if data[pos] == d.open {
+                if !in_open {
+                    in_open = true
+                    open_start = pos
+                } else if !d.nonempty || pos > open_start + 1 {
+                    matches += 1
+                    in_open = false
+                } else {
+                    open_start = pos
+                }
+            }
+            pos += 1
+        }
+        return matches
+    }
+    while len - pos >= 32 {
+        let blk: Simd[u8, 32] = list.lanes(data, pos)
+        let mut opens: u64 = 0
+        let mut closes: u64 = 0
+        if !in_open {
+            opens = simd.bitmask(simd.eq(blk, v_open))
+            if opens == 0 {
+                pos += 32
+                continue
+            }
+            closes = simd.bitmask(simd.eq(blk, v_close))
+        } else {
+            closes = simd.bitmask(simd.eq(blk, v_close))
+            if closes == 0 {
+                pos += 32
+                continue
+            }
+            opens = simd.bitmask(simd.eq(blk, v_open))
+        }
+        loop {
+            if !in_open {
+                if opens == 0 {
+                    break
+                }
+                let o_off: u64 = int.widen(int.trailing_zeros(opens))
+                open_start = pos + o_off
+                in_open = true
+                if o_off == 31 {
+                    break
+                }
+                closes &= 0xFFFFFFFFFFFFFFFFu64 << (o_off + 1)
+            }
+            if closes == 0 {
+                break
+            }
+            let c_off: u64 = int.widen(int.trailing_zeros(closes))
+            let stop = pos + c_off
+            if !d.nonempty || stop > open_start + 1 {
+                matches += 1
+            }
+            in_open = false
+            if c_off == 31 {
+                break
+            }
+            let keep = 0xFFFFFFFFFFFFFFFFu64 << (c_off + 1)
+            opens &= keep
+            closes &= keep
+        }
+        pos += 32
+    }
+    while pos < len {
+        let b = data[pos]
+        if in_open {
+            if b == d.close {
+                if !d.nonempty || pos > open_start + 1 {
+                    matches += 1
+                }
+                in_open = false
+            }
+        } else if b == d.open {
+            in_open = true
+            open_start = pos
+        }
+        pos += 1
+    }
+    matches
+}
+
+fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: String) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let rep = string.as_bytes(replacement)
+    let rep_len = list.len(rep)
+    let mut rep_word: u64 = 0
+    if rep_len <= 8 {
+        for i in 0u64 .. rep_len {
+            let b: u64 = int.widen(rep[i])
+            rep_word |= b << (8 * i)
+        }
+    }
+    let mut stage: Bytes = list.new()
+    let has_stage = len >= 512 && match list.try_reserve(mut stage, 8192) {
+        Ok(()) => true,
+        Error(_) => false,
+    }
+    if has_stage {
+        let _ = list.fill_within(mut stage, 8192, 0u8)
+    }
+    let mut used: u64 = 0
+    let v_open: Simd[u8, 32] = simd.splat(d.open)
+    let v_close: Simd[u8, 32] = simd.splat(d.close)
+    let mut emit_from: u64 = 0
+    let mut in_open = false
+    let mut open_start: u64 = 0
+    let mut pos: u64 = 0
+    if d.bare {
+        while len - pos >= 64 {
+            let blk0: Simd[u8, 32] = list.lanes(data, pos)
+            let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
+            let mut opens = simd.bitmask(simd.eq(blk0, v_open))
+                | (simd.bitmask(simd.eq(blk1, v_open)) << 32)
+            let mut closes = simd.bitmask(simd.eq(blk0, v_close))
+                | (simd.bitmask(simd.eq(blk1, v_close)) << 32)
+            if !in_open && opens == 0 {
+                while closes != 0 {
+                    let off: u64 = int.widen(int.trailing_zeros(closes))
+                    let hit = pos + off
+                    let gap = hit - emit_from
+                    if used > 8112 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if has_stage && gap <= 64 && rep_len <= 8 && len - emit_from >= 64 {
+                        if gap <= 8 {
+                            if gap != 0 {
+                                let w: u64 = list.word_le(data, emit_from)
+                                list.set_word_le(mut stage, used, w)
+                                used += gap
+                            }
+                        } else if gap <= 32 {
+                            let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                            list.set_lanes(mut stage, used, s0)
+                            used += gap
+                        } else {
+                            let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                            let s1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                            list.set_lanes(mut stage, used, s0)
+                            list.set_lanes(mut stage, used + 32, s1)
+                            used += gap
+                        }
+                        if rep_len != 0 {
+                            list.set_word_le(mut stage, used, rep_word)
+                            used += rep_len
+                        }
+                    } else {
+                        if used != 0 {
+                            push_stage(mut out, list.slice(stage, 0, used))
+                            used = 0
+                        }
+                        if gap != 0 {
+                            string.push(mut out, string.slice(s, emit_from, hit))
+                        }
+                        if rep_len != 0 {
+                            string.push(mut out, replacement)
+                        }
+                    }
+                    emit_from = hit + 1
+                    closes &= int.wrapping_sub(closes, 1)
+                }
+            } else if opens != 0 || closes != 0 {
+                while opens != 0 || closes != 0 {
+                    if in_open {
+                        if closes == 0 {
+                            break
+                        }
+                        let c_off: u64 = int.widen(int.trailing_zeros(closes))
+                        if used != 0 {
+                            push_stage(mut out, list.slice(stage, 0, used))
+                            used = 0
+                        }
+                        if emit_from < open_start {
+                            string.push(mut out, string.slice(s, emit_from, open_start))
+                        }
+                        if rep_len != 0 {
+                            string.push(mut out, replacement)
+                        }
+                        emit_from = pos + c_off + 1
+                        in_open = false
+                        if c_off == 63 {
+                            break
+                        }
+                        let keep = 0xFFFFFFFFFFFFFFFFu64 << (c_off + 1)
+                        opens &= keep
+                        closes &= keep
+                    } else {
+                        let o_off: u64 = if opens != 0 {
+                            int.widen(int.trailing_zeros(opens))
+                        } else {
+                            64
+                        }
+                        let c_off: u64 = if closes != 0 {
+                            int.widen(int.trailing_zeros(closes))
+                        } else {
+                            64
+                        }
+                        if c_off < o_off {
+                            let hit = pos + c_off
+                            if used != 0 {
+                                push_stage(mut out, list.slice(stage, 0, used))
+                                used = 0
+                            }
+                            if emit_from < hit {
+                                string.push(mut out, string.slice(s, emit_from, hit))
+                            }
+                            if rep_len != 0 {
+                                string.push(mut out, replacement)
+                            }
+                            emit_from = hit + 1
+                            closes &= int.wrapping_sub(closes, 1)
+                        } else {
+                            in_open = true
+                            open_start = pos + o_off
+                            if o_off == 63 {
+                                break
+                            }
+                            let keep = 0xFFFFFFFFFFFFFFFFu64 << (o_off + 1)
+                            opens &= keep
+                            closes &= keep
+                        }
+                    }
+                }
+            }
+            pos += 64
+        }
+        if used != 0 {
+            push_stage(mut out, list.slice(stage, 0, used))
+        }
+        while pos < len {
+            let b = data[pos]
+            if in_open {
+                if b == d.close {
+                    if emit_from < open_start {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = pos + 1
+                    in_open = false
+                }
+            } else if b == d.close {
+                if emit_from < pos {
+                    string.push(mut out, string.slice(s, emit_from, pos))
+                }
+                if rep_len != 0 {
+                    string.push(mut out, replacement)
+                }
+                emit_from = pos + 1
+            } else if b == d.open {
+                in_open = true
+                open_start = pos
+            }
+            pos += 1
+        }
+        if emit_from < len {
+            string.push(mut out, string.slice(s, emit_from, len))
+        }
+        return
+    }
+    if d.open == d.close {
+        while len - pos >= 64 {
+            let blk0: Simd[u8, 32] = list.lanes(data, pos)
+            let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
+            let mut hits = simd.bitmask(simd.eq(blk0, v_open))
+                | (simd.bitmask(simd.eq(blk1, v_open)) << 32)
+            while hits != 0 {
+                let off: u64 = int.widen(int.trailing_zeros(hits))
+                let at = pos + off
+                hits &= int.wrapping_sub(hits, 1)
+                if !in_open {
+                    in_open = true
+                    open_start = at
+                } else if !d.nonempty || at > open_start + 1 {
+                    let gap = open_start - emit_from
+                    if used > 8112 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if has_stage && gap <= 64 && rep_len <= 8 && len - emit_from >= 64 {
+                        if gap <= 8 {
+                            if gap != 0 {
+                                let w: u64 = list.word_le(data, emit_from)
+                                list.set_word_le(mut stage, used, w)
+                                used += gap
+                            }
+                        } else if gap <= 32 {
+                            let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                            list.set_lanes(mut stage, used, s0)
+                            used += gap
+                        } else {
+                            let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                            let s1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                            list.set_lanes(mut stage, used, s0)
+                            list.set_lanes(mut stage, used + 32, s1)
+                            used += gap
+                        }
+                        if rep_len != 0 {
+                            list.set_word_le(mut stage, used, rep_word)
+                            used += rep_len
+                        }
+                    } else {
+                        if used != 0 {
+                            push_stage(mut out, list.slice(stage, 0, used))
+                            used = 0
+                        }
+                        if gap != 0 {
+                            string.push(mut out, string.slice(s, emit_from, open_start))
+                        }
+                        if rep_len != 0 {
+                            string.push(mut out, replacement)
+                        }
+                    }
+                    emit_from = at + 1
+                    in_open = false
+                } else {
+                    open_start = at
+                }
+            }
+            pos += 64
+        }
+        if used != 0 {
+            push_stage(mut out, list.slice(stage, 0, used))
+        }
+        while pos < len {
+            if data[pos] == d.open {
+                if !in_open {
+                    in_open = true
+                    open_start = pos
+                } else if !d.nonempty || pos > open_start + 1 {
+                    if emit_from < open_start {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = pos + 1
+                    in_open = false
+                } else {
+                    open_start = pos
+                }
+            }
+            pos += 1
+        }
+        if emit_from < len {
+            string.push(mut out, string.slice(s, emit_from, len))
+        }
+        return
+    }
+    while len - pos >= 64 {
+        let blk0: Simd[u8, 32] = list.lanes(data, pos)
+        let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
+        let mut opens: u64 = 0
+        let mut closes: u64 = 0
+        if !in_open {
+            opens = simd.bitmask(simd.eq(blk0, v_open))
+                | (simd.bitmask(simd.eq(blk1, v_open)) << 32)
+            if opens == 0 {
+                pos += 64
+                continue
+            }
+            closes = simd.bitmask(simd.eq(blk0, v_close))
+                | (simd.bitmask(simd.eq(blk1, v_close)) << 32)
+        } else {
+            closes = simd.bitmask(simd.eq(blk0, v_close))
+                | (simd.bitmask(simd.eq(blk1, v_close)) << 32)
+            if closes == 0 {
+                pos += 64
+                continue
+            }
+            opens = simd.bitmask(simd.eq(blk0, v_open))
+                | (simd.bitmask(simd.eq(blk1, v_open)) << 32)
+        }
+        loop {
+            if !in_open {
+                if opens == 0 {
+                    break
+                }
+                let o_off: u64 = int.widen(int.trailing_zeros(opens))
+                open_start = pos + o_off
+                in_open = true
+                if o_off == 63 {
+                    break
+                }
+                closes &= 0xFFFFFFFFFFFFFFFFu64 << (o_off + 1)
+            }
+            if closes == 0 {
+                break
+            }
+            let c_off: u64 = int.widen(int.trailing_zeros(closes))
+            let stop = pos + c_off
+            if !d.nonempty || stop > open_start + 1 {
+                let gap = open_start - emit_from
+                if used > 8112 {
+                    push_stage(mut out, list.slice(stage, 0, used))
+                    used = 0
+                }
+                if has_stage && gap <= 64 && rep_len <= 8 && len - emit_from >= 64 {
+                    if gap <= 8 {
+                        if gap != 0 {
+                            let w: u64 = list.word_le(data, emit_from)
+                            list.set_word_le(mut stage, used, w)
+                            used += gap
+                        }
+                    } else if gap <= 32 {
+                        let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                        list.set_lanes(mut stage, used, s0)
+                        used += gap
+                    } else {
+                        let s0: Simd[u8, 32] = list.lanes(data, emit_from)
+                        let s1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                        list.set_lanes(mut stage, used, s0)
+                        list.set_lanes(mut stage, used + 32, s1)
+                        used += gap
+                    }
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else {
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if gap != 0 {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                }
+                emit_from = stop + 1
+            }
+            in_open = false
+            if c_off == 63 {
+                break
+            }
+            let keep = 0xFFFFFFFFFFFFFFFFu64 << (c_off + 1)
+            opens &= keep
+            closes &= keep
+        }
+        pos += 64
+    }
+    if used != 0 {
+        push_stage(mut out, list.slice(stage, 0, used))
+    }
+    while pos < len {
+        let b = data[pos]
+        if in_open {
+            if b == d.close {
+                if !d.nonempty || pos > open_start + 1 {
+                    if emit_from < open_start {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = pos + 1
+                }
+                in_open = false
+            }
+        } else if b == d.open {
+            in_open = true
+            open_start = pos
+        }
+        pos += 1
+    }
+    if emit_from < len {
+        string.push(mut out, string.slice(s, emit_from, len))
+    }
+}
+
 fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     if p.kind == Memmem {
         return memmem_at(data, table, p, at)
     }
     if p.kind == Teddy {
-        return teddy_at(data, table, p, at)
+        return scan_at(data, table, p, at)
     }
     memchr_at(data, table, p.literals, at)
 }
