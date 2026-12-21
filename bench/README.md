@@ -9,7 +9,9 @@ end or output length) must be the same in every version compared.
 (cd tools/stage && hirsel run . --frozen -- .stage)   # or -- .stage PACKAGE
 cd .stage
 hirsel lock . --package-store ../vendor
-hirsel run bench --frozen --release --package-store ../vendor --grant Clock --grant Stdout
+cd bench
+hirsel build . --frozen --release --package-store ../../vendor --grant Clock --grant Stdout -o regex-bench
+./regex-bench
 ```
 
 [`tools/stage`](../tools/stage/main.hirsel) copies the package's manifest and `.hirsel` files

@@ -81,7 +81,9 @@ package with `examples` and `bench` in a scratch workspace:
 cd .stage
 hirsel lock . --package-store ../vendor
 hirsel check examples --frozen --package-store ../vendor
-hirsel run examples --frozen --package-store ../vendor --grant Stdout
+cd examples
+hirsel build . --frozen --package-store ../../vendor --grant Stdout -o log-parser
+./log-parser
 ```
 
 ## Laws
