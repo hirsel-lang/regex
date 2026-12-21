@@ -156,12 +156,15 @@ fn answers(re: &regex::Regex, text: &str, at: usize, replacement: &str) -> Strin
 }
 
 const OBSERVE: &str = r#"
+fn push_u64(mut out: String, n: u64) {
+    string.push(mut out, "\(n)")
+}
 fn show_span(mut out: String, found: Option[Match]) -> Result[(), Capacity] {
     match found {
         Some(m) => {
-            string.push_u64(mut out, m.start)
+            push_u64(mut out, m.start)
             string.push(mut out, ",")
-            string.push_u64(mut out, m.end)
+            push_u64(mut out, m.end)
             string.push(mut out, ";")
         },
         None => { string.push(mut out, "-;") },
@@ -197,12 +200,12 @@ fn observe(re: Regex, mut c: Cache, s: String, at: u64, replacement: String, mut
         show_groups(mut out, g, group_len(re))?
     }
     string.push(mut out, "|")
-    string.push_u64(mut out, count(re, mut c, s))
+    push_u64(mut out, count(re, mut c, s))
     string.push(mut out, "|")
     string.push(mut out, replace(re, mut c, s, replacement))
     string.push(mut out, "|")
     for piece in split(re, mut c, s) {
-        string.push_u64(mut out, string.byte_len(piece))
+        push_u64(mut out, string.byte_len(piece))
         string.push(mut out, ":")
         string.push(mut out, piece)
         string.push(mut out, ";")
@@ -228,7 +231,7 @@ fn differs(p: String, s: String, at: u64, replacement: String, expected: String)
                 string.push(mut report, "\n  haystack ")
                 string.push(mut report, s)
                 string.push(mut report, "\n  at ")
-                string.push_u64(mut report, at)
+                push_u64(mut report, at)
                 string.push(mut report, "\n  crate    ")
                 string.push(mut report, expected)
                 string.push(mut report, "\n  cache    ")
@@ -239,7 +242,7 @@ fn differs(p: String, s: String, at: u64, replacement: String, expected: String)
         },
         Error(Syntax(e)) => {
             let mut seen = string.from("E")
-            string.push_u64(mut seen, e.at)
+            push_u64(mut seen, e.at)
             if seen != expected {
                 string.push(mut report, "\npattern ")
                 string.push(mut report, p)
