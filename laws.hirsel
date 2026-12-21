@@ -1191,3 +1191,44 @@ fn re2_unicode_properties() -> Result[(), ()] {
             && ucd_points(),
     )
 }
+
+fn nested(open: String, depth: u64) -> String {
+    let mut p = string.new()
+    for _ in 0 .. depth {
+        string.push(mut p, open)
+    }
+    string.push(mut p, "hello")
+    for _ in 0 .. depth {
+        string.push(mut p, ")")
+    }
+    p
+}
+
+/// Test262 S15.10.2.8_A3_T15 and _T16: 200 nested groups around `hello`, under the
+/// 250 nest limit. Capturing gives 201 groups, each the whole of `hello`; non-capturing
+/// gives group 0 alone.
+@test
+pub fn test262_two_hundred_nested_groups() -> Result[(), String] {
+    for (open, want) in [("(", 201u64), ("(?:", 1u64)] {
+        let Ok(re) = new(nested(open, 200)) else {
+            return Error("\(open) x200 refused")
+        }
+        if group_len(re) != want {
+            return Error("\(open) x200: \(group_len(re)) groups")
+        }
+        let mut c = cache(re)
+        let mut g = groups(re)
+        if !captures(re, mut c, "hello", 0, mut g) {
+            return Error("\(open) x200: no match")
+        }
+        for i in 0 .. want {
+            if group(g, i) != Some(Match(start: 0, end: 5)) {
+                return Error("\(open) x200: group \(i)")
+            }
+        }
+        if find(re, mut c, "hello", 0) != Some(Match(start: 0, end: 5)) {
+            return Error("\(open) x200: find")
+        }
+    }
+    Ok(())
+}
