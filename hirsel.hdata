@@ -19,7 +19,21 @@ pkg_v1.Package(
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("ucd", Published(package: "hirsel.ai/unicode", major: 1, root: "sha256:b64dbc605dac8dd89d2ab3cf9b398b8a6745e1923581b0765803a6d80d546676", locator: Registry("https://pkg.hirsel.ai"), authority: [])),
+        (
+            "ucd",
+            Published(
+                package: "hirsel.ai/unicode",
+                major: 1,
+                root: "sha256:d6633a243c2e4e1f909a27902e908cdf4dc73d8e8ab1a3ba8d0a6813e933c188",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/unicode",
+                    rev: "15a2dd48c0bdefc72803aca0ba40c834f2398c19",
+                    reference: None,
+                    dir: None,
+                ),
+                authority: [],
+            ),
+        ),
     ],
     tests: Some(Tests(
         sources: [("laws.hirsel", "regex"), ("corpus.hirsel", "regex")],
