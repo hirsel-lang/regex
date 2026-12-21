@@ -1444,6 +1444,10 @@ fn nested_alt_prefilter_and_replacements() -> Result[(), ()] {
     if levels.pref_plan.kind != Teddy {
         return Error(())
     }
+    let mut lc = cache(levels)
+    if !pike_onepass(levels, mut lc.work, lc.slices.saved, 2 * levels.group_count, "ERROR: 42", 0, 9, levels.anchored) {
+        return Error(())
+    }
     let mut log_text = string.new()
     string.push_repeat(mut log_text, "pad ", 35)
     string.push(mut log_text, "ERROR: 42 ok WARN: 7 ")
@@ -1517,6 +1521,91 @@ fn nested_alt_prefilter_and_replacements() -> Result[(), ()] {
         return Error(())
     }
     if string.slice("zzxcdyzz", g1.start, g1.end) != "cd" {
+        return Error(())
+    }
+    Ok(())
+}
+
+/// One-pass anchored capture fast path agrees with PikeVM on deterministic and ambiguous patterns.
+@test
+fn onepass_and_ambiguous_captures() -> Result[(), ()] {
+    // Ambiguous overlapping splits must bail out to PikeVM and preserve leftmost-first groups.
+    let amb1 = result.unwrap(new("(a|ab)(bc|c)"))
+    let mut c1 = cache(amb1)
+    let mut g1 = groups(amb1)
+    if !captures(amb1, mut c1, "abc", 0, mut g1)
+        || group(g1, 1) != Some(Match(start: 0, end: 1))
+        || group(g1, 2) != Some(Match(start: 1, end: 3)) {
+        return Error(())
+    }
+    let amb2 = result.unwrap(new("(a+)a"))
+    let mut c2 = cache(amb2)
+    let mut g2 = groups(amb2)
+    if !captures(amb2, mut c2, "aaa", 0, mut g2)
+        || group(g2, 1) != Some(Match(start: 0, end: 2)) {
+        return Error(())
+    }
+    let amb3 = result.unwrap(new("(a+?)(a+)"))
+    let mut c3 = cache(amb3)
+    let mut g3 = groups(amb3)
+    if !captures(amb3, mut c3, "aaa", 0, mut g3)
+        || group(g3, 1) != Some(Match(start: 0, end: 1))
+        || group(g3, 2) != Some(Match(start: 1, end: 3)) {
+        return Error(())
+    }
+    // One-pass optional, delimited, lazy-disjoint, and Unicode multi-byte captures.
+    let opt = result.unwrap(new("(a)(b)?"))
+    let mut co = cache(opt)
+    let mut go = groups(opt)
+    if !captures(opt, mut co, "a", 0, mut go)
+        || group(go, 1) != Some(Match(start: 0, end: 1))
+        || group(go, 2) != None {
+        return Error(())
+    }
+    if !captures(opt, mut co, "ab", 0, mut go)
+        || group(go, 1) != Some(Match(start: 0, end: 1))
+        || group(go, 2) != Some(Match(start: 1, end: 2)) {
+        return Error(())
+    }
+    let kv = result.unwrap(new("([a-z]+)=([0-9]+)(?::([a-z]+))?"))
+    let mut ck = cache(kv)
+    let mut gk = groups(kv)
+    let input = "foo=12 bar=34:baz"
+    let mut k = cursor(0)
+    if !next_captures(kv, mut ck, input, mut k, mut gk)
+        || group(gk, 1) != Some(Match(start: 0, end: 3))
+        || group(gk, 2) != Some(Match(start: 4, end: 6))
+        || group(gk, 3) != None {
+        return Error(())
+    }
+    if !next_captures(kv, mut ck, input, mut k, mut gk)
+        || group(gk, 1) != Some(Match(start: 7, end: 10))
+        || group(gk, 2) != Some(Match(start: 11, end: 13))
+        || group(gk, 3) != Some(Match(start: 14, end: 17)) {
+        return Error(())
+    }
+    let uni = result.unwrap(new("(é+):(界+)"))
+    let mut cu = cache(uni)
+    let mut gu = groups(uni)
+    if !captures(uni, mut cu, "xéé:界界y", 0, mut gu)
+        || group(gu, 1) != Some(Match(start: 1, end: 5))
+        || group(gu, 2) != Some(Match(start: 6, end: 12)) {
+        return Error(())
+    }
+    // False-positive prefix immediately preceding a real match must still recover the true start.
+    let levels = result.unwrap(new("(?P<lvl>ERROR|WARN|INFO): ([0-9]+)"))
+    let mut cl = cache(levels)
+    let mut gl = groups(levels)
+    if !captures(levels, mut cl, "ERROR: ERROR: 42", 0, mut gl)
+        || group(gl, 0) != Some(Match(start: 7, end: 16))
+        || group(gl, 1) != Some(Match(start: 7, end: 12))
+        || group(gl, 2) != Some(Match(start: 14, end: 16)) {
+        return Error(())
+    }
+    if !captures(levels, mut cl, "ERROR: foo WARN: 7", 0, mut gl)
+        || group(gl, 0) != Some(Match(start: 11, end: 18))
+        || group(gl, 1) != Some(Match(start: 11, end: 15))
+        || group(gl, 2) != Some(Match(start: 17, end: 18)) {
         return Error(())
     }
     Ok(())

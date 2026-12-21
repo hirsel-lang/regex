@@ -181,26 +181,26 @@ fn dfa_beside(d: DfaLayout, ch: u64) -> u32 {
 }
 
 fn dfa_look(kind: AssertKind, mode: u64, left: u32, right: u32) -> bool {
-    if kind == StartText {
-        return left == DFA_EDGE
-    }
-    if kind == EndText {
-        return right == DFA_EDGE
-    }
-    if kind == StartLine || kind == EndLine {
-        let crlf = (mode & CRLF) != 0
-        let lines = (mode & MULTILINE) != 0
-        if kind == StartLine {
-            return left == DFA_EDGE
+    match kind {
+        StartText => left == DFA_EDGE,
+        EndText => right == DFA_EDGE,
+        StartLine => {
+            let crlf = (mode & CRLF) != 0
+            let lines = (mode & MULTILINE) != 0
+            left == DFA_EDGE
                 || (lines && (left == DFA_LF || (crlf && left == DFA_CR && right != DFA_LF)))
-        }
-        return right == DFA_EDGE
-            || (
-                lines
-                    && ((right == DFA_LF && (!crlf || left != DFA_CR)) || (crlf && right == DFA_CR))
-            )
+        },
+        EndLine => {
+            let crlf = (mode & CRLF) != 0
+            let lines = (mode & MULTILINE) != 0
+            right == DFA_EDGE
+                || (
+                    lines
+                        && ((right == DFA_LF && (!crlf || left != DFA_CR)) || (crlf && right == DFA_CR))
+                )
+        },
+        _ => word_assertion(kind, left == DFA_WORD, right == DFA_WORD),
     }
-    word_assertion(kind, left == DFA_WORD, right == DFA_WORD)
 }
 
 fn dfa_hash_step(hash: u64, word: u32) -> u64 {
@@ -500,40 +500,54 @@ fn dfa_follow(
             }
             work[seen + state] = marks | 1
             let inst = program[state]
-            let op = inst.op
-            if op == SplitOp {
-                work[stack + filled] = inst.b
-                filled += 1
-                state = int.widen(inst.a)
-            } else if op == SaveOp {
-                state = int.widen(inst.b)
-            } else if op == AssertOp
-                && dfa_look(assert_kind(int.widen(inst.a)), int.widen(inst.b), left, right) {
-                state = int.widen(inst.c)
-            } else {
-                if op == MatchOp && valid {
-                    visit.matched = true
-                    if !d.reverse {
-                        return true
+            match inst.op {
+                SplitOp => {
+                    work[stack + filled] = inst.b
+                    filled += 1
+                    state = int.widen(inst.a)
+                },
+                SaveOp => {
+                    state = int.widen(inst.b)
+                },
+                AssertOp => {
+                    if dfa_look(assert_kind(int.widen(inst.a)), int.widen(inst.b), left, right) {
+                        state = int.widen(inst.c)
+                    } else {
+                        break
                     }
-                } else if ch == DFA_INPUT_END {} else if op == ByteOp {
-                    if (inst.a & 255) <= unit && unit <= (inst.a >> 8) {
+                },
+                MatchOp => {
+                    if valid {
+                        visit.matched = true
+                        if !d.reverse {
+                            return true
+                        }
+                    }
+                    break
+                },
+                ByteOp => {
+                    if ch != DFA_INPUT_END && (inst.a & 255) <= unit && unit <= (inst.a >> 8) {
                         visit.len_out = dfa_reach(mut work, d, visit.len_out, inst.b)
                     }
-                } else if op == SparseOp {
-                    let first: u64 = int.widen(inst.a)
-                    for j in first .. (first + int.widen(inst.b)) {
-                        let edge = edges[j]
-                        if edge.lo <= unit && unit <= edge.hi {
-                            visit.len_out = dfa_reach(mut work, d, visit.len_out, edge.target)
-                            // Only a reverse class has edges that overlap.
-                            if !d.reverse {
-                                break
+                    break
+                },
+                SparseOp => {
+                    if ch != DFA_INPUT_END {
+                        let first: u64 = int.widen(inst.a)
+                        for j in first .. (first + int.widen(inst.b)) {
+                            let edge = edges[j]
+                            if edge.lo <= unit && unit <= edge.hi {
+                                visit.len_out = dfa_reach(mut work, d, visit.len_out, edge.target)
+                                // Only a reverse class has edges that overlap.
+                                if !d.reverse {
+                                    break
+                                }
                             }
                         }
                     }
-                }
-                break
+                    break
+                },
+                DeadOp => break,
             }
         }
     }
@@ -707,12 +721,13 @@ type DfaQuery: key {
 type DfaRun: key {
     half: Half,
     stopped_at: u64,
+    hit_at: u64,
 }
 
 // Hands the search to the PikeVM.
 fn dfa_retry(mut work: List[u32], pos: u64) -> DfaRun {
     work[H_FALLBACKS] = int.wrapping_add(work[H_FALLBACKS], 1)
-    DfaRun(half: Retry, stopped_at: pos)
+    DfaRun(half: Retry, stopped_at: pos, hit_at: pos)
 }
 
 // Runs one direction from query.begin to query.limit and reports the last offset a
@@ -764,6 +779,7 @@ fn dfa_search(
     }
     let mut has_match = false
     let mut matched_pos: u64 = 0
+    let mut hit_at = pos
     let mut at_start = skip_enabled && query.entry == re.start
     let mut scanned: u64 = 0
     loop {
@@ -775,6 +791,9 @@ fn dfa_search(
                     break
                 },
                 Some(hit) => {
+                    if !has_match {
+                        hit_at = hit
+                    }
                     if hit != pos {
                         scanned += hit - pos
                         pos = hit
@@ -957,10 +976,10 @@ fn dfa_search(
     } else {
         Missing
     }
-    DfaRun(half, stopped_at: pos)
+    DfaRun(half, stopped_at: pos, hit_at)
 }
 
-fn forward_end(re: Regex, mut c: Cache, s: String, at: u64) -> Half {
+fn forward_run(re: Regex, mut c: Cache, s: String, at: u64) -> DfaRun {
     let d = dfa_layout(re, c, false)
     let q = DfaQuery(
         begin: at,
@@ -969,7 +988,11 @@ fn forward_end(re: Regex, mut c: Cache, s: String, at: u64) -> Half {
         ordinary_entry: true,
         skip_enabled: true,
     )
-    dfa_search(re, re.forward, mut c.work, d, q, s).half
+    dfa_search(re, re.forward, mut c.work, d, q, s)
+}
+
+fn forward_end(re: Regex, mut c: Cache, s: String, at: u64) -> Half {
+    forward_run(re, mut c, s, at).half
 }
 
 fn reverse_start(re: Regex, mut c: Cache, s: String, end: u64, limit: u64) -> Half {
