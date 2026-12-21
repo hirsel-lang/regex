@@ -298,7 +298,10 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
         match dfa_search(re, re.reverse, mut c.work, r, q, s).half {
             Found(start) => {
                 match re.pref_plan.kind {
-                    ReverseSuffix => return Ok(Some(Match(start, end: needle + re.pref_plan.width))),
+                    ReverseSuffix => return Ok(Some(Match(
+                        start,
+                        end: needle + re.pref_plan.width,
+                    ))),
                     _ => {},
                 }
                 let confirm = DfaQuery(
@@ -786,7 +789,16 @@ fn next_search_layouts(
                     found = None
                 } else {
                     let (_, boundary_at) = scalar(s, k.at)
-                    found = search_with_layouts(re, mut c, f, r, s, boundary_at, width, groups_wanted)
+                    found = search_with_layouts(
+                        re,
+                        mut c,
+                        f,
+                        r,
+                        s,
+                        boundary_at,
+                        width,
+                        groups_wanted,
+                    )
                 }
             }
         }
@@ -803,7 +815,14 @@ fn next_search_layouts(
     found
 }
 
-fn search_end_with_layout(re: Regex, mut c: Cache, d: DfaLayout, s: String, at: u64, width: u64) -> Option[u64] {
+fn search_end_with_layout(
+    re: Regex,
+    mut c: Cache,
+    d: DfaLayout,
+    s: String,
+    at: u64,
+    width: u64,
+) -> Option[u64] {
     let q = DfaQuery(
         begin: at,
         limit: width,
@@ -991,16 +1010,9 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
             let r = dfa_layout(re, c, true)
             if reads_groups {
                 let mut g = groups(re)
-                while let Some(span) = next_search_layouts(
-                    re,
-                    mut c,
-                    f,
-                    r,
-                    s,
-                    width,
-                    mut k,
-                    re.group_count,
-                ) {
+                while let Some(
+                    span,
+                ) = next_search_layouts(re, mut c, f, r, s, width, mut k, re.group_count) {
                     publish_groups(re, c, mut g, span)
                     if at < span.start {
                         string.push(mut out, string.slice(s, at, span.start))
