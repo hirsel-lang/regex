@@ -361,10 +361,20 @@ fn main() -> ExitCode {
     }
     std::fs::write(out.join("fuzz.hirsel"), laws).unwrap();
 
+    let store = std::env::current_dir().unwrap().join("vendor");
+    let locked = Command::new(hirsel)
+        .current_dir(out)
+        .args(["lock", "."])
+        .arg("--package-store")
+        .arg(&store)
+        .status()
+        .unwrap();
+    assert!(locked.success(), "hirsel lock failed for the fuzz package");
     let status = Command::new(hirsel)
-        .arg("test")
-        .arg(out)
-        .args(["--all", "--rerun", "--test-timeout", "600", "-j", "4"])
+        .current_dir(out)
+        .args(["test", ".", "--all", "--frozen", "--rerun", "--test-timeout", "600", "-j", "4"])
+        .arg("--package-store")
+        .arg(&store)
         .status()
         .unwrap();
     println!(
