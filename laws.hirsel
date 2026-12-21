@@ -1436,3 +1436,88 @@ fn delimited_simd_boundaries() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// Nested alternations extract prefixes and pre-parsed replacements expand all forms.
+@test
+fn nested_alt_prefilter_and_replacements() -> Result[(), ()] {
+    let levels = result.unwrap(new("(?P<lvl>ERROR|WARN|INFO): ([0-9]+)"))
+    if levels.pref_plan.kind != Teddy {
+        return Error(())
+    }
+    let mut log_text = string.new()
+    string.push_repeat(mut log_text, "pad ", 35)
+    string.push(mut log_text, "ERROR: 42 ok WARN: 7 ")
+    string.push_repeat(mut log_text, "z", 40)
+    string.push(mut log_text, "INFO: 1003 tail")
+    let mut c = cache(levels)
+    if count(levels, mut c, log_text) != 3 {
+        return Error(())
+    }
+    let mut g = groups(levels)
+    let mut k = cursor(0)
+    let mut hits: u64 = 0
+    while next_captures(levels, mut c, log_text, mut k, mut g) {
+        let Some(m1) = group(g, 1) else {
+            return Error(())
+        }
+        let Some(m2) = group(g, 2) else {
+            return Error(())
+        }
+        if hits == 0
+            && (string.slice(log_text, m1.start, m1.end) != "ERROR"
+                || string.slice(log_text, m2.start, m2.end) != "42") {
+            return Error(())
+        }
+        if hits == 1
+            && (string.slice(log_text, m1.start, m1.end) != "WARN"
+                || string.slice(log_text, m2.start, m2.end) != "7") {
+            return Error(())
+        }
+        if hits == 2
+            && (string.slice(log_text, m1.start, m1.end) != "INFO"
+                || string.slice(log_text, m2.start, m2.end) != "1003") {
+            return Error(())
+        }
+        hits += 1
+    }
+    if hits != 3 {
+        return Error(())
+    }
+    let sample = "x ERROR: 42 y WARN: 7 z"
+    if replace(levels, mut c, sample, "[$0]") != "x [ERROR: 42] y [WARN: 7] z" {
+        return Error(())
+    }
+    if replace(levels, mut c, sample, "$$:${lvl}=${2}:$99:$!") != "x $:ERROR=42::$! y $:WARN=7::$! z" {
+        return Error(())
+    }
+    if replace(levels, mut c, sample, "$1$") != "x ERROR$ y WARN$ z" {
+        return Error(())
+    }
+    let empty_arm = result.unwrap(new("(a|)b"))
+    let mut ec = cache(empty_arm)
+    if count(empty_arm, mut ec, "xxabxxbxx") != 2 {
+        return Error(())
+    }
+    let nullable = result.unwrap(new("(a|)"))
+    if nullable.pref_plan.kind != NoPrefilter {
+        return Error(())
+    }
+    let scoped_ci = result.unwrap(new("(?i:ab|cd)x"))
+    let mut sc = cache(scoped_ci)
+    if count(scoped_ci, mut sc, "ABx cdX cdx abx") != 3 {
+        return Error(())
+    }
+    let cap_exact = result.unwrap(new("x(ab|cd)y"))
+    let mut cc = cache(cap_exact)
+    let mut cg = groups(cap_exact)
+    if !captures(cap_exact, mut cc, "zzxcdyzz", 0, mut cg) {
+        return Error(())
+    }
+    let Some(g1) = group(cg, 1) else {
+        return Error(())
+    }
+    if string.slice("zzxcdyzz", g1.start, g1.end) != "cd" {
+        return Error(())
+    }
+    Ok(())
+}
