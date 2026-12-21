@@ -1,0 +1,60 @@
+// Stage a workspace in DEST with the regex package (this checkout, or PACKAGE) as member
+// `regex` beside `examples` and `bench`, because a Path dependency must name a workspace
+// member. Paths are relative to the repository root. Run from this directory:
+// hirsel run . --frozen -- DEST [PACKAGE]
+
+const WORKSPACE: String = "pkg_v1.Workspace(members: [\"regex\", \"examples\", \"bench\"])\n"
+
+/// Copy the manifest and the top-level .hirsel files of `from` into DEST/`to`.
+fn stage(root: Dir, from: String, dest: String, to: String) -> Result[u64, String] waits {
+    let source = if from == "." {
+        root
+    } else {
+        std.dir.narrow(root, from) ?=> |_| "cannot open \(from)"
+    }
+    let target = std.dir.create_dir_all(root, "\(dest)/\(to)") ?=> |_| "cannot create \(dest)/\(to)"
+    let mut entries: List[std.dir.Entry] = list.new()
+    std.dir.list(source, mut entries, None) ?=> |_| "cannot list \(from)"
+    let mut copied: u64 = 0
+    for e in entries {
+        if !string.ends_with(e.name, ".hirsel") && e.name != "hirsel.hdata" {
+            continue
+        }
+        let mut body: Bytes = list.new()
+        std.file.read(source, mut body, e.name) ?=> |_| "cannot read \(from)/\(e.name)"
+        std.file.replace(target, e.name, body) ?=> |_| "cannot write \(dest)/\(to)/\(e.name)"
+        copied += 1
+    }
+    if copied == 0 {
+        return Error("\(from) has no package files")
+    }
+    Ok(copied)
+}
+
+fn run(root: Dir, dest: String, package: String) -> Result[(), String] waits {
+    stage(root, package, dest, "regex")?
+    stage(root, "examples", dest, "examples")?
+    stage(root, "bench", dest, "bench")?
+    let top = std.dir.narrow(root, dest) ?=> |_| "cannot open \(dest)"
+    std.file.replace(top, "hirsel.hdata", string.as_bytes(WORKSPACE))
+        ?=> |_| "cannot write \(dest)/hirsel.hdata"
+    Ok(())
+}
+
+pub fn main(argv: Args, root: Dir, err: Stderr) -> Result[(), Exit] waits {
+    let n = args.len(argv)
+    if n < 1 || n > 2 {
+        let _ = stderr.write_line(err, "usage: stage DEST [PACKAGE]")
+        return Error(Exit(status: 2))
+    }
+    let dest = clone(option.unwrap(args.get(argv, 0)))
+    let package = match args.get(argv, 1) {
+        Some(p) => clone(p),
+        None => string.from("."),
+    }
+    if let Error(why) = run(root, dest, package) {
+        let _ = stderr.write_line(err, why)
+        return Error(Exit(status: 1))
+    }
+    Ok(())
+}

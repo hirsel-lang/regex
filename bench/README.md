@@ -6,14 +6,17 @@ read from `host.mono_ns`. The search answer printed next to each time (match cou
 end or output length) must be the same in every version compared.
 
 ```sh
-bench/run.sh "$(command -v hirsel)"                  # this checkout
-bench/run.sh "$(command -v hirsel)" /tmp/regex-1.x   # another checkout of the package
+(cd tools/stage && hirsel run . --frozen -- .stage)   # or -- .stage PACKAGE
+cd .stage
+hirsel lock . --package-store ../vendor
+hirsel run bench --frozen --release --package-store ../vendor --grant Clock --grant Stdout
 ```
 
-`run.sh` copies the package's tracked files and the bench into a scratch workspace under
-`$TMPDIR`, because a `Path` dependency must name a workspace member, and runs
-`hirsel run --release`. For a 1.x checkout it rewrites the two calls 2.0.0 changed:
-`hirsel.ai/regex@1` and `regex.cache(re, 262144)`.
+[`tools/stage`](../tools/stage/main.hirsel) copies the package's manifest and `.hirsel` files
+(from this checkout, or from PACKAGE, another checkout under the repository root such as
+a `git worktree`) into a scratch workspace beside the bench, because a `Path` dependency
+must name a workspace member. Paths are relative to the repository root. The 1.0.0
+figures below came from a checkout that predates `hirsel.hdata`.
 
 | # | Workload | Pattern | Text |
 |---|---|---|---|

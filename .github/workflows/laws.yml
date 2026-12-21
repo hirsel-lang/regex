@@ -21,7 +21,12 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
       package-store: vendor
-      checks: examples/run.sh check
+      checks: |
+        (cd tools/stage && hirsel run . --frozen -- .stage)
+        cd .stage
+        hirsel lock . --package-store ../vendor
+        hirsel check examples --frozen --package-store ../vendor
+        hirsel check bench --frozen --package-store ../vendor
       required: |
         hirsel.ai/regex@2/regex/re2_unicode_properties
         hirsel.ai/regex@2/regex/re2_unicode_tables_agree_with_char

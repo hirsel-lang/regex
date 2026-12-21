@@ -7,6 +7,6 @@ pkg_v1.Package(
     sources: [("regex_bench.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("regex", Path(package: "hirsel.ai/regex", major: 2, path: "..", authority: [])),
+        ("regex", Path(package: "hirsel.ai/regex", major: 2, path: "../regex", authority: [])),
     ],
 )

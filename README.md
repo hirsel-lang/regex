@@ -71,9 +71,18 @@ call and loop inside the package takes a step, and a warm cache saves steps. See
 
 ## Example
 
-[Run the log parser](examples/log_parser.hirsel) with `examples/run.sh`. It counts log
-matches for request categories and flags sensitive query parameters without printing
-their values.
+[The log parser](examples/log_parser.hirsel) counts log matches for request categories
+and flags sensitive query parameters without printing their values. A `Path` dependency
+must name a workspace member, so [`tools/stage`](tools/stage/main.hirsel) stages this
+package with `examples` and `bench` in a scratch workspace:
+
+```sh
+(cd tools/stage && hirsel run . --frozen -- .stage)
+cd .stage
+hirsel lock . --package-store ../vendor
+hirsel check examples --frozen --package-store ../vendor
+hirsel run examples --frozen --package-store ../vendor --grant Stdout
+```
 
 ## Laws
 
