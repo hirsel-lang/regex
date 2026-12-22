@@ -1,0 +1,28 @@
+// Compares this package with every row of an RE2 search log: re2 LOG, inside the directory
+// granted as `logs`.
+pub fn main(argv: Args, out: Stdout, err: Stderr, logs: Dir) -> Result[(), Exit] waits {
+    let Some(name) = args.get(argv, 0) else {
+        let _ = stderr.write_line(err, "usage: re2 LOG")
+        return Error(Exit(status: 2))
+    }
+    let mut raw: Bytes = list.new()
+    if let Error(_) = std.file.read(logs, mut raw, name) {
+        let _ = stderr.write_line(err, "cannot read \(name)")
+        return Error(Exit(status: 1))
+    }
+    let Ok(log) = string.from_utf8(take raw) else {
+        let _ = stderr.write_line(err, "\(name) is not UTF-8")
+        return Error(Exit(status: 1))
+    }
+    let report = re2_log.check(log)
+    for failure in report.failures {
+        let _ = stderr.write_line(err, failure)
+    }
+    let _ = stdout.write(
+        out, "\(report.patterns) patterns, \(report.rows) rows checked, \(report.skipped) skipped\n",
+    )
+    if list.len(report.failures) != 0 || report.rows == 0 {
+        return Error(Exit(status: 1))
+    }
+    Ok(())
+}

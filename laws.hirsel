@@ -1627,7 +1627,8 @@ fn onepass_and_ambiguous_captures() -> Result[(), ()] {
 }
 
 /// RE-4. The rows of the Rust crate's `tests/replace.rs` that replace-all semantics and a
-/// `$` template can state, each with the crate's expected string.
+/// `$` template can state, then the global rows of RE2's `Replace` test, each with its
+/// upstream expected string.
 @test
 fn upstream_replace() -> Result[(), String] {
     let rows = [
@@ -1650,13 +1651,36 @@ fn upstream_replace() -> Result[(), String] {
         ("match_at_start_replace_with_empty", "foo", "foobar", "", "bar"),
         ("single_empty_match", "^", "bar", "foo", "foobar"),
         ("capture_longest_possible_name", "(.)", "b", "${1}a $1a", "ba "),
+        (
+            "re2_pig_latin",
+            "(qu|[b-df-hj-np-tv-z]*)([a-z]+)",
+            "the quick brown fox jumps over the lazy dogs.",
+            "${2}${1}ay",
+            "ethay ickquay ownbray oxfay umpsjay overay ethay azylay ogsday.",
+        ),
+        (
+            "re2_whole",
+            "\\w+",
+            "abcd.efghi@google.com",
+            "$0-NOSPAM",
+            "abcd-NOSPAM.efghi-NOSPAM@google-NOSPAM.com-NOSPAM",
+        ),
+        ("re2_start", "^", "foo", "(START)", "(START)foo"),
+        ("re2_start_empty", "^", "", "(START)", "(START)"),
+        ("re2_end_empty", "$", "", "(END)", "(END)"),
+        ("re2_alternate", "b", "ababababab", "bb", "abbabbabbabbabb"),
+        ("re2_adjacent", "b", "bbbbbb", "bb", "bbbbbbbbbbbb"),
+        ("re2_run", "b+", "bbbbbb", "bb", "bb"),
+        ("re2_star_run", "b*", "bbbbbb", "bb", "bb"),
+        ("re2_star_empty", "b*", "aaaaa", "bb", "bbabbabbabbabbabb"),
+        ("re2_newline", "a.*a", "aba\naba", "($0)", "(aba)\n(aba)"),
     ]
     for (name, pattern, text, template, expected) in rows {
         let re = result.unwrap(new(pattern))
         let mut c = cache(re)
         let got = replace(re, mut c, text, template)
         if got != expected {
-            return Error("{name}: {got}")
+            return Error("\(name): \(got)")
         }
     }
     Ok(())
@@ -1696,4 +1720,48 @@ fn foreign_groups(stepping: bool) -> bool {
     } else {
         captures(re, mut c, "a", 0, mut g)
     }
+}
+
+fn refusal(pattern: String) -> Option[SyntaxError] {
+    match new(pattern) {
+        Error(Syntax(e)) => Some(e),
+        _ => None,
+    }
+}
+
+/// RE-7. Compiling named groups and expanding a template take steps linear in their text.
+@test
+fn re7_names_and_templates_are_linear() -> Result[(), String] {
+    let mut named = string.new()
+    for i in 0u64 .. 8000 {
+        string.push(mut named, "(?<n\(i)>a)")
+    }
+    let compiled = bound steps 200 * string.byte_len(named) {
+        match new(named) {
+            Ok(re) => group_index(re, "n7999"),
+            Error(_) => None,
+        }
+    }
+    if result.unwrap_or(compiled, None) != Some(8000) {
+        return Error(string.from("8000 named groups"))
+    }
+    string.push(mut named, "(?<n0>a)")
+    if refusal(named)
+        != Some(SyntaxError(at: string.byte_len(named) - 5, kind: GroupNameDuplicate)) {
+        return Error(string.from("a duplicate after 8000 names"))
+    }
+    let mut template = string.new()
+    string.push_repeat(mut template, "${", 20000)
+    let expanded = bound steps 40 * string.byte_len(template) {
+        let re = result.unwrap(new("a"))
+        let mut c = cache(re)
+        replace(re, mut c, "a", template)
+    }
+    match expanded {
+        Ok(got) => if got != template {
+            return Error(string.from("unclosed references are literal"))
+        },
+        Error(_) => return Error(string.from("20000 unclosed references")),
+    }
+    Ok(())
 }

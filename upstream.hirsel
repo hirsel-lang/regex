@@ -49,27 +49,32 @@ fn upstream_observe(re: Regex, row: UpstreamRow, budget: u64) -> String {
     out
 }
 
+fn searched_as_upstream(row: UpstreamRow) -> Result[(), String] {
+    let re = match new(row.pattern) {
+        Ok(re) => re,
+        Error(_) => return Error("\(row.file)/\(row.name): refused \(row.pattern)"),
+    }
+    if row.groups != 0 && group_len(re) != row.groups {
+        return Error("\(row.file)/\(row.name): \(group_len(re)) groups, upstream \(row.groups)")
+    }
+    for budget in [1048576u64, 0u64] {
+        let seen = upstream_observe(re, row, budget)
+        if seen != row.expected {
+            return Error(
+                "\(row.file)/\(row.name) budget \(budget): got \(seen) want \(row.expected)",
+            )
+        }
+    }
+    Ok(())
+}
+
 fn upstream_file_matches(file: String) -> Result[(), String] {
     let mut checked: u64 = 0
     for row in upstream_rows() {
         if row.file != file {
             continue
         }
-        let re = match new(row.pattern) {
-            Ok(re) => re,
-            Error(_) => return Error("\(row.file)/\(row.name): refused \(row.pattern)"),
-        }
-        if row.groups != 0 && group_len(re) != row.groups {
-            return Error("\(row.file)/\(row.name): \(group_len(re)) groups, upstream \(row.groups)")
-        }
-        for budget in [1048576u64, 0u64] {
-            let seen = upstream_observe(re, row, budget)
-            if seen != row.expected {
-                return Error(
-                    "\(row.file)/\(row.name) budget \(budget): got \(seen) want \(row.expected)",
-                )
-            }
-        }
+        searched_as_upstream(row)?
         checked += 1
     }
     for f in upstream_files() {

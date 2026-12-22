@@ -1,0 +1,223 @@
+// The rows of golang/go 203c30e5a71d9c7be4c271af79364a1120c6c541 src/regexp/find_test.go,
+// and the pattern verdicts of its all_test.go and of google/re2
+// f8d59480c652c6ced3de7de5a54f43769c6feb1a. tools/README.md lists what is left out.
+fn go_find_rows() -> List[UpstreamRow] {
+    let rows = [
+        ("0", "", "", 0u64, 1u64, "0,0;"),
+        ("1", "^abcdefg", "abcdefg", 0u64, 1u64, "0,7;"),
+        ("2", "a+", "baaab", 0u64, 1u64, "1,4;"),
+        ("3", "a", "bababaab", 0u64, 1u64, "1,2;3,4;5,6;6,7;"),
+        ("5", "a", "bababaab", 1u64, 1u64, "1,2;"),
+        ("6", "a", "bababaab", 2u64, 1u64, "1,2;3,4;"),
+        ("7", "a", "bababaab", 3u64, 1u64, "1,2;3,4;5,6;"),
+        ("8", "a", "bababaab", 4u64, 1u64, "1,2;3,4;5,6;6,7;"),
+        ("9", "a", "bababaab", 5u64, 1u64, "1,2;3,4;5,6;6,7;"),
+        ("10", "abcd..", "abcdef", 0u64, 1u64, "0,6;"),
+        ("11", "a", "a", 0u64, 1u64, "0,1;"),
+        ("12", "x", "y", 0u64, 0u64, ""),
+        ("13", "b", "abc", 0u64, 1u64, "1,2;"),
+        ("14", ".", "a", 0u64, 1u64, "0,1;"),
+        ("15", ".*", "abcdef", 0u64, 1u64, "0,6;"),
+        ("16", "^", "abcde", 0u64, 1u64, "0,0;"),
+        ("17", "$", "abcde", 0u64, 1u64, "5,5;"),
+        ("18", "^abcd$", "abcd", 0u64, 1u64, "0,4;"),
+        ("19", "^bcd'", "abcdef", 0u64, 0u64, ""),
+        ("20", "^abcd$", "abcde", 0u64, 0u64, ""),
+        ("21", "a+", "baaab", 0u64, 1u64, "1,4;"),
+        ("22", "a*", "baaab", 0u64, 1u64, "0,0;1,4;5,5;"),
+        ("23", "[a-z]+", "abcd", 0u64, 1u64, "0,4;"),
+        ("24", "[^a-z]+", "ab1234cd", 0u64, 1u64, "2,6;"),
+        ("25", "[a\\-\\]z]+", "az]-bcz", 0u64, 1u64, "0,4;6,7;"),
+        ("26", "[^\\n]+", "abcd\n", 0u64, 1u64, "0,4;"),
+        ("27", "[日本語]+", "日本語日本語", 0u64, 1u64, "0,18;"),
+        ("28", "日本語+", "日本語", 0u64, 1u64, "0,9;"),
+        ("29", "日本語+", "日本語語語語", 0u64, 1u64, "0,18;"),
+        ("30", "()", "", 0u64, 2u64, "0,0/0,0;"),
+        ("31", "(a)", "a", 0u64, 2u64, "0,1/0,1;"),
+        ("32", "(.)(.)", "日a", 0u64, 3u64, "0,4/0,3/3,4;"),
+        ("33", "(.*)", "", 0u64, 2u64, "0,0/0,0;"),
+        ("34", "(.*)", "abcd", 0u64, 2u64, "0,4/0,4;"),
+        ("35", "(..)(..)", "abcd", 0u64, 3u64, "0,4/0,2/2,4;"),
+        ("36", "(([^xyz]*)(d))", "abcd", 0u64, 4u64, "0,4/0,4/0,3/3,4;"),
+        ("37", "((a|b|c)*(d))", "abcd", 0u64, 4u64, "0,4/0,4/2,3/3,4;"),
+        ("38", "(((a|b|c)*)(d))", "abcd", 0u64, 5u64, "0,4/0,4/0,3/2,3/3,4;"),
+        ("39", "\\a\\f\\n\\r\\t\\v", "\u{7}\u{c}\n\r\t\u{b}", 0u64, 1u64, "0,6;"),
+        ("40", "[\\a\\f\\n\\r\\t\\v]+", "\u{7}\u{c}\n\r\t\u{b}", 0u64, 1u64, "0,6;"),
+        ("41", "a*(|(b))c*", "aacc", 0u64, 3u64, "0,4/2,2/-;"),
+        ("42", "(.*).*", "ab", 0u64, 2u64, "0,2/0,2;"),
+        ("43", "[.]", ".", 0u64, 1u64, "0,1;"),
+        ("44", "/$", "/abc/", 0u64, 1u64, "4,5;"),
+        ("45", "/$", "/abc", 0u64, 0u64, ""),
+        ("46", ".", "abc", 0u64, 1u64, "0,1;1,2;2,3;"),
+        ("47", "(.)", "abc", 0u64, 2u64, "0,1/0,1;1,2/1,2;2,3/2,3;"),
+        ("48", ".(.)", "abcd", 0u64, 2u64, "0,2/1,2;2,4/3,4;"),
+        ("49", "ab*", "abbaab", 0u64, 1u64, "0,3;3,4;4,6;"),
+        ("50", "a(b*)", "abbaab", 0u64, 2u64, "0,3/1,3;3,4/4,4;4,6/5,6;"),
+        ("51", "ab$", "cab", 0u64, 1u64, "1,3;"),
+        ("52", "axxb$", "axxcb", 0u64, 0u64, ""),
+        ("53", "data", "daXY data", 0u64, 1u64, "5,9;"),
+        ("54", "da(.)a$", "daXY data", 0u64, 2u64, "5,9/7,8;"),
+        ("55", "zx+", "zzx", 0u64, 1u64, "1,3;"),
+        ("56", "ab$", "abcab", 0u64, 1u64, "3,5;"),
+        ("57", "(aa)*$", "a", 0u64, 2u64, "1,1/-;"),
+        ("58", "(?:.|(?:.a))", "", 0u64, 0u64, ""),
+        ("59", "(?:A(?:A|a))", "Aa", 0u64, 1u64, "0,2;"),
+        ("60", "(?:A|(?:A|a))", "a", 0u64, 1u64, "0,1;"),
+        ("61", "(a){0}", "", 0u64, 1u64, "0,0;"),
+        ("62", "(?-s)(?:(?:^).)", "\n", 0u64, 0u64, ""),
+        ("63", "(?s)(?:(?:^).)", "\n", 0u64, 1u64, "0,1;"),
+        ("64", "(?:(?:^).)", "\n", 0u64, 0u64, ""),
+        ("65", "\\b", "x", 0u64, 1u64, "0,0;1,1;"),
+        ("66", "\\b", "xx", 0u64, 1u64, "0,0;2,2;"),
+        ("67", "\\b", "x y", 0u64, 1u64, "0,0;1,1;2,2;3,3;"),
+        ("68", "\\b", "xx yy", 0u64, 1u64, "0,0;2,2;3,3;5,5;"),
+        ("69", "\\B", "x", 0u64, 0u64, ""),
+        ("70", "\\B", "xx", 0u64, 1u64, "1,1;"),
+        ("71", "\\B", "x y", 0u64, 0u64, ""),
+        ("72", "\\B", "xx yy", 0u64, 1u64, "1,1;4,4;"),
+        ("73", "(|a)*", "aa", 0u64, 2u64, "0,0/0,0;1,1/1,1;2,2/2,2;"),
+        ("74", "0A|0[aA]", "0a", 0u64, 1u64, "0,2;"),
+        ("75", "0[aA]|0A", "0a", 0u64, 1u64, "0,2;"),
+        ("76", "[^\\S\\s]", "abcd", 0u64, 0u64, ""),
+        ("77", "[^\\S[:space:]]", "abcd", 0u64, 0u64, ""),
+        ("78", "[^\\D\\d]", "abcd", 0u64, 0u64, ""),
+        ("79", "[^\\D[:digit:]]", "abcd", 0u64, 0u64, ""),
+        ("80", "(?i)\\W", "x", 0u64, 0u64, ""),
+        ("81", "(?i)\\W", "k", 0u64, 0u64, ""),
+        ("82", "(?i)\\W", "s", 0u64, 0u64, ""),
+        ("85", "\\`", "`", 0u64, 1u64, "0,1;"),
+        ("86", "[\\`]+", "`", 0u64, 1u64, "0,1;"),
+        (
+            "93",
+            ".",
+            "qwertyuiopasdfghjklzxcvbnm1234567890",
+            0u64,
+            1u64,
+            "0,1;1,2;2,3;3,4;4,5;5,6;6,7;7,8;8,9;9,10;10,11;11,12;12,13;13,14;14,15;15,16;16,17;17,18;18,19;19,20;20,21;21,22;22,23;23,24;24,25;25,26;26,27;27,28;28,29;29,30;30,31;31,32;32,33;33,34;34,35;35,36;",
+        ),
+    ]
+    let mut out: List[UpstreamRow] = list.new()
+    for (name, pattern, haystack, limit, groups, expected) in rows {
+        list.push(
+            mut out,
+            UpstreamRow(
+                file: string.from("go/find_test"),
+                name: string.from(name),
+                pattern: string.from(pattern),
+                haystack: string.from(haystack),
+                at: 0,
+                anchored: false,
+                limit,
+                groups,
+                expected: string.from(expected),
+            ),
+        )
+    }
+    out
+}
+
+/// RE-3, RE-4. Go's find-all table with every group.
+@test
+fn go_find_tests() -> Result[(), String] {
+    for row in go_find_rows() {
+        searched_as_upstream(row)?
+    }
+    Ok(())
+}
+
+/// RE-2. Patterns that RE2 or Go refuses, and that this package refuses as well.
+@test
+fn re2_and_go_refusals_do_not_compile() -> Result[(), String] {
+    let mut letters = string.new()
+    string.push_repeat(mut letters, "\\pL", 1000)
+    let patterns: List[
+        String,
+    ] = [
+        "(",
+        ")",
+        "(a",
+        "(a|b|",
+        "(a|b",
+        "[a-z",
+        "([a-z)",
+        "(?P<name>a",
+        "(?P<name>",
+        "(?P<name",
+        "(?P<x y>a)",
+        "(?P<>a)",
+        "(?<name>a",
+        "(?<name>",
+        "(?<name",
+        "(?<x y>a)",
+        "(?<>a)",
+        "[a-Z]",
+        "(?i)[a-Z]",
+        "\\Q\\E*",
+        "ab\\αcd",
+        "ef\\x☺01",
+        "gh\\x1☺01",
+        "ij\\x1",
+        "kl\\x",
+        "uv\\x{0000☺}",
+        "wx\\p{ABC",
+        "yz(?smiUX:abc)",
+        "aa(?sm☺i",
+        "bb[abc",
+        "abc(def",
+        "abc)def",
+        "*",
+        "+",
+        "?",
+        "(abc",
+        "abc)",
+        "x[a-z",
+        "[z-a]",
+        "abc\\",
+        "\\x",
+        letters,
+    ]
+    for pattern in patterns {
+        if let Ok(_) = new(pattern) {
+            return Error(
+                "compiled \(string.slice(pattern, 0, order.min(string.byte_len(pattern), 40)))",
+            )
+        }
+    }
+    Ok(())
+}
+
+/// RE-2, RE-8. Patterns that RE2 or Go refuses for a nested operator or a repeat count.
+/// This package follows the crate: the operators nest, and only the compiled size is
+/// limited.
+@test
+fn re2_and_go_refusals_the_crate_accepts() -> Result[(), String] {
+    let rows: List[
+        (String, String, String),
+    ] = [
+        ("a++", "aaa", "0,3;"),
+        ("a**", "aaa", "0,3;"),
+        ("a*+", "aaa", "0,3;"),
+        ("a?*", "aaa", "0,3;"),
+        ("a+*", "aaa", "0,3;"),
+        ("a{1}*", "aaa", "0,3;"),
+        ("x{1001}", "xxx", ""),
+        ("a{100000}", "aaa", ""),
+        ("a{100000,}", "aaa", ""),
+        ("((((((((((x{2}){2}){2}){2}){2}){2}){2}){2}){2}){2})", "xxx", ""),
+        ("(((x{7}){11}){13})", "xxx", ""),
+    ]
+    for (pattern, haystack, expected) in rows {
+        searched_as_upstream(UpstreamRow(
+            file: string.from("nested"),
+            name: string.from(pattern),
+            pattern: string.from(pattern),
+            haystack: string.from(haystack),
+            at: 0,
+            anchored: false,
+            limit: 0,
+            groups: 0,
+            expected: string.from(expected),
+        ))?
+    }
+    Ok(())
+}

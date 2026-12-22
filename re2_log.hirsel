@@ -1,0 +1,339 @@
+// RE2's search log format: blocks of quoted `strings`, then quoted `regexps`, each
+// followed by one row per string. A row's columns are the full match, the leftmost-first
+// match, and their leftmost-longest forms. This package is leftmost-first, so only the
+// first two columns apply. tools/README.md names every other difference.
+pub type Report {
+    patterns: u64,
+    rows: u64,
+    skipped: u64,
+    failures: List[String],
+}
+
+const KEPT_FAILURES: u64 = 40
+
+type Compiled {
+    whole: regex.Regex,
+    partial: regex.Regex,
+    whole_cache: regex.Cache,
+    partial_cache: regex.Cache,
+    whole_groups: regex.Groups,
+    partial_groups: regex.Groups,
+}
+
+fn hex_value(b: u8) -> Option[u32] {
+    match b {
+        b'0' ..= b'9' => Some(int.widen(b - b'0')),
+        b'a' ..= b'f' => Some(int.widen(b - b'a' + 10)),
+        b'A' ..= b'F' => Some(int.widen(b - b'A' + 10)),
+        _ => None,
+    }
+}
+
+/// The value of a C-quoted line, or None when it is malformed or holds a raw byte.
+fn unquote(line: String) -> Option[String] {
+    let b = string.as_bytes(line)
+    let n = list.len(b)
+    if n < 2 || b[0] != b'"' || b[n - 1] != b'"' {
+        return None
+    }
+    let mut out = string.new()
+    let mut at: u64 = 1
+    let mut plain: u64 = 1
+    while at < n - 1 {
+        if b[at] != b'\\' {
+            at += 1
+            continue
+        }
+        string.push(mut out, string.slice(line, plain, at))
+        at += 2
+        if at > n - 1 {
+            return None
+        }
+        match b[at - 1] {
+            b'n' => string.push(mut out, "\n"),
+            b't' => string.push(mut out, "\t"),
+            b'r' => string.push(mut out, "\r"),
+            b'\\' => string.push(mut out, "\\"),
+            b'"' => string.push(mut out, "\""),
+            b'x' => {
+                if at + 2 > n - 1 {
+                    return None
+                }
+                let value = hex_value(b[at])? * 16 + hex_value(b[at + 1])?
+                if value > 127 {
+                    return None
+                }
+                string.push_char(mut out, char.from_u32(value)?)
+                at += 2
+            },
+            _ => return None,
+        }
+        plain = at
+    }
+    string.push(mut out, string.slice(line, plain, n - 1))
+    Some(take out)
+}
+
+/// RE2's Perl classes and word boundaries are ASCII, and it writes a negated property as
+/// `\p{^X}`. Spell both in this package's syntax.
+fn translate(pattern: String) -> String {
+    let b = string.as_bytes(pattern)
+    let n = list.len(b)
+    let mut out = string.new()
+    let mut at: u64 = 0
+    let mut plain: u64 = 0
+    while at + 1 < n {
+        if b[at] != b'\\' {
+            at += 1
+            continue
+        }
+        let spelled = match b[at + 1] {
+            b'd' => "[0-9]",
+            b'D' => "[^0-9]",
+            b's' => "[\\t\\n\\f\\r ]",
+            b'S' => "[^\\t\\n\\f\\r ]",
+            b'w' => "[0-9A-Za-z_]",
+            b'W' => "[^0-9A-Za-z_]",
+            b'b' => "(?-u:\\b)",
+            b'p' => if string.starts_with(string.slice(pattern, at + 2, n), "{^") {
+                "\\P{"
+            } else {
+                ""
+            },
+            b'P' => if string.starts_with(string.slice(pattern, at + 2, n), "{^") {
+                "\\p{"
+            } else {
+                ""
+            },
+            _ => "",
+        }
+        if spelled == "" {
+            at += 2
+            continue
+        }
+        string.push(mut out, string.slice(pattern, plain, at))
+        string.push(mut out, spelled)
+        at += if b[at + 1] == b'p' || b[at + 1] == b'P' {
+            4
+        } else {
+            2
+        }
+        plain = at
+    }
+    string.push(mut out, string.slice(pattern, plain, n))
+    out
+}
+
+/// `\C` matches one byte, which could split a scalar, and `\141` is an octal escape,
+/// which this package refuses because other engines read it as a back-reference.
+fn refused(pattern: String) -> bool {
+    let b = string.as_bytes(pattern)
+    let mut at: u64 = 0
+    while at + 1 < list.len(b) {
+        if b[at] == b'\\' {
+            if b[at + 1] == b'C' || b[at + 1] >= b'0' && b[at + 1] <= b'9' {
+                return true
+            }
+            at += 1
+        }
+        at += 1
+    }
+    false
+}
+
+fn compile(pattern: String) -> Option[Compiled] {
+    let Ok(partial) = regex.new(pattern) else {
+        return None
+    }
+    let Ok(whole) = regex.new("\\A(?:\(pattern))\\z") else {
+        return None
+    }
+    let whole_cache = regex.cache(whole)
+    let partial_cache = regex.cache(partial)
+    let whole_groups = regex.groups(whole)
+    let partial_groups = regex.groups(partial)
+    Some(Compiled(
+        whole: take whole,
+        partial: take partial,
+        whole_cache: take whole_cache,
+        partial_cache: take partial_cache,
+        whole_groups: take whole_groups,
+        partial_groups: take partial_groups,
+    ))
+}
+
+fn spans(re: regex.Regex, g: regex.Groups, matched: bool) -> String {
+    if !matched {
+        return string.from("-")
+    }
+    let mut out = string.new()
+    for i in 0 .. regex.group_len(re) {
+        if i > 0 {
+            string.push(mut out, " ")
+        }
+        match regex.group(g, i) {
+            Some(m) => string.push(mut out, "\(m.start)-\(m.end)"),
+            None => string.push(mut out, "-"),
+        }
+    }
+    out
+}
+
+/// Compares captures, find and is_match with one column. Some holds the difference.
+fn differs(
+    re: regex.Regex,
+    mut c: regex.Cache,
+    mut g: regex.Groups,
+    text: String,
+    want: String,
+    removed: bool,
+) -> Option[String] {
+    let matched = regex.captures(re, mut c, text, 0, mut g)
+    let mut got = spans(re, g, matched)
+    // `(a){0}` keeps no group here, and RE2 reports it as unset.
+    while removed && matched && string.byte_len(got) < string.byte_len(want) {
+        string.push(mut got, " -")
+    }
+    if got != want {
+        return Some("captures \(got)")
+    }
+    let whole = if matched {
+        regex.group(g, 0)
+    } else {
+        None
+    }
+    if regex.find(re, mut c, text, 0) != whole {
+        return Some(string.from("find disagrees with captures"))
+    }
+    if regex.is_match(re, mut c, text, 0) != matched {
+        return Some(string.from("is_match disagrees with captures"))
+    }
+    None
+}
+
+fn is_ascii(s: String) -> bool {
+    for b in string.as_bytes(s) {
+        if b > 127 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn check(log: String) -> Report {
+    let mut texts: List[String] = list.new()
+    let mut ascii: List[bool] = list.new()
+    let mut report = Report(patterns: 0, rows: 0, skipped: 0, failures: list.new())
+    let mut in_strings = false
+    let mut pattern = string.new()
+    let mut compiled: Option[Compiled] = None
+    let mut ascii_only = false
+    let mut removed = false
+    let mut row: u64 = 0
+    let mut pending = false
+    let mut at: u64 = 0
+    while let Some((line, following)) = string.next_line(log, at) {
+        at = following
+        if list.len(report.failures) >= KEPT_FAILURES {
+            break
+        }
+        let first = if string.byte_len(line) == 0 {
+            b'#'
+        } else {
+            string.as_bytes(line)[0]
+        }
+        if first == b'#' || first >= b'A' && first <= b'Z' {
+            continue
+        }
+        if line == "strings" || line == "regexps" || first == b'"' && !in_strings {
+            if pending && row != list.len(texts) {
+                list.push(
+                    mut report.failures, "\(pattern): \(row) rows for \(list.len(texts)) strings",
+                )
+            }
+            pending = false
+        }
+        if line == "strings" {
+            in_strings = true
+            texts = list.new()
+            ascii = list.new()
+            continue
+        }
+        if line == "regexps" {
+            in_strings = false
+            continue
+        }
+        if first == b'"' {
+            let Some(value) = unquote(line) else {
+                list.push(mut report.failures, "cannot unquote \(line)")
+                break
+            }
+            if in_strings {
+                list.push(mut ascii, is_ascii(value))
+                list.push(mut texts, take value)
+                continue
+            }
+            report.patterns += 1
+            compiled = compile(translate(value))
+            if refused(value) != option.is_none(compiled) {
+                list.push(mut report.failures, "\(line): refusal expected \(refused(value))")
+            }
+            ascii_only = string.contains(value, "\\B")
+            removed = string.contains(value, "){0}")
+            pattern = take value
+            row = 0
+            pending = true
+            continue
+        }
+        if row >= list.len(texts) {
+            list.push(mut report.failures, "\(pattern): more rows than strings")
+            break
+        }
+        let text = texts[row]
+        let plain = ascii[row]
+        row += 1
+        if option.is_none(compiled) {
+            report.skipped += 1
+            continue
+        }
+        // RE2's `\B` also holds inside a scalar's encoding.
+        if ascii_only && !plain {
+            report.skipped += 1
+            continue
+        }
+        let Some((whole, rest)) = string.split_once(line, ";") else {
+            list.push(mut report.failures, "\(pattern): malformed row \(line)")
+            break
+        }
+        let Some((partial, _)) = string.split_once(rest, ";") else {
+            list.push(mut report.failures, "\(pattern): malformed row \(line)")
+            break
+        }
+        report.rows += 1
+        if let Some(mut re) = compiled {
+            if let Some(
+                why,
+            ) = differs(re.whole, mut re.whole_cache, mut re.whole_groups, text, whole, removed) {
+                list.push(
+                    mut report.failures, "\\A(?:\(pattern))\\z on \(text): \(why), RE2 \(whole)",
+                )
+            }
+            if let Some(
+                why,
+            ) = differs(
+                re.partial,
+                mut re.partial_cache,
+                mut re.partial_groups,
+                text,
+                partial,
+                removed,
+            ) {
+                list.push(mut report.failures, "\(pattern) on \(text): \(why), RE2 \(partial)")
+            }
+        }
+    }
+    if pending && row != list.len(texts) {
+        list.push(mut report.failures, "\(pattern): \(row) rows for \(list.len(texts)) strings")
+    }
+    report
+}

@@ -912,6 +912,11 @@ fn compile_replacement(re: Regex, replacement: String) -> (List[RepPart], bool) 
     let width = string.byte_len(replacement)
     let mut parts: List[RepPart] = list.new()
     let mut reads_groups = false
+    // No `}` lies past here, so an unclosed `${` never rescans the template's tail.
+    let closers = match string.rfind(replacement, "}") {
+        Some(last) => last + 1,
+        None => 0,
+    }
     let mut at: u64 = 0
     while let Some(dollar) = string.find(replacement, at, "$") {
         if at < dollar {
@@ -921,7 +926,7 @@ fn compile_replacement(re: Regex, replacement: String) -> (List[RepPart], bool) 
         if at < width && byte(replacement, at) == b'$' {
             list.push(mut parts, RepPart(lo: dollar, hi: dollar + 1, group: REP_LITERAL))
             at += 1
-        } else if let Some((lo, hi, after)) = replacement_ref(replacement, at) {
+        } else if let Some((lo, hi, after)) = replacement_ref(replacement, at, closers) {
             let name = string.slice(replacement, lo, hi)
             if let Some(index) = replacement_group(re, name) {
                 if index == 0 {
@@ -1044,12 +1049,15 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
     }
 }
 
-fn replacement_ref(text: String, start: u64) -> Option[(u64, u64, u64)] {
+fn replacement_ref(text: String, start: u64, closers: u64) -> Option[(u64, u64, u64)] {
     let width = string.byte_len(text)
     if start == width {
         return None
     }
     if byte(text, start) == b'{' {
+        if start >= closers {
+            return None
+        }
         let Some(close) = string.find(text, start + 1, "}") else {
             return None
         }

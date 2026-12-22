@@ -107,6 +107,7 @@ type Node: key {
 type Parser {
     ast: List[Node],
     names: List[u32],
+    name_set: Map[String, ()],
     at: u64,
     width: u64,
     captures: u64,
@@ -198,6 +199,7 @@ cold fn ast(s: String) -> Result[Parser, Error] {
     let mut p = Parser(
         ast: take arena,
         names: list.new(),
+        name_set: map.new(),
         at: 0,
         width,
         captures: 0,
@@ -375,20 +377,11 @@ fn capture_name(s: String, mut p: Parser) -> Result[(), Error] {
     if p.at == start {
         return Error(syntax(start, GroupNameEmpty))
     }
-    let end = p.at
-    let width = end - start
-    let mut i: u64 = 0
-    while i < list.len(p.names) {
-        let low: u64 = int.widen(p.names[i])
-        let high: u64 = int.widen(p.names[i + 1])
-        let prior = (high << 32) | low
-        if width < p.width - prior
-            && byte(s, prior + width) == b'>'
-            && string.slice(s, prior, prior + width) == string.slice(s, start, end) {
-            return Error(syntax(start, GroupNameDuplicate))
-        }
-        i += 2
+    let name = string.slice(s, start, p.at)
+    if map.contains(p.name_set, name) {
+        return Error(syntax(start, GroupNameDuplicate))
     }
+    map.insert(mut p.name_set, string.from(name), ())
     // A parsed name ends at the first '>'. Store its start in two words
     // so positions stay exact for any String length.
     push_u32(mut p.names, int.narrow(start & 0xFFFFFFFF))?

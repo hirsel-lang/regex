@@ -7,6 +7,8 @@
 | Rust `regex` test data | Every test row with its expected `matches`, searches and refusals | `upstream_testdata.hirsel`, `tools/README.md` | rust-lang/regex `fde4946d4a3cb367338a21493ec91ec7106a12b4` `testdata/` | MIT (Rust regex) |
 | Rust `regex` tests | The rows of `tests/replace.rs` with their expected strings | `laws.hirsel` (`upstream_replace`) | rust-lang/regex `fde4946d4a3cb367338a21493ec91ec7106a12b4` `tests/` | MIT (Rust regex) |
 | Test262 | The 200-deep nested group pattern and its expected groups from `S15.10.2.8_A3_T15` and `_T16` | `laws.hirsel` (`test262_two_hundred_nested_groups`) | tc39/test262 `3bdf15a6e251c469fea90cc613486b84272785a7` | BSD (Test262) |
+| RE2 | The search log that RE2 generates, the exhaustive log run in CI, the global rows of its `Replace` test and the patterns its parser refuses | `re2_search.hirsel`, `go_testdata.hirsel`, `laws.hirsel` (`upstream_replace`), `tools/re2` | google/re2 `f8d59480c652c6ced3de7de5a54f43769c6feb1a` `re2/testing/`; logs from golang/go `203c30e5a71d9c7be4c271af79364a1120c6c541` `src/regexp/testdata/` | BSD-3-Clause (RE2) |
+| Go `regexp` tests | The find-all table and refused patterns | `go_testdata.hirsel` | golang/go `203c30e5a71d9c7be4c271af79364a1120c6c541` `src/regexp/` | BSD-3-Clause (Go) |
 
 The Rust `regex` crates are dual-licensed MIT or Apache-2.0; this package uses them under MIT.
 
@@ -74,4 +76,68 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVE
 DAMAGE.
 
 * Ecma International Standards hereafter means Ecma International Standards as well as Ecma Technical Reports
+```
+
+## BSD-3-Clause (Go)
+
+```text
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## BSD-3-Clause (RE2)
+
+```text
+Copyright (c) 2009 The RE2 Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

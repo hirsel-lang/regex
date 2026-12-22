@@ -29,11 +29,52 @@ jobs:
         hirsel lock . --package-store ../vendor
         hirsel check examples --frozen --package-store ../vendor
         hirsel check bench --frozen --package-store ../vendor
+        hirsel build re2 --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o re2-check
+        mkdir -p "$RUNNER_TEMP/re2-logs"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2" https://raw.githubusercontent.com/golang/go/203c30e5a71d9c7be4c271af79364a1120c6c541/src/regexp/testdata/re2-exhaustive.txt.bz2
+        echo "f1253bff45157cd2a71d7729e11a19ad8ae15efdc0af00fe0939289e6e1a4ec8  $RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2" | sha256sum -c -
+        bunzip2 "$RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2"
+        ./re2-check --hirsel-dir=logs "$RUNNER_TEMP/re2-logs" -- re2-exhaustive.txt
       required: |
+        hirsel.ai/regex@2/re2_search/re2_search_log
+        hirsel.ai/regex@2/regex/delimited_nonempty_and_fallback
+        hirsel.ai/regex@2/regex/delimited_simd_boundaries
+        hirsel.ai/regex@2/regex/delimited_unicode_and_unclosed
+        hirsel.ai/regex@2/regex/exact_set_captures
+        hirsel.ai/regex@2/regex/exact_set_lanes_and_tail
+        hirsel.ai/regex@2/regex/exact_set_rejects_partial_prefixes
+        hirsel.ai/regex@2/regex/exact_set_scan_strategies_and_overlaps
+        hirsel.ai/regex@2/regex/go_find_tests
+        hirsel.ai/regex@2/regex/nested_alt_prefilter_and_replacements
+        hirsel.ai/regex@2/regex/onepass_and_ambiguous_captures
+        hirsel.ai/regex@2/regex/re1_shared_and_moved
+        hirsel.ai/regex@2/regex/re1_wrong_cache
+        hirsel.ai/regex@2/regex/re1_wrong_groups
+        hirsel.ai/regex@2/regex/re2_and_go_refusals_do_not_compile
+        hirsel.ai/regex@2/regex/re2_and_go_refusals_the_crate_accepts
         hirsel.ai/regex@2/regex/re2_unicode_properties
         hirsel.ai/regex@2/regex/re2_unicode_tables_agree_with_char
         hirsel.ai/regex@2/regex/re2_unicode_word_class
         hirsel.ai/regex@2/regex/re2_unsupported_property_message
+        hirsel.ai/regex@2/regex/re3_dfa_cache_paths
+        hirsel.ai/regex@2/regex/re3_inside_scalar
+        hirsel.ai/regex@2/regex/re3_utf8_dfa_zero_misses_warm
+        hirsel.ai/regex@2/regex/re4_split_and_replace
+        hirsel.ai/regex@2/regex/re6_cache_refusal
+        hirsel.ai/regex@2/regex/re6_clone_exact_and_search
+        hirsel.ai/regex@2/regex/re6_exact_layout
+        hirsel.ai/regex@2/regex/re6_groups_in_finalizer
+        hirsel.ai/regex@2/regex/re7_dfa_steps
+        hirsel.ai/regex@2/regex/re7_fixed_capture_steps
+        hirsel.ai/regex@2/regex/re7_names_and_templates_are_linear
+        hirsel.ai/regex@2/regex/re7_redos_linear_and_recovery
+        hirsel.ai/regex@2/regex/re7_replace_split_check_cache_first
+        hirsel.ai/regex@2/regex/re7_start_anchored_o1
+        hirsel.ai/regex@2/regex/re7_zero_width_repeat_build
+        hirsel.ai/regex@2/regex/re8_counting_limit
+        hirsel.ai/regex@2/regex/re8_literal_ninety_thousand
+        hirsel.ai/regex@2/regex/re8_scratch_is_capacity
+        hirsel.ai/regex@2/regex/re8_utf8_dag_state_ceiling
         hirsel.ai/regex@2/regex/regex_corpus_0
         hirsel.ai/regex@2/regex/regex_corpus_1
         hirsel.ai/regex@2/regex/regex_corpus_10
@@ -47,6 +88,40 @@ jobs:
         hirsel.ai/regex@2/regex/regex_corpus_7
         hirsel.ai/regex@2/regex/regex_corpus_8
         hirsel.ai/regex@2/regex/regex_corpus_9
+        hirsel.ai/regex@2/regex/regex_group_names
+        hirsel.ai/regex@2/regex/regex_log_0
+        hirsel.ai/regex@2/regex/regex_log_1
+        hirsel.ai/regex@2/regex/regex_log_2
+        hirsel.ai/regex@2/regex/regex_log_3
+        hirsel.ai/regex@2/regex/regex_log_4
+        hirsel.ai/regex@2/regex/regex_log_5
+        hirsel.ai/regex@2/regex/regex_search_0
+        hirsel.ai/regex@2/regex/regex_search_1
+        hirsel.ai/regex@2/regex/regex_search_10
+        hirsel.ai/regex@2/regex/regex_search_11
+        hirsel.ai/regex@2/regex/regex_search_12
+        hirsel.ai/regex@2/regex/regex_search_13
+        hirsel.ai/regex@2/regex/regex_search_14
+        hirsel.ai/regex@2/regex/regex_search_15
+        hirsel.ai/regex@2/regex/regex_search_16
+        hirsel.ai/regex@2/regex/regex_search_17
+        hirsel.ai/regex@2/regex/regex_search_18
+        hirsel.ai/regex@2/regex/regex_search_19
+        hirsel.ai/regex@2/regex/regex_search_2
+        hirsel.ai/regex@2/regex/regex_search_20
+        hirsel.ai/regex@2/regex/regex_search_21
+        hirsel.ai/regex@2/regex/regex_search_22
+        hirsel.ai/regex@2/regex/regex_search_23
+        hirsel.ai/regex@2/regex/regex_search_24
+        hirsel.ai/regex@2/regex/regex_search_25
+        hirsel.ai/regex@2/regex/regex_search_3
+        hirsel.ai/regex@2/regex/regex_search_4
+        hirsel.ai/regex@2/regex/regex_search_5
+        hirsel.ai/regex@2/regex/regex_search_6
+        hirsel.ai/regex@2/regex/regex_search_7
+        hirsel.ai/regex@2/regex/regex_search_8
+        hirsel.ai/regex@2/regex/regex_search_9
+        hirsel.ai/regex@2/regex/test262_two_hundred_nested_groups
         hirsel.ai/regex@2/regex/upstream_anchored
         hirsel.ai/regex@2/regex/upstream_crazy
         hirsel.ai/regex@2/regex/upstream_crlf
@@ -63,13 +138,13 @@ jobs:
         hirsel.ai/regex@2/regex/upstream_no_unicode
         hirsel.ai/regex@2/regex/upstream_refusals_do_not_compile
         hirsel.ai/regex@2/regex/upstream_regression
+        hirsel.ai/regex@2/regex/upstream_replace
         hirsel.ai/regex@2/regex/upstream_substring
         hirsel.ai/regex@2/regex/upstream_unicode
         hirsel.ai/regex@2/regex/upstream_utf8
         hirsel.ai/regex@2/regex/upstream_word_boundary
         hirsel.ai/regex@2/regex/upstream_word_boundary_special
-        hirsel.ai/regex@2/regex/test262_two_hundred_nested_groups
-      floors: '{". --grant Tasks": 94}'
+      floors: '{". --grant Tasks": 108}'
 
   diff-fuzz:
     runs-on: ubuntu-24.04

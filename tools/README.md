@@ -59,7 +59,7 @@ each refused row fails `new`, and checks that every row is searched, refused or 
 | `HaystackNotUtf8` | 0 | A haystack that is not UTF-8 in a UTF-8 row. |
 
 The law `upstream_replace` in `laws.hirsel` runs `tests/replace.rs` at the same pin: 26 rows,
-13 run and 13 excluded.
+13 run and 13 excluded. It then runs the 11 global rows of RE2's `Replace` test.
 
 | Excluded rows | Rows | Why the package cannot run the row |
 |---|---|---|
@@ -221,3 +221,43 @@ The arguments are the hirsel executable, a new directory for the generated packa
 many generated patterns must compile (refused ones are checked too, by error offset) and
 the seed. It prints every case the package answers differently and
 exits 0 only when all agree.
+
+## RE2's logs
+
+RE2 writes the answers of its own test suite to two logs, and Go keeps both in
+`src/regexp/testdata` (golang/go `203c30e5a71d9c7be4c271af79364a1120c6c541`).
+`re2_log.hirsel` reads the format and compares `captures`, `find` and `is_match` with the
+full and leftmost-first columns. `re2_search.hirsel` holds `re2-search.txt` for the package
+tests. `tools/re2` reads the 64 MB exhaustive log, which CI downloads:
+
+```sh
+(cd tools/stage && hirsel run . --frozen -- .stage)
+cd .stage && hirsel lock . --package-store ../vendor
+hirsel build re2 --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o re2-check
+./re2-check --hirsel-dir=logs /tmp/re2-logs -- re2-exhaustive.txt
+```
+
+| Difference | What the comparison does |
+|---|---|
+| The two leftmost-longest columns | Not compared; the package has no longest-match mode. |
+| `\C`, one byte | The package must refuse the pattern. |
+| Octal escapes such as `\141` | The package must refuse the pattern. |
+| RE2's `\d`, `\s`, `\w`, `\b` are ASCII | Rewritten as ASCII classes and `(?-u:\b)`. |
+| `\p{^X}` and `\P{^X}` | Rewritten as `\P{X}` and `\p{X}`. |
+| RE2's `\B` holds inside a scalar | Rows whose text is not ASCII are skipped, as Go skips them. |
+| `(a){0}` | RE2 reports an unset group; the package removes it, as the crate does. |
+
+This block, given the path of `re2-search.txt`, prints the lines of `search_log`:
+
+```python
+import sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.rstrip("\n").replace("\\", "\\\\").replace('"', '\\"')
+    print(f'        "{line}",')
+```
+
+`go_testdata.hirsel` holds 85 of the 94 rows of Go's `findTests`. Six rows search text that
+is not UTF-8, one asks for no matches, and two escape `<` and `>`, which are word-boundary
+escapes here. The verdict tests take every UTF-8 pattern of RE2's `badtests`,
+`only_posix` and `error_tests` and of Go's `badRe`; Go's `\pL` row repeats 1,000 times
+rather than 27,000, which is still past the size limit.

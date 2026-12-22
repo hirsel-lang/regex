@@ -64,6 +64,17 @@ string and reuse its capacity. It applies the same match and capture rules as `r
 `unicode_property_message(pattern, error)` names an unsupported Unicode property in a
 syntax error. Pass the pattern that produced the error.
 
+## Limits to know
+
+One search takes time linear in the text for any pattern. **Iterating every match does
+not**: `count`, `replace`, `split` and a walk of `next` can take quadratic time when a
+pattern keeps looking far past each match, as `a+z|a` does on a run of `a`. The Rust crate,
+RE2 and Go have the same worst case. Limit steps or text length when both the pattern and
+the text come from someone you do not trust.
+
+The package has no POSIX or Perl mode. [SPEC.md](SPEC.md) lists which of their constructs
+are refused and which mean something else (RE-2).
+
 ## Charges and steps
 
 `cache_bytes(re)` and `cache_bytes_with_budget(re, budget)` are the exact size of a
