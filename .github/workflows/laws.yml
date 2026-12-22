@@ -67,9 +67,11 @@ jobs:
         hirsel.ai/regex@2/regex/re7_dfa_steps
         hirsel.ai/regex@2/regex/re7_fixed_capture_steps
         hirsel.ai/regex@2/regex/re7_names_and_templates_are_linear
+        hirsel.ai/regex@2/regex/re7_passes_are_linear
         hirsel.ai/regex@2/regex/re7_redos_linear_and_recovery
         hirsel.ai/regex@2/regex/re7_replace_split_check_cache_first
         hirsel.ai/regex@2/regex/re7_start_anchored_o1
+        hirsel.ai/regex@2/regex/re7_walks_agree_with_searches
         hirsel.ai/regex@2/regex/re7_zero_width_repeat_build
         hirsel.ai/regex@2/regex/re8_counting_limit
         hirsel.ai/regex@2/regex/re8_literal_ninety_thousand

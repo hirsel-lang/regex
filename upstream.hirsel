@@ -1,6 +1,6 @@
 // Every searched row of the crate's testdata/**/*.toml, at both cache budgets, against the
 // TOML `matches`; tools/README.md lists each skip reason.
-fn upstream_observe(re: Regex, row: UpstreamRow, budget: u64) -> String {
+fn upstream_observe(re: Regex, row: UpstreamRow, budget: u64, walk: bool) -> String {
     let mut c = cache_with_budget(re, budget)
     let mut g = groups(re)
     let mut out = string.new()
@@ -9,7 +9,11 @@ fn upstream_observe(re: Regex, row: UpstreamRow, budget: u64) -> String {
     } else {
         group_len(re)
     }
-    let mut k = cursor(row.at)
+    let mut k = if walk {
+        walking(row.at)
+    } else {
+        cursor(row.at)
+    }
     let mut seen: u64 = 0
     let mut want = row.at
     loop {
@@ -57,11 +61,12 @@ fn searched_as_upstream(row: UpstreamRow) -> Result[(), String] {
     if row.groups != 0 && group_len(re) != row.groups {
         return Error("\(row.file)/\(row.name): \(group_len(re)) groups, upstream \(row.groups)")
     }
-    for budget in [1048576u64, 0u64] {
-        let seen = upstream_observe(re, row, budget)
+    let runs: Inline[(u64, bool), 3] = [(1048576, false), (0, false), (0, true)]
+    for (budget, walk) in runs {
+        let seen = upstream_observe(re, row, budget, walk)
         if seen != row.expected {
             return Error(
-                "\(row.file)/\(row.name) budget \(budget): got \(seen) want \(row.expected)",
+                "\(row.file)/\(row.name) budget \(budget) walk \(walk): got \(seen) want \(row.expected)",
             )
         }
     }

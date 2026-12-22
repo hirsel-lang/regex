@@ -30,7 +30,11 @@ pub opaque type Regex: shareable + send {
 pub opaque type Cache: send {
     owner: Unique,
     work: List[u32],
-    slices: Layout
+    slices: Layout,
+    walk: Unique,
+    walk_at: u64,
+    walk_width: u64,
+    doomed: u64
 }
 
 pub opaque type Groups: send {
@@ -41,7 +45,9 @@ pub opaque type Groups: send {
 pub opaque type Cursor: key {
     at: u64,
     after_match: bool,
-    finished: bool
+    finished: bool,
+    excess: u64,
+    walk: Option[Unique]
 }
 
 pub type Match: key {
@@ -76,15 +82,16 @@ type Layout: key {
     back: u64,
     row: u64,
     saved: u64,
-    stack: u64
+    stack: u64,
+    doomed: u64
 }
 
-// The words a Cache holds besides its two DFA tables: the header, the DFA scratch
-// and the PikeVM's frontiers, capture rows and stack.
+// The words a Cache holds besides its two DFA tables: the header, the DFA scratch,
+// the PikeVM's frontiers, capture rows and stack, and a walk's doomed threads.
 fn fixed_words(re: Regex) -> u64 {
     let nf = list.len(re.forward)
     let nr = list.len(re.reverse)
-    HEADER_WORDS + 3 * (nf + nr) + 12 * nf + 8 * re.group_count * (nf + 1)
+    HEADER_WORDS + 3 * (nf + nr) + 13 * nf + 8 * re.group_count * (nf + 1)
 }
 
 fn layout(re: Regex, budget: u64) -> Layout {
@@ -116,8 +123,9 @@ fn layout(re: Regex, budget: u64) -> Layout {
     let back = pike + frontiers
     let row = back + frontiers
     let saved = row + 4 * n
+    let words = fixed + per_pair * states
     Layout(
-        words: fixed + per_pair * states,
+        words,
         states,
         pike,
         front: pike,
@@ -125,6 +133,7 @@ fn layout(re: Regex, budget: u64) -> Layout {
         row,
         saved,
         stack: saved + 4 * n,
+        doomed: words - nf,
     )
 }
 
@@ -169,7 +178,15 @@ pub fn cache_with_budget(re: Regex, budget: u64) -> Cache {
     let n = slices.words
     let mut work: List[u32] = list.with_capacity(n)
     list.fill(mut work, n, 0)
-    Cache(owner: re.owner, work: take work, slices)
+    Cache(
+        owner: re.owner,
+        work: take work,
+        slices,
+        walk: unique.new(),
+        walk_at: 0,
+        walk_width: 0,
+        doomed: 0,
+    )
 }
 
 pub fn groups(re: Regex) -> Groups {
@@ -228,7 +245,7 @@ pub fn group_index(re: Regex, name: String) -> Option[u64] {
 }
 
 pub fn cursor(at: u64) -> Cursor {
-    Cursor(at, after_match: false, finished: false)
+    Cursor(at, after_match: false, finished: false, excess: 0, walk: None)
 }
 
 fn check_cache(re: Regex, c: Cache) {
@@ -286,6 +303,7 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
     while let Some(needle) = reverse_needle_at(data, re.prefilter, re.pref_plan, from) {
         if needle < min_pre_start {
             // A failed forward confirmation read into this candidate's region.
+            add_excess(mut c.work, min_pre_start - at)
             return Error(())
         }
         let q = DfaQuery(
@@ -535,30 +553,9 @@ fn next_search(
     if !k.after_match {
         check_start(s, k.at)
     }
-    let width = string.byte_len(s)
-    let mut found = search(re, mut c, s, k.at, groups_wanted)
-    if k.after_match {
-        if let Some(m) = found {
-            if m.start == k.at && m.end == k.at {
-                if k.at == width {
-                    found = None
-                } else {
-                    let (_, boundary_at) = scalar(s, k.at)
-                    found = search(re, mut c, s, boundary_at, groups_wanted)
-                }
-            }
-        }
-    }
-    match found {
-        Some(m) => {
-            k.at = m.end
-            k.after_match = true
-        },
-        None => {
-            k.finished = true
-        },
-    }
-    found
+    let f = dfa_layout(re, c, false)
+    let r = dfa_layout(re, c, true)
+    next_search_layouts(re, mut c, f, r, s, string.byte_len(s), mut k, groups_wanted)
 }
 
 pub fn next(re: Regex, mut c: Cache, s: String, mut k: Cursor) -> Option[Match] {
@@ -776,6 +773,10 @@ fn next_search_layouts(
     if k.finished {
         return None
     }
+    if k.walk != None || k.excess > EXCESS_PER_BYTE * width {
+        return walk_search(re, mut c, s, width, mut k, groups_wanted)
+    }
+    let _ = take_excess(mut c.work)
     let mut found = search_with_layouts(re, mut c, f, r, s, k.at, width, groups_wanted)
     if k.after_match {
         if let Some(m) = found {
@@ -807,7 +808,77 @@ fn next_search_layouts(
             k.finished = true
         },
     }
+    k.excess = int.saturating_add(k.excess, take_excess(mut c.work))
     found
+}
+
+// A pass over s may read this many bytes past its matches for each byte of s before
+// it walks.
+const EXCESS_PER_BYTE: u64 = 16
+
+// The next match of a cursor that walks: one whose searches read so far past their
+// matches that a pass over s might not be linear. The threads that read there failed,
+// and the cache keeps them for the next search, so each state reads each byte past a
+// match at most once in the whole pass.
+fn walk_search(
+    re: Regex,
+    mut c: Cache,
+    s: String,
+    width: u64,
+    mut k: Cursor,
+    groups_wanted: u64,
+) -> Option[Match] {
+    if k.walk != Some(c.walk) || c.walk_at != k.at || c.walk_width != width {
+        let fresh = unique.new()
+        check_start(s, k.at)
+        k.walk = Some(fresh)
+        c.walk = fresh
+        c.walk_width = width
+        c.doomed = 0
+    }
+    let mut found = pike_run(re, mut c, s, k.at, k.at, width, re.start, 1, true)
+    if k.after_match && found == Some(Match(start: k.at, end: k.at)) {
+        found = if k.at == width {
+            None
+        } else {
+            let (_, boundary_at) = scalar(s, k.at)
+            pike_run(re, mut c, s, k.at, boundary_at, width, re.start, 1, true)
+        }
+    }
+    let Some(span) = found else {
+        k.finished = true
+        return None
+    }
+    k.at = span.end
+    k.after_match = true
+    c.walk_at = span.end
+    if groups_wanted > 1
+        && re.capture_offsets == None
+        && !pike_onepass(
+            re,
+            mut c.work,
+            c.slices.saved,
+            2 * groups_wanted,
+            s,
+            span.start,
+            span.end,
+            re.anchored,
+        ) {
+        return pike_search(re, mut c, s, span.start, span.end, re.anchored, groups_wanted)
+    }
+    found
+}
+
+// The matches a walk finds from at.
+fn walk_count(re: Regex, mut c: Cache, s: String, at: u64, after_match: bool) -> u64 {
+    let width = string.byte_len(s)
+    let mut k = cursor(at)
+    k.after_match = after_match
+    let mut n: u64 = 0
+    while walk_search(re, mut c, s, width, mut k, 1) != None {
+        n += 1
+    }
+    n
 }
 
 fn search_end_with_layout(
@@ -851,6 +922,8 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
         }
     }
     let width = string.byte_len(s)
+    let mut allowance = EXCESS_PER_BYTE * width
+    let _ = take_excess(mut c.work)
     if scans_reverse(re.pref_plan.kind) {
         let mut at: u64 = 0
         let mut matches_found: u64 = 0
@@ -872,6 +945,11 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
                 at = end
             }
             matches_found += 1
+            let excess = take_excess(mut c.work)
+            if excess > allowance {
+                return matches_found + walk_count(re, mut c, s, at, true)
+            }
+            allowance -= excess
         }
         return matches_found
     }
@@ -896,6 +974,11 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
             at = end
         }
         matches_found += 1
+        let excess = take_excess(mut c.work)
+        if excess > allowance {
+            return matches_found + walk_count(re, mut c, s, at, true)
+        }
+        allowance -= excess
     }
     matches_found
 }

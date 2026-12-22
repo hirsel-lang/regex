@@ -73,6 +73,126 @@ fn re7_redos_linear_and_recovery() -> Result[(), ()] {
     holds(regex_thrash_recovery() && regex_redos_linear())
 }
 
+/// RE-7. A whole pass over a text takes steps linear in its length when searches read
+/// far past the matches they return. Each row holds a pattern, the unit its text repeats,
+/// which it matches once, and the bytes of the unit outside that match.
+@test
+fn re7_passes_are_linear() -> Result[(), String] {
+    let ambiguous: Inline[
+        (String, String, u64),
+        7,
+    ] = [
+        ("a*?b|a", "a", 0),
+        ("a+z|a", "a", 0),
+        ("(a)(?:a|b)*c|a", "ab", 1),
+        ("é.*x|é|", "é", 0),
+        ("(?:a|b)*?(?:c|dd)|(?:ab)?", "ab", 0),
+        ("(?m)^a.*z|a|\\ba", "a", 0),
+        ("a[^z]*z(?-u:\\b)|a+?", "a", 0),
+    ]
+    for (pattern, unit, left) in ambiguous {
+        let re = result.unwrap(new(pattern))
+        let mut s = string.new()
+        string.push_repeat(mut s, unit, 32768 / string.byte_len(unit))
+        let want = string.byte_len(s) / string.byte_len(unit)
+        let c = cache(re)
+        let run = bound steps 1000 * string.byte_len(s) {
+            let mut inside = take c
+            let mut g = groups(re)
+            let mut k = cursor(0)
+            let mut walked: u64 = 0
+            while next_captures(re, mut inside, s, mut k, mut g) {
+                walked += 1
+            }
+            let pieces = list.len(split(re, mut inside, s))
+            let replaced = replace(re, mut inside, s, "")
+            (count(re, mut inside, s), walked, pieces, string.byte_len(replaced))
+        }
+        match run {
+            Ok(seen) => {
+                if seen != (want, want, want + 1, left * want) {
+                    return Error(
+                        "\(pattern): \(seen.0) \(seen.1) \(seen.2) \(seen.3), want \(want)",
+                    )
+                }
+            },
+            Error(_) => return Error("\(pattern): out of steps"),
+        }
+    }
+    Ok(())
+}
+
+// A cursor that walks from its first search.
+fn walking(at: u64) -> Cursor {
+    let mut k = cursor(at)
+    k.excess = 0xFFFFFFFFFFFFFFFF
+    k
+}
+
+/// RE-7. A walk returns the matches that separate searches find, over every text of up
+/// to seven letters.
+@test
+fn re7_walks_agree_with_searches() -> Result[(), String] {
+    let patterns: Inline[
+        String,
+        14,
+    ] = [
+        "a*?b|a",
+        "a+b|a",
+        "(?:ab)*c|a|b",
+        "(?:a|ab)(?:c|bcb)*c|b|",
+        "a*?bc|a*|c",
+        "\\bab*c|a|\\B",
+        "(?m)^b.*c|.|$",
+        "(?:a|é)*?cb|a|é",
+        "é*c|é",
+        "(?:aa|bb)*c|ab|a?",
+        "(?:a*b)*?c|(?:b|a)",
+        "[^c]*cc|[^c]",
+        "a(?:b(?:c(?:a|$))?)?|b+?c|c",
+        "(?:a|b|c)*?abc|a??",
+    ]
+    let letters: Inline[String, 4] = ["a", "b", "c", "é"]
+    for pattern in patterns {
+        let re = result.unwrap(new(pattern))
+        let mut c = cache(re)
+        let mut size: u64 = 1
+        for length in 0u64 ..= 7u64 {
+            for code in 0u64 .. size {
+                let mut s = string.new()
+                let mut rest = code
+                for _ in 0u64 .. length {
+                    string.push(mut s, letters[rest % 4])
+                    rest = rest / 4
+                }
+                let mut k = walking(0)
+                let mut at: u64 = 0
+                let mut after = false
+                loop {
+                    let mut want = find(re, mut c, s, at)
+                    if after && want == Some(Match(start: at, end: at)) {
+                        want = match string.next_scalar(s, at) {
+                            Some((_, beyond)) => find(re, mut c, s, beyond),
+                            None => None,
+                        }
+                    }
+                    let got = next(re, mut c, s, mut k)
+                    if got != want {
+                        return Error("\(pattern) on \(s) from \(at)")
+                    }
+                    let Some(m) = want else {
+                        break
+                    }
+                    at = m.end
+                    after = true
+                }
+            }
+            size *= 4
+        }
+    }
+    Ok(())
+}
+
 /// RE-7. `replace` and `split` refuse another Regex's cache before they allocate.
 @test
 fn re7_replace_split_check_cache_first() -> Result[(), ()] {
@@ -527,23 +647,23 @@ fn oracle_default(pattern: String, expected: u64) -> bool {
 }
 
 fn regex_exact_layout() -> bool {
-    // W(S) = 2S(C+20) + 32 + 3(Nf+Nr) + 12Nf + 8G(Nf+1) words of four bytes.
+    // W(S) = 2S(C+20) + 32 + 3(Nf+Nr) + 13Nf + 8G(Nf+1) words of four bytes.
     // a{k}: Nf=k+5, Nr=k+1, G=1. Its bytes fall in five classes (below a, a, above a,
-    // continuation, lead), so C=6 and W(16) = 26k+990: 104k+3960 bytes.
+    // continuation, lead), so C=6 and W(16) = 27k+995 words, in bytes rounded up to 8.
     // ab|cd: the two literal branches begin in one sparse state in each
-    // direction. Nf=8, Nr=4, C=9, G=1, so W(16)=1164.
+    // direction. Nf=8, Nr=4, C=9, G=1, so W(16)=1172.
     // (a)(b): four extra capture states in the forward direction only.
-    // Nf=11, Nr=3, C=7, G=3, so W(16)=1358.
+    // Nf=11, Nr=3, C=7, G=3, so W(16)=1369.
     // The default holds 16 states for each forward NFA state, at least 64: 96 for a,
-    // W(96)=5176. For a{2000} that would pass DEFAULT_CACHE_BUDGET, whose 65536 words
-    // leave room for floor((65536 - 52158) / 52) = 257 states: W(257)=65522.
-    oracle_minimum("a", 4064)
-        && oracle_minimum("a{2}", 4168)
-        && oracle_minimum("a{10}", 5000)
-        && oracle_minimum("ab|cd", 4656)
-        && oracle_minimum("(a)(b)", 5432)
-        && oracle_default("a", 20704)
-        && oracle_default("a{2000}", 262088)
+    // W(96)=5182. For a{2000} that would pass DEFAULT_CACHE_BUDGET, whose 65536 words
+    // leave room for floor((65536 - 54163) / 52) = 218 states: W(218)=65499.
+    oracle_minimum("a", 4088)
+        && oracle_minimum("a{2}", 4200)
+        && oracle_minimum("a{10}", 5064)
+        && oracle_minimum("ab|cd", 4688)
+        && oracle_minimum("(a)(b)", 5480)
+        && oracle_default("a", 20728)
+        && oracle_default("a{2000}", 262000)
 }
 
 fn caught_capacity[R](r: Result[Result[R, Causes], Capacity]) -> Option[Capacity] {
@@ -587,10 +707,10 @@ fn denied_cache(re: Regex, budget: u64) -> bool {
 // allocation, and the nested bound checks that the available bytes survived.
 fn regex_cache_refusal() -> bool {
     let re = result.unwrap(new("a"))
-    // At C=6 the DFA pair uses 52S words and the fixed portion is 184 words.
+    // At C=6 the DFA pair uses 52S words and the fixed portion is 190 words.
     // A state id is S*C and stays below bit 30: S=floor((2^30-1)/6)=178956970.
-    // W=9305762624.
-    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 37223050496
+    // W=9305762630.
+    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 37223050520
         && denied_cache(re, 0)
         && denied_cache(re, 16384)
         && denied_cache(re, 0xFFFFFFFFFFFFFFFF)

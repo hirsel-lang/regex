@@ -76,6 +76,33 @@ const H_FALLBACKS: u64 = 17
 
 const MAX_BACKOFF: u32 = 6
 
+// The bytes that searches read past the match they returned, in two words.
+const H_EXCESS_LO: u64 = 30
+
+const H_EXCESS_HI: u64 = 31
+
+// A search may read this far past its match without the walk accounting for it.
+const FREE_EXCESS: u64 = 64
+
+fn add_excess(mut work: List[u32], n: u64) {
+    let hi: u64 = int.widen(work[H_EXCESS_HI])
+    let lo: u64 = int.widen(work[H_EXCESS_LO])
+    let total = int.saturating_add((hi << 32) | lo, n)
+    work[H_EXCESS_HI] = int.narrow(total >> 32)
+    work[H_EXCESS_LO] = int.truncate(total)
+}
+
+fn take_excess(mut work: List[u32]) -> u64 {
+    if (work[H_EXCESS_LO] | work[H_EXCESS_HI]) == 0 {
+        return 0
+    }
+    let hi: u64 = int.widen(work[H_EXCESS_HI])
+    let lo: u64 = int.widen(work[H_EXCESS_LO])
+    work[H_EXCESS_HI] = 0
+    work[H_EXCESS_LO] = 0
+    (hi << 32) | lo
+}
+
 type DfaLayout: key {
     header: u64,
     starts: u64,
@@ -728,7 +755,10 @@ type DfaRun: key {
 }
 
 // Hands the search to the PikeVM.
-fn dfa_retry(mut work: List[u32], pos: u64) -> DfaRun {
+fn dfa_retry(mut work: List[u32], begin: u64, pos: u64) -> DfaRun {
+    if pos > begin {
+        add_excess(mut work, pos - begin)
+    }
     work[H_FALLBACKS] = int.wrapping_add(work[H_FALLBACKS], 1)
     DfaRun(half: Retry, stopped_at: pos, hit_at: pos)
 }
@@ -752,7 +782,7 @@ fn dfa_search(
     let cooldown = work[d.header + H_COOLDOWN]
     if cooldown != 0 {
         work[d.header + H_COOLDOWN] = cooldown - 1
-        return dfa_retry(mut work, pos)
+        return dfa_retry(mut work, query.begin, pos)
     }
     let skip_enabled = query.skip_enabled && d.start_bit != 0
     let mut behind: u64 = if reverse {
@@ -767,7 +797,7 @@ fn dfa_search(
         int.widen(data[pos - 1])
     }
     if d.quit && behind >= 128 && behind != DFA_INPUT_END {
-        return dfa_retry(mut work, pos)
+        return dfa_retry(mut work, query.begin, pos)
     }
     let mut clears: u64 = 0
     let mut state: u32 = 0
@@ -778,7 +808,7 @@ fn dfa_search(
         state = dfa_start(mut work, d, query.entry, behind, query.ordinary_entry, mut clears)
     }
     if state == DFA_UNKNOWN {
-        return dfa_retry(mut work, pos)
+        return dfa_retry(mut work, query.begin, pos)
     }
     let mut has_match = false
     let mut matched_pos: u64 = 0
@@ -809,11 +839,11 @@ fn dfa_search(
                             dfa_bytes(mut work, d, scanned)
                             scanned = 0
                             if d.quit && behind >= 128 && behind != DFA_INPUT_END {
-                                return dfa_retry(mut work, pos)
+                                return dfa_retry(mut work, query.begin, pos)
                             }
                             state = dfa_start(mut work, d, query.entry, behind, true, mut clears)
                             if state == DFA_UNKNOWN {
-                                return dfa_retry(mut work, pos)
+                                return dfa_retry(mut work, query.begin, pos)
                             }
                         }
                     }
@@ -938,12 +968,12 @@ fn dfa_search(
             scanned = 0
             edge = dfa_transition(program, re.edges, mut work, d, state, col, ch, mut clears)
             if edge == DFA_UNKNOWN {
-                return dfa_retry(mut work, pos)
+                return dfa_retry(mut work, query.begin, pos)
             }
         }
         if edge == DFA_QUIT {
             dfa_bytes(mut work, d, scanned)
-            return dfa_retry(mut work, pos)
+            return dfa_retry(mut work, query.begin, pos)
         }
         if (edge & DFA_MATCH) != 0 {
             has_match = true
@@ -975,6 +1005,9 @@ fn dfa_search(
         }
     }
     let half = if has_match {
+        if !reverse && pos - matched_pos > FREE_EXCESS {
+            add_excess(mut work, pos - matched_pos)
+        }
         Found(matched_pos)
     } else {
         Missing

@@ -455,6 +455,25 @@ fn pike_search(
     entry: u64,
     groups_wanted: u64,
 ) -> Option[Match] {
+    pike_run(re, mut c, s, at, at, width, entry, groups_wanted, false)
+}
+
+// Searches from at. A walk also knows doomed threads: the states at c.slices.doomed
+// that cannot reach a match from position from. They run ahead of every other thread,
+// so a live thread that meets one is dropped and is never followed past a match twice.
+// On a match, the threads preferred to it failed, so they and the doomed ones that are
+// left become the doomed threads at its end.
+fn pike_run(
+    re: Regex,
+    mut c: Cache,
+    s: String,
+    from: u64,
+    at: u64,
+    width: u64,
+    entry: u64,
+    groups_wanted: u64,
+    walk: bool,
+) -> Option[Match] {
     let data = string.as_bytes(s)
     let flow = Pike(
         width: list.len(re.forward),
@@ -466,10 +485,27 @@ fn pike_search(
     let words = 2 * flow.slots
     let mut now = Frontier(offset: c.slices.front, extent: 0, ready: 0)
     let mut later = Frontier(offset: c.slices.back, extent: 0, ready: 0)
-    let mut pos = at
+    let mut lost = if walk {
+        c.doomed
+    } else {
+        0
+    }
+    for i in 0u64 .. lost {
+        let id = c.work[c.slices.doomed + i]
+        let state: u64 = int.widen(id)
+        c.work[now.offset + i] = id
+        c.work[now.offset + flow.width + state] = int.narrow(i)
+    }
+    now.extent = lost
+    now.ready = lost
+    let mut pos = if lost == 0 {
+        at
+    } else {
+        from
+    }
     let pref = re.pref_plan
     let skip_enabled = entry == re.start && scans_prefix(pref.kind)
-    if skip_enabled {
+    if skip_enabled && lost == 0 {
         let Some(hit) = prefilter_at(data, re.prefilter, pref, pos) else {
             return None
         }
@@ -481,9 +517,12 @@ fn pike_search(
         c.work[flow.row + ci] = 0xFFFFFFFF
         ci += 1
     }
-    closure(re, flow, mut c.work, mut now, s, pos, entry)
-    while now.ready != 0 {
+    if pos >= at {
+        closure(re, flow, mut c.work, mut now, s, pos, entry)
+    }
+    while now.ready > lost || pos < at {
         let mut rank: u64 = 0
+        let mut lost_next: u64 = 0
         let mut next_pos = pos
         let ch: u32 = if pos < width {
             next_pos += 1
@@ -493,12 +532,15 @@ fn pike_search(
         }
         let now_slots = now.offset + 2 * flow.width
         while rank < now.ready {
+            if rank == lost {
+                lost_next = later.ready
+            }
             let state: u64 = int.widen(c.work[now.offset + rank])
             let row = now_slots + words * rank
             let inst = re.forward[state]
             match inst.op {
                 MatchOp => {
-                    if string.is_boundary(s, pos) {
+                    if rank >= lost && string.is_boundary(s, pos) {
                         let lo: u64 = (int.widen(c.work[row + 1]) << 32) | int.widen(c.work[row])
                         let hi: u64 = (int.widen(c.work[row + 3]) << 32)
                             | int.widen(c.work[row + 2])
@@ -507,6 +549,12 @@ fn pike_search(
                         while k < words {
                             c.work[flow.saved + k] = c.work[row + k]
                             k += 1
+                        }
+                        if walk {
+                            c.doomed = rank
+                            for i in 0u64 .. rank {
+                                c.work[c.slices.doomed + i] = c.work[now.offset + i]
+                            }
                         }
                         break
                     }
@@ -578,10 +626,27 @@ fn pike_search(
         if pos == width {
             break
         }
+        if now.ready <= lost {
+            lost_next = later.ready
+        }
         let previous_offset = now.offset
         now = later
         later = Frontier(offset: previous_offset, extent: 0, ready: 0)
         pos = next_pos
+        lost = lost_next
+        if pos == at {
+            let mut k: u64 = 0
+            while k < words {
+                c.work[flow.row + k] = 0xFFFFFFFF
+                k += 1
+            }
+            closure(re, flow, mut c.work, mut now, s, pos, entry)
+        }
+    }
+    if let Some(m) = found {
+        if pos - m.end > FREE_EXCESS {
+            add_excess(mut c.work, pos - m.end)
+        }
     }
     found
 }

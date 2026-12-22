@@ -66,11 +66,12 @@ syntax error. Pass the pattern that produced the error.
 
 ## Limits to know
 
-One search takes time linear in the text for any pattern. **Iterating every match does
-not**: `count`, `replace`, `split` and a walk of `next` can take quadratic time when a
-pattern keeps looking far past each match, as `a+z|a` does on a run of `a`. The Rust crate,
-RE2 and Go have the same worst case. Limit steps or text length when both the pattern and
-the text come from someone you do not trust.
+One search takes time linear in the text for any pattern, and so does a whole pass over it:
+`count`, `replace`, `split`, or a cursor stepped by `next` to the end. That holds even when a
+pattern keeps looking far past each match, as `a+z|a` does on a run of `a`, where the Rust
+crate, RE2 and Go take quadratic time. The factor grows with the square of the pattern's
+size, so limit steps or pattern length when the pattern comes from someone you do not trust.
+Use one cursor for one text, and one cache for each cursor that is still walking.
 
 The package has no POSIX or Perl mode. [SPEC.md](SPEC.md) lists which of their constructs
 are refused and which mean something else (RE-2).

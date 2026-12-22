@@ -206,5 +206,13 @@ pub fn main(clock: Clock, out: Stdout) -> Result[(), Exit] waits {
     string.push_repeat(mut a, "a", 10240)
     workload(clock, out, "6a optional", "a?{25}a{25}", a, 0)
     workload(clock, out, "6b nested", "(a+)+b", a, 0)
+    let mut short = string.new()
+    string.push_repeat(mut short, "a", 16384)
+    workload(clock, out, "7a lazy", "a*?b|a", short, 0)
+    workload(clock, out, "7b lazy", "a*?b|a", short, 2)
+    workload(clock, out, "7c lazy", "a*?b|a", short, 3)
+    workload(clock, out, "8a dot", "(?m)^.*:|[a-z]+", structured, 0)
+    workload(clock, out, "8b word-captures", "([a-zA-Z]+)[:=] ?(\\w+)", structured, 2)
+    workload(clock, out, "8c empty", "x*", english, 0)
     Ok(())
 }

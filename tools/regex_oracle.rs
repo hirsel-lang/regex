@@ -368,7 +368,7 @@ fn show_groups(mut out: String, g: Groups, n: u64) -> Result[(), Capacity] {
     Ok(())
 }
 
-fn observe_match(re: Regex, s: String, at: u64, budget: u64, mut out: String) -> Result[(), Capacity] {
+fn observe_match(re: Regex, s: String, at: u64, budget: u64, walk: bool, mut out: String) -> Result[(), Capacity] {
     let mut c = cache_with_budget(re, budget)
     let mut g = groups(re)
     string.push(mut out, if is_match(re, mut c, s, at) { "y" } else { "n" })
@@ -380,7 +380,12 @@ fn observe_match(re: Regex, s: String, at: u64, budget: u64, mut out: String) ->
     }
     show_groups(mut out, g, group_len(re))?
     string.push(mut out, "|")
-    let mut k = cursor(0)
+    let first = if walk {
+        walking(0)
+    } else {
+        cursor(0)
+    }
+    let mut k = first
     loop {
         match next(re, mut c, s, mut k) {
             Some(span) => { show_span(mut out, Some(span))? },
@@ -390,7 +395,7 @@ fn observe_match(re: Regex, s: String, at: u64, budget: u64, mut out: String) ->
     if next(re, mut c, s, mut k) != None || next_captures(re, mut c, s, mut k, mut g) {
         string.push(mut out, "finished cursor continued")
     }
-    k = cursor(0)
+    k = first
     string.push(mut out, "|")
     while next_captures(re, mut c, s, mut k, mut g) {
         show_groups(mut out, g, group_len(re))?
@@ -415,10 +420,10 @@ fn oracle_match(pattern: String, s: String, at: u64, n: u64, expected: String) -
             if group_len(re) != n {
                 return false
             }
-            let budgets: Inline[u64, 2] = [1048576, 0]
-            for budget in budgets {
+            let runs: Inline[(u64, bool), 3] = [(1048576, false), (0, false), (0, true)]
+            for (budget, walk) in runs {
                 let mut observed = string.new()
-                match observe_match(re, s, at, budget, mut observed) {
+                match observe_match(re, s, at, budget, walk, mut observed) {
                     Ok(()) => {
                         if observed != expected {
                             return false

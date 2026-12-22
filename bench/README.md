@@ -1,6 +1,6 @@
 # Benchmarks
 
-`regex_bench.hirsel` times six workloads: compile time and search time on 1 MiB texts.
+`regex_bench.hirsel` times eight workloads: compile time and search time on 1 MiB texts.
 Each figure is the median of seven timed runs after one warm run that uses the same cache,
 read from `host.mono_ns`. The search answer printed next to each time (match count, match
 end or output length) must be the same in every version compared.
@@ -32,6 +32,10 @@ figures below came from a checkout that predates `hirsel.hdata`.
 | 5a–c | levels | `(?P<lvl>ERROR\|WARN\|INFO): ([0-9]+)` | structured log: count, captures walk, replace `[$0]` |
 | 6a | optional | `a?{25}a{25}` | `a` × 10,240 |
 | 6b | nested | `(a+)+b` | `a` × 10,240 |
+| 7a–c | lazy | `a*?b\|a` | `a` × 16,384: count, captures walk, replace `[$0]` |
+| 8a | dot | `(?m)^.*:\|[a-z]+` | structured log |
+| 8b | word-captures | `([a-zA-Z]+)[:=] ?(\w+)` | structured log: captures walk |
+| 8c | empty | `x*` | ASCII prose |
 
 ## 1.0.0 against 2.0.0
 
