@@ -281,7 +281,7 @@ fn corpus(checkout: &Path) -> String {
          \x20   if ok { Ok(()) } else { Error(()) }\n\
          }\n\n\
          fn oracle_syntax(p: String, expected: Option[SyntaxError]) -> bool {\n\
-         \x20   match compile_hir(p) {\n\
+         \x20   match compile_hir(p, PERL) {\n\
          \x20       Ok(_) => expected == None,\n\
          \x20       Error(Syntax(e)) => expected == Some(e),\n\
          \x20       Error(_) => false,\n\

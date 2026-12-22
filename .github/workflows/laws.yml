@@ -35,7 +35,13 @@ jobs:
         echo "f1253bff45157cd2a71d7729e11a19ad8ae15efdc0af00fe0939289e6e1a4ec8  $RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2" | sha256sum -c -
         bunzip2 "$RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2"
         ./re2-check --hirsel-dir=logs "$RUNNER_TEMP/re2-logs" -- re2-exhaustive.txt
+        hirsel build posix --frozen --release --package-store ../vendor --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
+        gcc -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -o "$RUNNER_TEMP/glibc" ../tools/posix/glibc.c
+        mkdir -p "$RUNNER_TEMP/posix-logs"
+        "$RUNNER_TEMP/glibc" random 2 50000 > "$RUNNER_TEMP/posix-logs/random.txt"
+        ./posix-check --hirsel-dir=logs "$RUNNER_TEMP/posix-logs" -- random.txt
       required: |
+        hirsel.ai/regex@2/posix_cases/posix_cases_agree
         hirsel.ai/regex@2/re2_search/re2_search_log
         hirsel.ai/regex@2/regex/delimited_nonempty_and_fallback
         hirsel.ai/regex@2/regex/delimited_simd_boundaries
@@ -52,6 +58,7 @@ jobs:
         hirsel.ai/regex@2/regex/re1_wrong_groups
         hirsel.ai/regex@2/regex/re2_and_go_refusals_do_not_compile
         hirsel.ai/regex@2/regex/re2_and_go_refusals_the_crate_accepts
+        hirsel.ai/regex@2/regex/re2_collation_is_refused
         hirsel.ai/regex@2/regex/re2_unicode_properties
         hirsel.ai/regex@2/regex/re2_unicode_tables_agree_with_char
         hirsel.ai/regex@2/regex/re2_unicode_word_class
@@ -64,8 +71,10 @@ jobs:
         hirsel.ai/regex@2/regex/re6_clone_exact_and_search
         hirsel.ai/regex@2/regex/re6_exact_layout
         hirsel.ai/regex@2/regex/re6_groups_in_finalizer
+        hirsel.ai/regex@2/regex/re7_byte_searches_are_linear
         hirsel.ai/regex@2/regex/re7_dfa_steps
         hirsel.ai/regex@2/regex/re7_fixed_capture_steps
+        hirsel.ai/regex@2/regex/re7_longest_walks_agree_with_searches
         hirsel.ai/regex@2/regex/re7_names_and_templates_are_linear
         hirsel.ai/regex@2/regex/re7_passes_are_linear
         hirsel.ai/regex@2/regex/re7_redos_linear_and_recovery
@@ -146,7 +155,7 @@ jobs:
         hirsel.ai/regex@2/regex/upstream_utf8
         hirsel.ai/regex@2/regex/upstream_word_boundary
         hirsel.ai/regex@2/regex/upstream_word_boundary_special
-      floors: '{". --grant Tasks": 108}'
+      floors: '{". --grant Tasks": 114}'
 
   diff-fuzz:
     runs-on: ubuntu-24.04

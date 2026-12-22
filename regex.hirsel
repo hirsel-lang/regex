@@ -24,7 +24,8 @@ pub opaque type Regex: shareable + send {
     anchored_start: bool,
     can_empty: bool,
     has_look: bool,
-    quit_non_ascii: bool
+    quit_non_ascii: bool,
+    longest: bool
 }
 
 pub opaque type Cache: send {
@@ -260,8 +261,20 @@ fn check_groups(re: Regex, g: Groups) {
     }
 }
 
-fn check_start(s: String, at: u64) {
-    let _ = string.slice(s, at, at)
+// Traps where at is past the end or, in text, inside a scalar.
+fn check_start(data: Bytes, at: u64) {
+    let end = list.len(data)
+    if at > end || inside_scalar(data, at) {
+        let _ = data[end]
+    }
+}
+
+fn next_boundary(data: Bytes, at: u64) -> u64 {
+    let mut end = at + 1
+    while continues(data, end) {
+        end += 1
+    }
+    end
 }
 
 /// Describes an unsupported Unicode property in the pattern that produced the error.
@@ -287,15 +300,22 @@ pub fn unicode_property_message(pattern: String, error: SyntaxError) -> Option[S
     None
 }
 
+const PERL: Options = Options(syntax: Perl, longest: false, ignore_case: false, newline: false)
+
 pub fn new(pattern: String) -> Result[Regex, Error] {
-    let hir = compile_hir(pattern)?
-    compile_new(pattern, take hir)
+    new_with(pattern, PERL)
 }
 
-fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Option[Match], ()] {
+/// Compiles a pattern in the given syntax. A POSIX pattern is refused where the GNU C library
+/// refuses it, and for a back-reference or a collating element of several characters.
+pub fn new_with(pattern: String, options: Options) -> Result[Regex, Error] {
+    let hir = compile_hir(pattern, options)?
+    compile_new(pattern, take hir, options.longest)
+}
+
+fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Option[Match], ()] {
     let f = dfa_layout(re, c, false)
     let r = dfa_layout(re, c, true)
-    let data = string.as_bytes(s)
     let end = list.len(data)
     let mut lo = at
     let mut from = at
@@ -313,7 +333,7 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
             ordinary_entry: false,
             skip_enabled: false,
         )
-        match dfa_search(re, re.reverse, mut c.work, r, q, s).half {
+        match dfa_search(re, re.reverse, mut c.work, r, q, data).half {
             Found(start) => {
                 if re.pref_plan.kind == ReverseSuffix {
                     return Ok(Some(Match(start, end: needle + re.pref_plan.width)))
@@ -325,7 +345,7 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
                     ordinary_entry: false,
                     skip_enabled: false,
                 )
-                let observed = dfa_search(re, re.forward, mut c.work, f, confirm, s)
+                let observed = dfa_search(re, re.forward, mut c.work, f, confirm, data)
                 match observed.half {
                     Found(end_at) => return Ok(Some(Match(start, end: end_at))),
                     Retry => return Error(()),
@@ -345,11 +365,11 @@ fn reverse_prefilter(re: Regex, mut c: Cache, s: String, at: u64) -> Result[Opti
     Ok(None)
 }
 
-fn direct_match(re: Regex, s: String, at: u64) -> Option[Match] {
+fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
     if let Delimited(d) = re.pref_plan.kind {
-        return delimited_at(string.as_bytes(s), d, at)
+        return delimited_at(data, d, at)
     }
-    let Some(start) = scan_at(string.as_bytes(s), re.prefilter, re.pref_plan, at) else {
+    let Some(start) = scan_at(data, re.prefilter, re.pref_plan, at) else {
         return None
     }
     Some(Match(start, end: start + re.pref_plan.width))
@@ -362,15 +382,15 @@ fn direct(kind: PrefilterKind) -> bool {
     }
 }
 
-fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Option[Match] {
-    let width = string.byte_len(s)
+fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> Option[Match] {
+    let width = list.len(data)
     let vm_groups: u64 = if re.capture_offsets != None {
         1
     } else {
         groups_wanted
     }
     if direct(re.pref_plan.kind) {
-        let Some(span) = direct_match(re, s, at) else {
+        let Some(span) = direct_match(re, data, at) else {
             return None
         }
         if vm_groups > 1 {
@@ -379,14 +399,14 @@ fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Op
                 mut c.work,
                 c.slices.saved,
                 2 * vm_groups,
-                s,
+                data,
                 span.start,
                 span.end,
                 re.anchored,
             ) {
                 return Some(span)
             }
-            return pike_search(re, mut c, s, span.start, span.end, re.anchored, vm_groups)
+            return pike_search(re, mut c, data, span.start, span.end, re.anchored, vm_groups)
         }
         return Some(span)
     }
@@ -394,7 +414,7 @@ fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Op
         if at != 0 {
             return None
         }
-        return match forward_end(re, mut c, s, 0) {
+        return match forward_end(re, mut c, data, 0) {
             Found(end) => {
                 let span = Match(start: 0, end)
                 if vm_groups > 1 {
@@ -403,23 +423,23 @@ fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Op
                         mut c.work,
                         c.slices.saved,
                         2 * vm_groups,
-                        s,
+                        data,
                         0,
                         end,
                         re.anchored,
                     ) {
                         return Some(span)
                     }
-                    return pike_search(re, mut c, s, 0, end, re.anchored, vm_groups)
+                    return pike_search(re, mut c, data, 0, end, re.anchored, vm_groups)
                 }
                 Some(span)
             },
             Missing => None,
-            Retry => pike_search(re, mut c, s, at, width, re.start, vm_groups),
+            Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
         }
     }
     if scans_reverse(re.pref_plan.kind) {
-        match reverse_prefilter(re, mut c, s, at) {
+        match reverse_prefilter(re, mut c, data, at) {
             Ok(None) => return None,
             Ok(Some(span)) => {
                 if vm_groups > 1 {
@@ -428,21 +448,29 @@ fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Op
                         mut c.work,
                         c.slices.saved,
                         2 * vm_groups,
-                        s,
+                        data,
                         span.start,
                         span.end,
                         re.anchored,
                     ) {
                         return Some(span)
                     }
-                    return pike_search(re, mut c, s, span.start, span.end, re.anchored, vm_groups)
+                    return pike_search(
+                        re,
+                        mut c,
+                        data,
+                        span.start,
+                        span.end,
+                        re.anchored,
+                        vm_groups,
+                    )
                 }
                 return Some(span)
             },
             Error(()) => {},
         }
     }
-    let fwd = forward_run(re, mut c, s, at)
+    let fwd = forward_run(re, mut c, data, at)
     match fwd.half {
         Found(end) => {
             if vm_groups > 1
@@ -451,14 +479,14 @@ fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Op
                     mut c.work,
                     c.slices.saved,
                     2 * vm_groups,
-                    s,
+                    data,
                     fwd.hit_at,
                     end,
                     re.anchored,
                 ) {
                 return Some(Match(start: fwd.hit_at, end))
             }
-            match reverse_start(re, mut c, s, end, fwd.hit_at) {
+            match reverse_start(re, mut c, data, end, fwd.hit_at) {
                 Found(start) => {
                     let span = Match(start, end)
                     if vm_groups > 1 {
@@ -467,23 +495,23 @@ fn search(re: Regex, mut c: Cache, s: String, at: u64, groups_wanted: u64) -> Op
                             mut c.work,
                             c.slices.saved,
                             2 * vm_groups,
-                            s,
+                            data,
                             start,
                             end,
                             re.anchored,
                         ) {
                             return Some(span)
                         }
-                        return pike_search(re, mut c, s, start, end, re.anchored, vm_groups)
+                        return pike_search(re, mut c, data, start, end, re.anchored, vm_groups)
                     }
                     Some(span)
                 },
                 Missing => None,
-                Retry => pike_search(re, mut c, s, at, width, re.start, vm_groups),
+                Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
             }
         },
         Missing => None,
-        Retry => pike_search(re, mut c, s, at, width, re.start, vm_groups),
+        Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
     }
 }
 
@@ -514,21 +542,67 @@ fn publish_groups(re: Regex, c: Cache, mut g: Groups, span: Match) {
 
 pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool {
     check_cache(re, c)
-    check_start(s, at)
-    search_end(re, mut c, s, at) != None
+    check_start(string.as_bytes(s), at)
+    search_end(re, mut c, string.as_bytes(s), at) != None
 }
 
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
     check_cache(re, c)
-    check_start(s, at)
-    search(re, mut c, s, at, 1)
+    check_start(string.as_bytes(s), at)
+    search(re, mut c, string.as_bytes(s), at, 1)
+}
+
+fn holds_invalid(data: Bytes, span: Match) -> bool {
+    let mut at = span.start
+    while at < span.end {
+        let Some((_, end)) = scalar_at(data, at) else {
+            return true
+        }
+        at = end
+    }
+    false
+}
+
+/// The first match at or after `at` in bytes that need not be text. A byte that is no part of
+/// a UTF-8 scalar matches nothing: a match lies on one side of it, and an empty one may stand
+/// beside it. On valid UTF-8 the answer is `find`'s.
+pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match] {
+    check_cache(re, c)
+    check_start(data, at)
+    let mut found = search(re, mut c, data, at, 1)
+    if let Delimited(_) = re.pref_plan.kind {
+        // The scan for the two delimiters does not look between them.
+        if let Some(m) = found {
+            if holds_invalid(data, m) {
+                found = pike_search(re, mut c, data, m.start, list.len(data), re.start, 1)
+            }
+        }
+    }
+    if !re.can_empty {
+        return found
+    }
+    // The search takes no empty match before a continuation byte, but a stray one ends the
+    // scalar before it.
+    let end = match found {
+        Some(m) => m.start,
+        None => list.len(data),
+    }
+    for i in at .. end {
+        if continues(data, i) && !inside_scalar(data, i) {
+            let empty = pike_search(re, mut c, data, i, i, re.anchored, 1)
+            if empty != None {
+                return empty
+            }
+        }
+    }
+    found
 }
 
 pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> bool {
     check_cache(re, c)
     check_groups(re, g)
-    check_start(s, at)
-    match search(re, mut c, s, at, re.group_count) {
+    check_start(string.as_bytes(s), at)
+    match search(re, mut c, string.as_bytes(s), at, re.group_count) {
         Some(span) => {
             publish_groups(re, c, mut g, span)
             true
@@ -543,7 +617,7 @@ pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> b
 fn next_search(
     re: Regex,
     mut c: Cache,
-    s: String,
+    data: Bytes,
     mut k: Cursor,
     groups_wanted: u64,
 ) -> Option[Match] {
@@ -551,22 +625,22 @@ fn next_search(
         return None
     }
     if !k.after_match {
-        check_start(s, k.at)
+        check_start(data, k.at)
     }
     let f = dfa_layout(re, c, false)
     let r = dfa_layout(re, c, true)
-    next_search_layouts(re, mut c, f, r, s, string.byte_len(s), mut k, groups_wanted)
+    next_search_layouts(re, mut c, f, r, data, list.len(data), mut k, groups_wanted)
 }
 
 pub fn next(re: Regex, mut c: Cache, s: String, mut k: Cursor) -> Option[Match] {
     check_cache(re, c)
-    next_search(re, mut c, s, mut k, 1)
+    next_search(re, mut c, string.as_bytes(s), mut k, 1)
 }
 
 pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: Groups) -> bool {
     check_cache(re, c)
     check_groups(re, g)
-    match next_search(re, mut c, s, mut k, re.group_count) {
+    match next_search(re, mut c, string.as_bytes(s), mut k, re.group_count) {
         Some(span) => {
             publish_groups(re, c, mut g, span)
             true
@@ -578,28 +652,28 @@ pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: G
     }
 }
 
-fn search_end(re: Regex, mut c: Cache, s: String, at: u64) -> Option[u64] {
+fn search_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u64] {
     if direct(re.pref_plan.kind) {
-        let Some(span) = direct_match(re, s, at) else {
+        let Some(span) = direct_match(re, data, at) else {
             return None
         }
         return Some(span.end)
     }
-    let width = string.byte_len(s)
+    let width = list.len(data)
     if re.anchored_start && at != 0 {
         return None
     }
     if scans_reverse(re.pref_plan.kind) {
-        match reverse_prefilter(re, mut c, s, at) {
+        match reverse_prefilter(re, mut c, data, at) {
             Ok(Some(span)) => return Some(span.end),
             Ok(None) => return None,
             Error(()) => {},
         }
     }
-    match forward_end(re, mut c, s, at) {
+    match forward_end(re, mut c, data, at) {
         Found(end) => Some(end),
         Missing => None,
-        Retry => match pike_search(re, mut c, s, at, width, re.start, 1) {
+        Retry => match pike_search(re, mut c, data, at, width, re.start, 1) {
             Some(span) => Some(span.end),
             None => None,
         },
@@ -611,7 +685,7 @@ fn search_with_layouts(
     mut c: Cache,
     f: DfaLayout,
     r: DfaLayout,
-    s: String,
+    data: Bytes,
     at: u64,
     width: u64,
     groups_wanted: u64,
@@ -622,7 +696,7 @@ fn search_with_layouts(
         groups_wanted
     }
     if direct(re.pref_plan.kind) {
-        let Some(span) = direct_match(re, s, at) else {
+        let Some(span) = direct_match(re, data, at) else {
             return None
         }
         if vm_groups > 1 {
@@ -631,14 +705,14 @@ fn search_with_layouts(
                 mut c.work,
                 c.slices.saved,
                 2 * vm_groups,
-                s,
+                data,
                 span.start,
                 span.end,
                 re.anchored,
             ) {
                 return Some(span)
             }
-            return pike_search(re, mut c, s, span.start, span.end, re.anchored, vm_groups)
+            return pike_search(re, mut c, data, span.start, span.end, re.anchored, vm_groups)
         }
         return Some(span)
     }
@@ -653,7 +727,7 @@ fn search_with_layouts(
             ordinary_entry: true,
             skip_enabled: true,
         )
-        return match dfa_search(re, re.forward, mut c.work, f, q, s).half {
+        return match dfa_search(re, re.forward, mut c.work, f, q, data).half {
             Found(end) => {
                 let span = Match(start: 0, end)
                 if vm_groups > 1 {
@@ -662,23 +736,23 @@ fn search_with_layouts(
                         mut c.work,
                         c.slices.saved,
                         2 * vm_groups,
-                        s,
+                        data,
                         0,
                         end,
                         re.anchored,
                     ) {
                         return Some(span)
                     }
-                    return pike_search(re, mut c, s, 0, end, re.anchored, vm_groups)
+                    return pike_search(re, mut c, data, 0, end, re.anchored, vm_groups)
                 }
                 Some(span)
             },
             Missing => None,
-            Retry => pike_search(re, mut c, s, at, width, re.start, vm_groups),
+            Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
         }
     }
     if scans_reverse(re.pref_plan.kind) {
-        match reverse_prefilter(re, mut c, s, at) {
+        match reverse_prefilter(re, mut c, data, at) {
             Ok(None) => return None,
             Ok(Some(span)) => {
                 if vm_groups > 1 {
@@ -687,14 +761,22 @@ fn search_with_layouts(
                         mut c.work,
                         c.slices.saved,
                         2 * vm_groups,
-                        s,
+                        data,
                         span.start,
                         span.end,
                         re.anchored,
                     ) {
                         return Some(span)
                     }
-                    return pike_search(re, mut c, s, span.start, span.end, re.anchored, vm_groups)
+                    return pike_search(
+                        re,
+                        mut c,
+                        data,
+                        span.start,
+                        span.end,
+                        re.anchored,
+                        vm_groups,
+                    )
                 }
                 return Some(span)
             },
@@ -708,7 +790,7 @@ fn search_with_layouts(
         ordinary_entry: true,
         skip_enabled: true,
     )
-    let fwd = dfa_search(re, re.forward, mut c.work, f, fq, s)
+    let fwd = dfa_search(re, re.forward, mut c.work, f, fq, data)
     match fwd.half {
         Found(end) => {
             if vm_groups > 1
@@ -717,7 +799,7 @@ fn search_with_layouts(
                     mut c.work,
                     c.slices.saved,
                     2 * vm_groups,
-                    s,
+                    data,
                     fwd.hit_at,
                     end,
                     re.anchored,
@@ -731,7 +813,7 @@ fn search_with_layouts(
                 ordinary_entry: true,
                 skip_enabled: false,
             )
-            match dfa_search(re, re.reverse, mut c.work, r, rq, s).half {
+            match dfa_search(re, re.reverse, mut c.work, r, rq, data).half {
                 Found(start) => {
                     let span = Match(start, end)
                     if vm_groups > 1 {
@@ -740,23 +822,23 @@ fn search_with_layouts(
                             mut c.work,
                             c.slices.saved,
                             2 * vm_groups,
-                            s,
+                            data,
                             start,
                             end,
                             re.anchored,
                         ) {
                             return Some(span)
                         }
-                        return pike_search(re, mut c, s, start, end, re.anchored, vm_groups)
+                        return pike_search(re, mut c, data, start, end, re.anchored, vm_groups)
                     }
                     Some(span)
                 },
                 Missing => None,
-                Retry => pike_search(re, mut c, s, at, width, re.start, vm_groups),
+                Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
             }
         },
         Missing => None,
-        Retry => pike_search(re, mut c, s, at, width, re.start, vm_groups),
+        Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
     }
 }
 
@@ -765,7 +847,7 @@ fn next_search_layouts(
     mut c: Cache,
     f: DfaLayout,
     r: DfaLayout,
-    s: String,
+    data: Bytes,
     width: u64,
     mut k: Cursor,
     groups_wanted: u64,
@@ -774,23 +856,23 @@ fn next_search_layouts(
         return None
     }
     if k.walk != None || k.excess > EXCESS_PER_BYTE * width {
-        return walk_search(re, mut c, s, width, mut k, groups_wanted)
+        return walk_search(re, mut c, data, width, mut k, groups_wanted)
     }
     let _ = take_excess(mut c.work)
-    let mut found = search_with_layouts(re, mut c, f, r, s, k.at, width, groups_wanted)
+    let mut found = search_with_layouts(re, mut c, f, r, data, k.at, width, groups_wanted)
     if k.after_match {
         if let Some(m) = found {
             if m.start == k.at && m.end == k.at {
                 if k.at == width {
                     found = None
                 } else {
-                    let (_, boundary_at) = scalar(s, k.at)
+                    let boundary_at = next_boundary(data, k.at)
                     found = search_with_layouts(
                         re,
                         mut c,
                         f,
                         r,
-                        s,
+                        data,
                         boundary_at,
                         width,
                         groups_wanted,
@@ -823,26 +905,26 @@ const EXCESS_PER_BYTE: u64 = 16
 fn walk_search(
     re: Regex,
     mut c: Cache,
-    s: String,
+    data: Bytes,
     width: u64,
     mut k: Cursor,
     groups_wanted: u64,
 ) -> Option[Match] {
     if k.walk != Some(c.walk) || c.walk_at != k.at || c.walk_width != width {
         let fresh = unique.new()
-        check_start(s, k.at)
+        check_start(data, k.at)
         k.walk = Some(fresh)
         c.walk = fresh
         c.walk_width = width
         c.doomed = 0
     }
-    let mut found = pike_run(re, mut c, s, k.at, k.at, width, re.start, 1, true)
+    let mut found = pike_run(re, mut c, data, k.at, k.at, width, re.start, 1, true)
     if k.after_match && found == Some(Match(start: k.at, end: k.at)) {
         found = if k.at == width {
             None
         } else {
-            let (_, boundary_at) = scalar(s, k.at)
-            pike_run(re, mut c, s, k.at, boundary_at, width, re.start, 1, true)
+            let boundary_at = next_boundary(data, k.at)
+            pike_run(re, mut c, data, k.at, boundary_at, width, re.start, 1, true)
         }
     }
     let Some(span) = found else {
@@ -859,23 +941,23 @@ fn walk_search(
             mut c.work,
             c.slices.saved,
             2 * groups_wanted,
-            s,
+            data,
             span.start,
             span.end,
             re.anchored,
         ) {
-        return pike_search(re, mut c, s, span.start, span.end, re.anchored, groups_wanted)
+        return pike_search(re, mut c, data, span.start, span.end, re.anchored, groups_wanted)
     }
     found
 }
 
 // The matches a walk finds from at.
-fn walk_count(re: Regex, mut c: Cache, s: String, at: u64, after_match: bool) -> u64 {
-    let width = string.byte_len(s)
+fn walk_count(re: Regex, mut c: Cache, data: Bytes, at: u64, after_match: bool) -> u64 {
+    let width = list.len(data)
     let mut k = cursor(at)
     k.after_match = after_match
     let mut n: u64 = 0
-    while walk_search(re, mut c, s, width, mut k, 1) != None {
+    while walk_search(re, mut c, data, width, mut k, 1) != None {
         n += 1
     }
     n
@@ -885,7 +967,7 @@ fn search_end_with_layout(
     re: Regex,
     mut c: Cache,
     d: DfaLayout,
-    s: String,
+    data: Bytes,
     at: u64,
     width: u64,
 ) -> Option[u64] {
@@ -896,10 +978,10 @@ fn search_end_with_layout(
         ordinary_entry: true,
         skip_enabled: true,
     )
-    match dfa_search(re, re.forward, mut c.work, d, q, s).half {
+    match dfa_search(re, re.forward, mut c.work, d, q, data).half {
         Found(end) => Some(end),
         Missing => None,
-        Retry => match pike_search(re, mut c, s, at, width, re.start, 1) {
+        Retry => match pike_search(re, mut c, data, at, width, re.start, 1) {
             Some(span) => Some(span.end),
             None => None,
         },
@@ -908,32 +990,33 @@ fn search_end_with_layout(
 
 pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     check_cache(re, c)
+    let data = string.as_bytes(s)
     if let Delimited(d) = re.pref_plan.kind {
-        return count_delimited(string.as_bytes(s), d)
+        return count_delimited(data, d)
     }
     if re.pref_plan.kind == ExactSet {
-        return count_exact_set(string.as_bytes(s), re.prefilter, re.pref_plan)
+        return count_exact_set(data, re.prefilter, re.pref_plan)
     }
     if re.anchored_start {
-        return if search_end(re, mut c, s, 0) != None {
+        return if search_end(re, mut c, data, 0) != None {
             1
         } else {
             0
         }
     }
-    let width = string.byte_len(s)
+    let width = list.len(data)
     let mut allowance = EXCESS_PER_BYTE * width
     let _ = take_excess(mut c.work)
     if scans_reverse(re.pref_plan.kind) {
         let mut at: u64 = 0
         let mut matches_found: u64 = 0
-        while let Some(end) = search_end(re, mut c, s, at) {
+        while let Some(end) = search_end(re, mut c, data, at) {
             if re.can_empty && matches_found != 0 && end == at {
                 if at == width {
                     break
                 }
-                let (_, boundary_at) = scalar(s, at)
-                match search_end(re, mut c, s, boundary_at) {
+                let boundary_at = next_boundary(data, at)
+                match search_end(re, mut c, data, boundary_at) {
                     Some(new_end) => {
                         at = new_end
                     },
@@ -947,7 +1030,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
             matches_found += 1
             let excess = take_excess(mut c.work)
             if excess > allowance {
-                return matches_found + walk_count(re, mut c, s, at, true)
+                return matches_found + walk_count(re, mut c, data, at, true)
             }
             allowance -= excess
         }
@@ -956,13 +1039,13 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     let d = dfa_layout(re, c, false)
     let mut at: u64 = 0
     let mut matches_found: u64 = 0
-    while let Some(end) = search_end_with_layout(re, mut c, d, s, at, width) {
+    while let Some(end) = search_end_with_layout(re, mut c, d, data, at, width) {
         if re.can_empty && matches_found != 0 && end == at {
             if at == width {
                 break
             }
-            let (_, boundary_at) = scalar(s, at)
-            match search_end_with_layout(re, mut c, d, s, boundary_at, width) {
+            let boundary_at = next_boundary(data, at)
+            match search_end_with_layout(re, mut c, d, data, boundary_at, width) {
                 Some(new_end) => {
                     at = new_end
                 },
@@ -976,7 +1059,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
         matches_found += 1
         let excess = take_excess(mut c.work)
         if excess > allowance {
-            return matches_found + walk_count(re, mut c, s, at, true)
+            return matches_found + walk_count(re, mut c, data, at, true)
         }
         allowance -= excess
     }
@@ -1059,6 +1142,7 @@ pub fn replace(re: Regex, mut c: Cache, s: String, replacement: String) -> Strin
 /// Overwrites out, retaining its capacity for repeated replacements.
 pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut out: String) {
     check_cache(re, c)
+    let data = string.as_bytes(s)
     string.truncate(mut out, 0)
     let width = string.byte_len(s)
     let mut k = cursor(0)
@@ -1075,7 +1159,7 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
         let f = dfa_layout(re, c, false)
         let r = dfa_layout(re, c, true)
         let has_rep = string.byte_len(replacement) != 0
-        while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
+        while let Some(span) = next_search_layouts(re, mut c, f, r, data, width, mut k, 1) {
             if at < span.start {
                 string.push(mut out, string.slice(s, at, span.start))
             }
@@ -1092,7 +1176,7 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
             let mut g = groups(re)
             while let Some(
                 span,
-            ) = next_search_layouts(re, mut c, f, r, s, width, mut k, re.group_count) {
+            ) = next_search_layouts(re, mut c, f, r, data, width, mut k, re.group_count) {
                 publish_groups(re, c, mut g, span)
                 if at < span.start {
                     string.push(mut out, string.slice(s, at, span.start))
@@ -1106,7 +1190,7 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
             && parts[2].group == REP_LITERAL {
             let pre = string.slice(replacement, parts[0].lo, parts[0].hi)
             let suf = string.slice(replacement, parts[2].lo, parts[2].hi)
-            while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
+            while let Some(span) = next_search_layouts(re, mut c, f, r, data, width, mut k, 1) {
                 if at < span.start {
                     string.push(mut out, string.slice(s, at, span.start))
                 }
@@ -1118,7 +1202,7 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
         } else {
             // Nothing reads a group but the whole match, so no search records captures.
             let g = Groups(owner: re.owner, spans: list.new())
-            while let Some(span) = next_search_layouts(re, mut c, f, r, s, width, mut k, 1) {
+            while let Some(span) = next_search_layouts(re, mut c, f, r, data, width, mut k, 1) {
                 if at < span.start {
                     string.push(mut out, string.slice(s, at, span.start))
                 }

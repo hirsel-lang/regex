@@ -1,8 +1,8 @@
 # Regex
 
-This chapter specifies `hirsel.ai/regex`: regular expressions over `String`. The API uses a lazy DFA with literal prefilters and falls back to the PikeVM.
+This chapter specifies `hirsel.ai/regex`: regular expressions over `String`, and over `Bytes` with `find_bytes`. The API uses a lazy DFA with literal prefilters and falls back to the PikeVM.
 
-**Reference.** The pattern language and its meaning are those of the Rust `regex` crate at commit `fde4946`, built with default features off and the features `std`, `perf`, `unicode-case`, `unicode-perl`, `unicode-gencat`, `unicode-script` and `unicode-bool`: its `regex::Regex` type, with the `*_at` semantics of `find_at`, `is_match_at` and `captures_at`. Where this chapter says "the crate", it means that build. A conformance corpus generated from it (`tools/regex_oracle.rs`) is the oracle for every answer below, and `tools/diff_fuzz.rs` compares the two on random patterns and haystacks. [UNI-1](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/unicode.md#uni-1-one-pinned-unicode-version) owns the Unicode data version. [RE-3](#re-3-matching) defines the start-offset condition. [RE-8](#re-8-size-limits) defines the compiled size refusal.
+**Reference.** The pattern language and its meaning are those of the Rust `regex` crate at commit `fde4946`, built with default features off and the features `std`, `perf`, `unicode-case`, `unicode-perl`, `unicode-gencat`, `unicode-script` and `unicode-bool`: its `regex::Regex` type, with the `*_at` semantics of `find_at`, `is_match_at` and `captures_at`. Where this chapter says "the crate", it means that build. A conformance corpus generated from it (`tools/regex_oracle.rs`) is the oracle for every answer below, and `tools/diff_fuzz.rs` compares the two on random patterns and haystacks. For POSIX syntax (RE-2) the reference is `regcomp` and `regexec` of the GNU C library 2.39 in the `C.UTF-8` locale, observed as programs; `tools/posix` compares the two on random patterns and texts. [UNI-1](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/unicode.md#uni-1-one-pinned-unicode-version) owns the Unicode data version. [RE-3](#re-3-matching) defines the start-offset condition. [RE-8](#re-8-size-limits) defines the compiled size refusal.
 
 **Naming.** A dependent that does not alias the package writes `regex.new`, `regex.Regex` and so on. Variants are written bare (`Syntax(e)`, `TooBig(n)`).
 
@@ -20,18 +20,21 @@ pub opaque type Cursor: key
 pub type Match: key { start: u64, end: u64 }
 pub type SyntaxError: key { at: u64, kind: SyntaxKind }
 pub type Error = Syntax(SyntaxError) | TooBig(u64)
+pub type Syntax: key = Perl | Basic | Extended
+pub type Options: key { syntax: Syntax, longest: bool, ignore_case: bool, newline: bool }
 ```
 
-- A **`Regex`** is a compiled pattern. Nothing changes it after `new`. It is `shareable`, so many tasks can search with one regex, each with its own cache.
+- A **`Regex`** is a compiled pattern. Nothing changes it after `new` or `new_with`. It is `shareable`, so many tasks can search with one regex, each with its own cache.
 - A **`Cache`** holds the mutable search state of one regex: the lazily built automaton states and the scratch of the fallback engine. It is one block, admitted whole when it is made (RE-6). Searching writes into it and never grows it.
 - A **`Groups`** holds one span or none for each group of one regex.
 - A **`Cursor`** holds the state of an iteration: where the next search starts, whether a match ended there, and whether the iteration is finished (RE-4).
-- A **`Match`** is a byte range `[start, end)` of the haystack. `start` and `end` are always scalar boundaries.
+- A **`Match`** is a byte range `[start, end)` of the haystack. In a `String`, `start` and `end` are always scalar boundaries.
 
 Each `Regex` holds an identity from `unique.new()` ([MEM-18](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-18-pools-are-library-code)), made by `new`. `cache(re)`, `cache_with_budget(re, ..)` and `groups(re)` record it, and `clone` of a regex, cache or groups keeps it. Two regexes compiled separately from equal patterns have different identities. **Passing a `Cache` or `Groups` made for another regex is a failure** with primary cause `Fail` (RE-7).
 
 ```hirsel
 pub fn new(pattern: String) -> Result[Regex, Error]
+pub fn new_with(pattern: String, options: Options) -> Result[Regex, Error]
 pub fn size(re: Regex) -> u64
 pub fn cache(re: Regex) -> Cache
 pub fn cache_with_budget(re: Regex, budget: u64) -> Cache
@@ -45,6 +48,7 @@ pub fn group_len(re: Regex) -> u64
 pub fn group_index(re: Regex, name: String) -> Option[u64]
 pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match]
+pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match]
 pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> bool
 pub fn group(g: Groups, i: u64) -> Option[Match]
 pub fn cursor(at: u64) -> Cursor
@@ -56,6 +60,13 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
 pub fn split(re: Regex, mut c: Cache, s: String) -> List[String]
 pub fn unicode_property_message(pattern: String, error: SyntaxError) -> Option[String]
 ```
+
+`new(p)` is `new_with(p, Options(syntax: Perl, longest: false, ignore_case: false, newline: false))`. The options:
+
+- `syntax` is the pattern language (RE-2): `Perl` is the crate's, `Basic` and `Extended` are the two of POSIX.
+- `longest` asks for the leftmost-longest match, the POSIX rule, in place of the leftmost-first one (RE-3). It is separate from `syntax`, so any pair of the two is allowed.
+- `ignore_case` is the crate's `i` flag, on for the whole pattern.
+- `newline` lets `^` and `$` hold at every line, as the crate's `m` flag does. In POSIX syntax, `.` and a negated bracket then never match a newline, as under `REG_NEWLINE`.
 
 `replace_into` checks the cache, clears the destination and retains its capacity for the result. It writes the same text that `replace` returns. A failed operation can leave partial output.
 
@@ -78,8 +89,9 @@ Use `unicode_property_message(p, e)` for an unsupported property's name and the 
   The Unicode word class is the UTS #18 simple word class: Alphabetic, marks (M), decimal digits (Nd), connector punctuation (Pc) and Join_Control. It includes U+0301 COMBINING ACUTE ACCENT and U+2167 ROMAN NUMERAL EIGHT, an alphabetic letter number. `[^\W_]` uses the same class with ASCII underscore removed. So `(?i)k` matches the Kelvin sign, `(?i)[^k]` does not, and `(?i)ss` does not match `ß`. The tables are package constants ([LANG-20](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/language.md#lang-20-constants)) and are never charged.
 - **Unicode properties.** `\p{..}`, `\P{..}` and the one-letter forms are looked up as the crate looks them up. The name is normalized (UAX44-LM3: case, spaces, `_`, `-` and a leading `is` are ignored), then resolved in the crate's order: a bare name is a binary property (unless it is `cf`, `sc` or `lc`), then a General_Category value, then a Script value; `K=V`, `K:V` and `K!=V` take a General_Category or Script value. The data is the Unicode 18.0.0 Character Database itself ([UNI-1](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/unicode.md#uni-1-one-pinned-unicode-version)).
   - Accepted: every General_Category value with `Any`, `Assigned` and `ASCII` (`\pL`, `\p{Lu}`, `\p{gc=Nd}`, `\p{gc!=Nd}`, `\p{cf}`, `\p{lc}`, `\p{sc}`), every Script value (`\p{Greek}`, `\p{sc=Grek}`, `\p{sc=Unknown}`), and the binary properties `White_Space`, `Alphabetic`, `Lowercase`, `Uppercase`, `ID_Start`, `ID_Continue`, `XID_Start`, `XID_Continue`, `Default_Ignorable_Code_Point`, `Math`, `ASCII_Hex_Digit`, `Hex_Digit`, `Join_Control`, `Dash`, `Diacritic`, `Extender`, `Ideographic`, `Unified_Ideograph`, `Quotation_Mark`, `Soft_Dotted`, `Terminal_Punctuation`, `Pattern_Syntax`, `Pattern_White_Space`, `Variation_Selector`, `Noncharacter_Code_Point` and the `Other_*` contributory properties.
-  - The crate also accepts the binary properties outside this list (such as `Emoji` and `Bidi_Control`) and `Script_Extensions` (`\p{scx=Greek}`). The package refuses them with `UnicodePropertyNotFound`. These are the only patterns the crate accepts and the package refuses. The other way round, the package accepts `\p{sc=Unknown}` (`Zzzz`, every scalar `Scripts.txt` leaves out), which the crate refuses with `UnicodePropertyValueNotFound`. The corpus leaves out the crate's rows for these patterns.
+  - The crate also accepts the binary properties outside this list (such as `Emoji` and `Bidi_Control`) and `Script_Extensions` (`\p{scx=Greek}`). The package refuses them with `UnicodePropertyNotFound`. These and the brackets below are the only patterns the crate accepts and the package refuses. The other way round, the package accepts `\p{sc=Unknown}` (`Zzzz`, every scalar `Scripts.txt` leaves out), which the crate refuses with `UnicodePropertyValueNotFound`. The corpus leaves out the crate's rows for these patterns.
   - Every other query is refused with the crate's error: `UnicodePropertyValueNotFound` when the crate cannot resolve a value (`\p{gc=Nope}`, `\p{sc=Nope}`, `\p{wspace=y}`), and `UnicodePropertyNotFound` otherwise (`\p{Nope}`, `\p{age=3.0}`, `\p{wb=ALetter}`).
+- **Collating elements.** `[.` and `[=` inside a class, closed by `.]` and `=]`, are refused with `UnsupportedCollation`. The crate reads `[[.a.]]` as a nested class of `.` and `a`, which is not what a pattern written for a POSIX tool means. Write `[.a]` for that class.
 - **Always refused**, as the crate refuses them:
   - backreferences and look-around: `UnsupportedBackreference` and `UnsupportedLookAround`;
   - a pattern that could match bytes that are not UTF-8, such as `(?-u:\xFF)` or `(?-u:\W)`: `InvalidUtf8`;
@@ -90,7 +102,7 @@ A refused pattern returns `Error(Syntax(SyntaxError(at, kind)))`. `at` is the by
 the query from the original pattern and the supported property families: General_Category values, Unicode 18.0.0 Script values and the core binary properties above. It returns
 `None` for other syntax kinds or when the pattern has no property at that offset.
 It parses the supplied pattern with the usual parser scratch admission.
-The kinds are the crate's syntax and translation error kinds, less three this build cannot raise (`UnicodePerlClassNotFound`, `UnicodeCaseUnavailable` and `InvalidLineTerminator`):
+The kinds are the crate's syntax and translation error kinds, less three this build cannot raise (`UnicodePerlClassNotFound`, `UnicodeCaseUnavailable` and `InvalidLineTerminator`), and two of the package's own: `UnsupportedCollation`, and `ClassNameInvalid` for an unknown `[:name:]` in POSIX syntax:
 
 ```hirsel
 pub type SyntaxKind: key = CaptureLimitExceeded | ClassEscapeInvalid | ClassRangeInvalid
@@ -103,7 +115,7 @@ pub type SyntaxKind: key = CaptureLimitExceeded | ClassEscapeInvalid | ClassRang
   | RepetitionMissing | SpecialWordBoundaryUnclosed | SpecialWordBoundaryUnrecognized
   | SpecialWordOrRepetitionUnexpectedEof | UnicodeClassInvalid | UnsupportedBackreference
   | UnsupportedLookAround | UnicodeNotAllowed | InvalidUtf8 | UnicodePropertyNotFound
-  | UnicodePropertyValueNotFound
+  | UnicodePropertyValueNotFound | ClassNameInvalid | UnsupportedCollation
 ```
 
 ```hirsel
@@ -118,9 +130,30 @@ fn property() -> Result[regex.Regex, regex.Error] {
 }
 ```
 
-**Compared with POSIX and Perl.** There is one syntax and one matching rule, the crate's. A tool that takes another dialect must translate it, and these constructs have no translation:
+**POSIX syntax.** `Basic` and `Extended` are the two POSIX grammars with the additions of the GNU tools. `new_with` accepts what `regcomp` accepts and refuses what it refuses, apart from the differences below.
 
-- **POSIX basic and extended.** There is no mode for either grammar: `\(a\)`, `a\{2\}` and `a\|b` match literal characters. Matching is leftmost-first, never leftmost-longest, so `a|ab` on `ab` matches `a`. Back-references are refused. `[.x.]` and `[=x=]` inside a bracket are **not** refused: `[[.a.]]` is the nested class of `.` and `a`. `[]a]`, `[^]a]`, `[[:alpha:]]`, `\<` and `\>` mean what they do in GNU tools; `\<` and `\>` are refused inside a class. `a{,3}`, an unclosed `{` and a leading `*` are refused rather than literal.
+- **Both:** `.`, `*`, brackets, `^`, `$`, `\w \W \s \S`, and the assertions `\b \B \< \>`, `` \` `` (start of text) and `\'` (end of text). A backslash before any other character makes it literal. A lone `\` at the end is `EscapeUnexpectedEof`.
+- **`Basic`:** `\(..\)`, `\{n,m\}`, `\|`, `\+` and `\?` are operators, and the same characters without the backslash are literal. `^` is an assertion only where a branch or group starts, and `$` only where one ends. A `*` with nothing before it is a literal.
+- **`Extended`:** `(..)`, `{n,m}`, `|`, `+` and `?` are operators. `^` and `$` are always assertions. An operator with nothing before it is `RepetitionMissing`, and a `)` that closes nothing is a literal.
+- **Counts:** `{n}`, `{n,}`, `{,m}` and `{n,m}`, up to 32,767. A larger count is `DecimalInvalid`, and a `{` that does not hold a count is refused.
+- **Brackets:** a `]` that comes first is a literal, a backslash is a literal, and `[:name:]` takes the twelve POSIX names. The classes are Unicode's, with the C library's choices: `[:digit:]` and `[:xdigit:]` are ASCII, other decimal digits are letters, and a no-break space is punctuation. With `ignore_case`, range ends compare in upper case, so `[A-z]` holds letters alone.
+- **Refused by name:** back-references (`UnsupportedBackreference`), and `[.x.]` or `[=x=]` around more than one character or none (`UnsupportedCollation`). Around one character they mean that character: no locale's collation table is consulted.
+
+These answers differ from the C library's on purpose:
+
+| Pattern | Here | GNU C library 2.39 |
+|---|---|---|
+| An assertion in a repeated group, `(^a)+b` on `aab` | No match: `^` holds only at the start. GNU `grep` agrees. | Matches all of `aab`: the copies lose the assertion. |
+| An anchor inside a pattern beside a newline, without `newline`: `a$.b` on `a\nb` | No match | Matches |
+| `a*\B` on `ca` | The empty match at 1, the leftmost | The empty match at 2 |
+| An escaped ordinary letter with `ignore_case`, `\x` on `x` | Matches | Never matches |
+| A range with an end above U+007F, `[a-é]` | By scalar value | Refused in `C.UTF-8` |
+| `ignore_case` for `ı`, `ß` and `ẞ`, `θ` and `ϴ`, and the like | Unicode simple case folding | The C library's upper and lower case tables |
+| A word assertion beside a byte that is not UTF-8 | The byte is not a word scalar | Not found |
+| A pattern with several mistakes | The first one by position | Sometimes a later one |
+
+**Compared with Perl.** These Perl constructs have no counterpart in `Perl` syntax or mean something else there:
+
 - **Perl, refused.** Look-around, back-references by number or name, atomic groups `(?>..)`, branch reset `(?|..)`, conditionals, `(?1)`, comments `(?#..)`, `(?'n'..)`, `(?^..)`, `(?n)`, `(?xx)`, `\Q..\E`, `\K`, `\G`, `\R`, `\X`, `\h`, `\H`, `\V`, `\N`, `\Z`, `\C`, `\cX`, `\e`, `\o{..}`, octal escapes, `\N{U+..}`, `\p{^X}`, `\p{L&}` and `\p{scx=..}`.
 - **Perl, accepted with another meaning.** `a++`, `a*+` and `a?+` repeat a repeat and are not possessive. `(?R)` turns on CRLF mode and does not recurse. `\v` is the vertical tab alone. `\d`, `\w`, `\s` and `\b` are Unicode unless `(?-u:..)` surrounds them. `&&`, `--`, `~~` and `[` are operators inside a class.
 
@@ -130,9 +163,11 @@ A search of `s` from `at` gives the crate's `find_at(s, at)` answer: the **leftm
 
 - **`at`.** The search starts at `at`, but assertions see the whole haystack: `^`, `\b` and the other look-behind assertions at `at` look at `s` before `at`, as in the crate.
 - **Start-offset condition.** `at` must be at most `string.byte_len(s)` and a scalar boundary, as for `string.slice`. Otherwise the operation fails with `Bounds` (RE-7). The crate accepts an `at` inside a scalar: the empty pattern on `"é"` from 1 gives `[2,2)` there and `Bounds` here.
+- **Longest.** Under `longest`, the match is the leftmost-longest one: it starts earliest at or after `at`, and is the longest of those that start there. Lazy repetition then makes no difference to the span. The bounds of RE-7 are the same.
 - **Positions** are byte offsets into `s`. No match, empty or not, starts or ends inside a scalar: a candidate empty match that would is skipped, as in the crate.
 - `is_match(re, mut c, s, at)` is whether `find` would return a match.
 - `find(re, mut c, s, at)` returns the match, or `None`.
+- `find_bytes(re, mut c, data, at)` is `find` over bytes that need not be UTF-8, and gives `find`'s answer when they are. The start-offset condition is the same, and a byte that belongs to no scalar is a boundary on both sides. Such a byte matches nothing: not `.`, not a negated class, not `\W`. To a word assertion it is not a word scalar.
 
 ```hirsel
 fn leftmost_first(re: regex.Regex) -> Option[regex.Match] {   // re from new("ab|abc")
@@ -167,6 +202,7 @@ A `Groups` holds one span or none for each group of its regex. `groups(re)` make
   - `group_len(re)` is 1 plus the largest number of a group that is not removed. It is the crate's `captures_len()`. So `(a)|b(?<gone>c){0}` has 2 groups, and `(?<gone>a){0}(?<live>a)` has 3, with group 1 always none.
   - `group_index(re, name)` is the number of the group named `name`, or `None` when no group that is not removed has that name. It agrees with the crate's `capture_names()`.
 - `captures(re, mut c, s, at, mut g)` searches as `find` does. On a match it writes every group's span into `g` and returns `true`; the spans are the crate's `captures_at(s, at)` spans in the original haystack, and a group that took no part is none. An empty span (`[i, i)`) that took part differs from none. On no match it returns `false` and sets every group of `g` to none.
+- **Under `longest`** the span is the longest one, and the groups are those of the path the pattern prefers among the paths that match that span, as in RE2 and Go. POSIX instead makes each group from left to right as long as it can be, so `(a|ab)(bcd|cd)` on `abcd` has group 1 at `a` here and at `ab` there.
 - `next_captures(re, mut c, s, mut k, mut g)` is to `captures` what `next` is to `find`. When it returns `false`, every group of `g` is none.
 - `group(g, i)` is group `i`'s span, or `None` when it is none or `i` is not below `group_len`.
 
@@ -208,7 +244,7 @@ The package is ordinary Hirsel code: it has no bodiless function and adds no cor
 - **`cache(re)`** is `cache_with_budget(re, b)`, and `cache_bytes(re)` is `cache_bytes_with_budget(re, b)`, for the budget `b` the pattern asks for: `4 × W(S)` bytes with `S = 16 × Nf`, at least 64 and at most 512, or `DEFAULT_CACHE_BUDGET` (262,144) when that is less. The pattern `a` gets 96 states in 20,728 bytes.
 - **`groups(re)`** makes one `List[u64]` of `2 × group_len(re)` words and admits `round8(16 × group_len(re))` bytes in one admission, or raises `Capacity`.
 - **Clones.** Every word of a cache's and a groups' list is written, so a list's length is its capacity, and `clone` admits exactly the cache's `cache_bytes_with_budget(re, budget)` or `round8(16 × group_len(re))` again ([MEM-17](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-17-clone)).
-- **Searching admits nothing.** `is_match`, `find`, `captures`, `next`, `next_captures` and `count` call no allocating operation, on any path: clearing, restarting and falling back included. They write only into the `Cache`, `Groups` and `Cursor` they are lent.
+- **Searching admits nothing.** `is_match`, `find`, `find_bytes`, `captures`, `next`, `next_captures` and `count` call no allocating operation, on any path: clearing, restarting and falling back included. They write only into the `Cache`, `Groups` and `Cursor` they are lent.
 
 **Automaton states.** A state is named by its set of automaton states and the byte context beside it. A forward key lists the states in priority order. A reverse key has no order, so when its states outnumber the 32-bit words of one bit per reverse state, it is stored as those bits instead; the states of a class's reversed byte automaton that share a last byte make such keys. Either form is one entry of the same key arena.
 

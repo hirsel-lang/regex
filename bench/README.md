@@ -77,3 +77,37 @@ Cyrillic is 11× faster (target 10–40×). On the Han text, `\p{Han}+` runs at 
 the level count and the captures walk stay at parity (0.92–1.32×), and `replace` is 3.1×
 faster. Both ReDoS patterns finish 10 KiB in under 30 µs in both versions; the
 linear bound itself is a law in `laws.hirsel`.
+
+## 2.0.4 to 2.1.0
+
+2.0.5 made every whole pass over a text linear, and 2.1.0 added POSIX syntax, longest
+matches and byte searches. Each ratio is the later version's time over the earlier one's:
+the median over pairs of runs that alternate (A B B A), pinned to one core of a shared
+machine. 2.0.4 against 2.0.5 had 6 pairs on one machine, and 2.0.5 against 2.1.0 had 16 pairs
+on each of two (both medians are shown). Single pairs vary by 5 to 10% and more, so a ratio
+between 0.95 and 1.05 shows no difference. Every answer agrees.
+
+| Workload | Op | 2.0.5 / 2.0.4 | 2.1.0 / 2.0.5 |
+|---|---|--:|--:|
+| 1 literals | count | 0.96 | 0.99, 0.97 |
+| 2 word | count | 0.97 | 0.95, 0.96 |
+| 3a han | count | 0.94 | 0.96, 0.98 |
+| 3b han-range | count | 0.93 | 0.95, 0.98 |
+| 3c cyrillic | count | 0.95 | 0.99, 0.99 |
+| 4a date-miss | find | 0.96 | 1.00, 0.99 |
+| 4b error-hit | find | 0.92 | 1.03, 1.05 |
+| 5a levels | count | 0.93 | 0.96, 0.96 |
+| 5b levels | captures | 1.03 | 1.01, 1.00 |
+| 5c levels | replace | 0.96 | 0.96, 0.98 |
+| 6a optional | count | 0.96 | 0.97, 0.96 |
+| 6b nested | count | 0.87 | 1.06, 1.01 |
+| 7a lazy | count | 943 ms to 11.1 ms | 1.05, 1.03 |
+| 7b lazy | captures | 926 ms to 12.0 ms | 1.07, 1.05 |
+| 7c lazy | replace | 920 ms to 11.6 ms | 1.06, 1.03 |
+| 8a dot | count | 0.88 | 0.98, 0.99 |
+| 8b word-captures | captures | 0.98 | 1.00, 1.00 |
+| 8c empty | count | 0.99 | 0.90, 0.92 |
+
+Instructions repeat to within a millionth. The whole bench takes 24.83 billion in 2.0.5 and
+24.20 billion in 2.1.0. The lazy rows alone, which run on the fallback engine, take 2.8%
+more in 2.1.0.

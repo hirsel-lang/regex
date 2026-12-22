@@ -1,10 +1,10 @@
 // Stage a workspace in DEST with the regex package (this checkout, or PACKAGE) as member
-// `regex` beside `examples`, `bench` and `re2`, because a Path dependency must name a workspace
-// member. Paths are relative to the repository root. Run from this directory:
+// `regex` beside `examples`, `bench`, `re2` and `posix`, because a Path dependency must name a
+// workspace member. Paths are relative to the repository root. Run from this directory:
 // hirsel run . --frozen -- DEST [PACKAGE]
 
 const WORKSPACE: String =
-    "pkg_v1.Workspace(members: [\"regex\", \"examples\", \"bench\", \"re2\"])\n"
+    "pkg_v1.Workspace(members: [\"regex\", \"examples\", \"bench\", \"re2\", \"posix\"])\n"
 
 /// Copy the manifest and the top-level .hirsel files of `from` into DEST/`to`.
 fn stage(root: Dir, from: String, dest: String, to: String) -> Result[u64, String] waits {
@@ -36,12 +36,14 @@ fn run(root: Dir, dest: String, package: String) -> Result[(), String] waits {
     stage(root, package, dest, "regex")?
     stage(root, "examples", dest, "examples")?
     stage(root, "bench", dest, "bench")?
-    stage(root, "tools/re2", dest, "re2")?
-    let mut log: Bytes = list.new()
-    std.file.read(root, mut log, "re2_log.hirsel") ?=> |_| "cannot read re2_log.hirsel"
-    let runner = std.dir.narrow(root, "\(dest)/re2") ?=> |_| "cannot open \(dest)/re2"
-    std.file.replace(runner, "re2_log.hirsel", log)
-        ?=> |_| "cannot write \(dest)/re2/re2_log.hirsel"
+    for name in ["re2", "posix"] {
+        stage(root, "tools/\(name)", dest, name)?
+        let mut log: Bytes = list.new()
+        std.file.read(root, mut log, "\(name)_log.hirsel") ?=> |_| "cannot read \(name)_log.hirsel"
+        let runner = std.dir.narrow(root, "\(dest)/\(name)") ?=> |_| "cannot open \(dest)/\(name)"
+        std.file.replace(runner, "\(name)_log.hirsel", log)
+            ?=> |_| "cannot write \(dest)/\(name)/\(name)_log.hirsel"
+    }
     let top = std.dir.narrow(root, dest) ?=> |_| "cannot open \(dest)"
     std.file.replace(top, "hirsel.hdata", string.as_bytes(WORKSPACE))
         ?=> |_| "cannot write \(dest)/hirsel.hdata"

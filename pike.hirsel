@@ -4,9 +4,58 @@ fn ascii_word(c: u8) -> bool {
     int.is_ascii_alpha(c) || int.is_ascii_digit(c) || c == b'_'
 }
 
-fn unicode_word(s: String, at: u64) -> bool {
-    match string.next_scalar(s, at) {
-        Some((c, _)) => word_char(c),
+// The scalar that starts at at and the offset after it, or None where the bytes are not
+// UTF-8.
+fn scalar_at(data: Bytes, at: u64) -> Option[(char, u64)] {
+    if at >= list.len(data) {
+        return None
+    }
+    let lead = data[at]
+    let head = string.utf8_head(lead)?
+    let end = at + head.width
+    if end > list.len(data) {
+        return None
+    }
+    if head.width == 1 {
+        return Some((char.from_u32(int.widen(lead))?, end))
+    }
+    if data[at + 1] < head.low || data[at + 1] > head.high {
+        return None
+    }
+    let mut value: u32 = int.widen(lead & (0x7F >> int.narrow(head.width)))
+    for i in at + 1 .. end {
+        if !continues(data, i) {
+            return None
+        }
+        value = (value << 6) | int.widen(data[i] & 0x3F)
+    }
+    Some((char.from_u32(value)?, end))
+}
+
+fn continues(data: Bytes, at: u64) -> bool {
+    at < list.len(data) && (data[at] & 0xC0) == 0x80
+}
+
+// The scalar that holds the byte before at, and the offset after that scalar.
+fn scalar_before(data: Bytes, at: u64) -> Option[(char, u64)] {
+    if at == 0 {
+        return None
+    }
+    let mut head = at - 1
+    while head != 0 && at - head < 4 && continues(data, head) {
+        head -= 1
+    }
+    scalar_at(data, head)
+}
+
+// Whether at falls inside a scalar. A continuation byte that belongs to no scalar stands
+// alone.
+fn inside_scalar(data: Bytes, at: u64) -> bool {
+    if !continues(data, at) {
+        return false
+    }
+    match scalar_before(data, at) {
+        Some((_, end)) => end > at,
         None => false,
     }
 }
@@ -27,6 +76,14 @@ fn word_char(c: char) -> bool {
     }
 }
 
+// Whether a scalar is a word scalar to an assertion of the given mode.
+fn mode_word(c: char, mode: u64) -> bool {
+    if (mode & POSIX) != 0 {
+        return c == '_' || char.is_alphabetic(c) || char.category(c) == Nd
+    }
+    word_char(c)
+}
+
 // A word assertion between a scalar that is (left) or is not a word scalar and the
 // next (right); the ends of the text are not word scalars.
 fn word_assertion(kind: AssertKind, left: bool, right: bool) -> bool {
@@ -40,10 +97,10 @@ fn word_assertion(kind: AssertKind, left: bool, right: bool) -> bool {
     }
 }
 
-// Whether an assertion holds at byte offset at of s. Unicode word assertions decode the
+// Whether an assertion holds at byte offset at of data. Unicode word assertions decode the
 // scalars on both sides and fail inside a scalar.
-fn assertion(kind: AssertKind, mode: u64, s: String, at: u64) -> bool {
-    let width = string.byte_len(s)
+fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
+    let width = list.len(data)
     match kind {
         StartText => return at == 0,
         EndText => return at == width,
@@ -55,10 +112,10 @@ fn assertion(kind: AssertKind, mode: u64, s: String, at: u64) -> bool {
             if !lines {
                 return false
             }
-            let prev = byte(s, at - 1)
+            let prev = data[at - 1]
             let crlf = (mode & CRLF) != 0
             let successor: u8 = if at != width {
-                byte(s, at)
+                data[at]
             } else {
                 0
             }
@@ -72,10 +129,10 @@ fn assertion(kind: AssertKind, mode: u64, s: String, at: u64) -> bool {
             if !lines {
                 return false
             }
-            let successor = byte(s, at)
+            let successor = data[at]
             let crlf = (mode & CRLF) != 0
             let prev: u8 = if at != 0 {
-                byte(s, at - 1)
+                data[at - 1]
             } else {
                 0
             }
@@ -84,30 +141,28 @@ fn assertion(kind: AssertKind, mode: u64, s: String, at: u64) -> bool {
         _ => {},
     }
     let prev: u8 = if at != 0 {
-        byte(s, at - 1)
+        data[at - 1]
     } else {
         0
     }
     let successor: u8 = if at != width {
-        byte(s, at)
+        data[at]
     } else {
         0
     }
     let mut left = ascii_word(prev)
     let mut right = ascii_word(successor)
     if (mode & UNICODE) != 0 {
-        if !string.is_boundary(s, at) {
+        if inside_scalar(data, at) {
             return false
         }
-        if at != 0 {
-            let mut before = at - 1
-            while !string.is_boundary(s, before) {
-                before -= 1
-            }
-            left = unicode_word(s, before)
+        left = match scalar_before(data, at) {
+            Some((c, end)) => end == at && mode_word(c, mode),
+            None => false,
         }
-        if at != width {
-            right = unicode_word(s, at)
+        right = match scalar_at(data, at) {
+            Some((c, _)) => mode_word(c, mode),
+            None => false,
         }
     }
     word_assertion(kind, left, right)
@@ -132,7 +187,7 @@ fn closure(
     flow: Pike,
     mut work: List[u32],
     mut into: Frontier,
-    s: String,
+    data: Bytes,
     at: u64,
     entry: u64,
 ) {
@@ -218,7 +273,7 @@ fn closure(
                         work[into.offset + into.extent] = id
                         work[into.offset + flow.width + state] = int.narrow(into.extent)
                         into.extent += 1
-                        if assertion(assert_kind(left), right, s, at) {
+                        if assertion(assert_kind(left), right, data, at) {
                             state = third
                         } else {
                             break
@@ -244,12 +299,11 @@ fn pike_onepass(
     mut work: List[u32],
     saved: u64,
     slots: u64,
-    s: String,
+    data: Bytes,
     at: u64,
     width: u64,
     entry: u64,
 ) -> bool {
-    let data = string.as_bytes(s)
     let words = 2 * slots
     let mut k: u64 = 0
     while k + 4 <= words {
@@ -433,9 +487,9 @@ fn pike_onepass(
                     b_state
                 }
             },
-            MatchOp => return pos == width && string.is_boundary(s, pos),
+            MatchOp => return pos == width,
             AssertOp => {
-                if assertion(assert_kind(int.widen(inst.a)), int.widen(inst.b), s, pos) {
+                if assertion(assert_kind(int.widen(inst.a)), int.widen(inst.b), data, pos) {
                     state = int.widen(inst.c)
                 } else {
                     return false
@@ -446,27 +500,53 @@ fn pike_onepass(
     }
 }
 
+// Where the threads after the match at rank that started where it did end. On a walk they
+// may become doomed threads too.
+cold fn rivals(
+    mut c: Cache,
+    now: Frontier,
+    now_slots: u64,
+    words: u64,
+    rank: u64,
+    walk: bool,
+) -> u64 {
+    let row = now_slots + words * rank
+    let mut ready = rank + 1
+    while ready < now.ready {
+        let other = now_slots + words * ready
+        if c.work[other] != c.work[row] || c.work[other + 1] != c.work[row + 1] {
+            break
+        }
+        if walk {
+            c.work[c.slices.doomed + c.doomed] = c.work[now.offset + ready]
+            c.doomed += 1
+        }
+        ready += 1
+    }
+    ready
+}
+
 fn pike_search(
     re: Regex,
     mut c: Cache,
-    s: String,
+    data: Bytes,
     at: u64,
     width: u64,
     entry: u64,
     groups_wanted: u64,
 ) -> Option[Match] {
-    pike_run(re, mut c, s, at, at, width, entry, groups_wanted, false)
+    pike_run(re, mut c, data, at, at, width, entry, groups_wanted, false)
 }
 
 // Searches from at. A walk also knows doomed threads: the states at c.slices.doomed
 // that cannot reach a match from position from. They run ahead of every other thread,
 // so a live thread that meets one is dropped and is never followed past a match twice.
-// On a match, the threads preferred to it failed, so they and the doomed ones that are
-// left become the doomed threads at its end.
+// On the last match, the threads that could still have replaced it failed, so they and the
+// doomed ones that are left become the doomed threads at its end.
 fn pike_run(
     re: Regex,
     mut c: Cache,
-    s: String,
+    data: Bytes,
     from: u64,
     at: u64,
     width: u64,
@@ -474,7 +554,6 @@ fn pike_run(
     groups_wanted: u64,
     walk: bool,
 ) -> Option[Match] {
-    let data = string.as_bytes(s)
     let flow = Pike(
         width: list.len(re.forward),
         slots: 2 * groups_wanted,
@@ -518,7 +597,7 @@ fn pike_run(
         ci += 1
     }
     if pos >= at {
-        closure(re, flow, mut c.work, mut now, s, pos, entry)
+        closure(re, flow, mut c.work, mut now, data, pos, entry)
     }
     while now.ready > lost || pos < at {
         let mut rank: u64 = 0
@@ -531,96 +610,107 @@ fn pike_run(
             0
         }
         let now_slots = now.offset + 2 * flow.width
-        while rank < now.ready {
-            if rank == lost {
-                lost_next = later.ready
-            }
-            let state: u64 = int.widen(c.work[now.offset + rank])
-            let row = now_slots + words * rank
-            let inst = re.forward[state]
-            match inst.op {
-                MatchOp => {
-                    if rank >= lost && string.is_boundary(s, pos) {
-                        let lo: u64 = (int.widen(c.work[row + 1]) << 32) | int.widen(c.work[row])
-                        let hi: u64 = (int.widen(c.work[row + 3]) << 32)
-                            | int.widen(c.work[row + 2])
-                        found = Some(Match(start: lo, end: hi))
-                        let mut k: u64 = 0
-                        while k < words {
-                            c.work[flow.saved + k] = c.work[row + k]
-                            k += 1
-                        }
-                        if walk {
-                            c.doomed = rank
-                            for i in 0u64 .. rank {
-                                c.work[c.slices.doomed + i] = c.work[now.offset + i]
-                            }
-                        }
-                        break
-                    }
-                },
-                ByteOp => {
-                    if pos < width {
-                        let interval = inst.a
-                        if (interval & 255) <= ch && ch <= (interval >> 8) {
-                            let successor: u64 = int.widen(inst.b)
-                            if skip_enabled && successor == entry && later.ready == 0 {
-                                let Some(
-                                    hit,
-                                ) = prefilter_at(data, re.prefilter, pref, next_pos) else {
-                                    return found
-                                }
-                                if hit != next_pos {
-                                    next_pos = hit
-                                    later.extent = 0
-                                }
-                            }
+        // An empty match must not split a scalar; whatever has consumed bytes never does.
+        let splits = (ch & 0xC0) == 0x80 && inside_scalar(data, pos)
+        loop {
+            while rank < now.ready {
+                if rank == lost {
+                    lost_next = later.ready
+                }
+                let state: u64 = int.widen(c.work[now.offset + rank])
+                let row = now_slots + words * rank
+                let inst = re.forward[state]
+                match inst.op {
+                    MatchOp => {
+                        if rank >= lost && !splits {
+                            let lo: u64 = (int.widen(c.work[row + 1]) << 32)
+                                | int.widen(c.work[row])
+                            let hi: u64 = (int.widen(c.work[row + 3]) << 32)
+                                | int.widen(c.work[row + 2])
+                            found = Some(Match(start: lo, end: hi))
                             let mut k: u64 = 0
                             while k < words {
-                                c.work[flow.row + k] = c.work[row + k]
+                                c.work[flow.saved + k] = c.work[row + k]
                                 k += 1
                             }
-                            closure(re, flow, mut c.work, mut later, s, next_pos, successor)
-                        }
-                    }
-                },
-                SparseOp => {
-                    if pos < width {
-                        let start: u64 = int.widen(inst.a)
-                        let end_edge = start + int.widen(inst.b)
-                        let mut has_next = false
-                        let mut successor: u64 = 0
-                        for j in start .. end_edge {
-                            let edge = re.edges[j]
-                            if edge.lo <= ch && ch <= edge.hi {
-                                successor = int.widen(edge.target)
-                                has_next = true
-                                break
-                            }
-                        }
-                        if has_next {
-                            if skip_enabled && successor == entry && later.ready == 0 {
-                                let Some(
-                                    hit,
-                                ) = prefilter_at(data, re.prefilter, pref, next_pos) else {
-                                    return found
-                                }
-                                if hit != next_pos {
-                                    next_pos = hit
-                                    later.extent = 0
+                            if walk {
+                                c.doomed = rank
+                                for i in 0u64 .. rank {
+                                    c.work[c.slices.doomed + i] = c.work[now.offset + i]
                                 }
                             }
-                            let mut k: u64 = 0
-                            while k < words {
-                                c.work[flow.row + k] = c.work[row + k]
-                                k += 1
-                            }
-                            closure(re, flow, mut c.work, mut later, s, next_pos, successor)
+                            break
                         }
-                    }
-                },
-                _ => {},
+                    },
+                    ByteOp => {
+                        if pos < width {
+                            let interval = inst.a
+                            if (interval & 255) <= ch && ch <= (interval >> 8) {
+                                let successor: u64 = int.widen(inst.b)
+                                if skip_enabled && successor == entry && later.ready == 0 {
+                                    let Some(
+                                        hit,
+                                    ) = prefilter_at(data, re.prefilter, pref, next_pos) else {
+                                        return found
+                                    }
+                                    if hit != next_pos {
+                                        next_pos = hit
+                                        later.extent = 0
+                                    }
+                                }
+                                let mut k: u64 = 0
+                                while k < words {
+                                    c.work[flow.row + k] = c.work[row + k]
+                                    k += 1
+                                }
+                                closure(re, flow, mut c.work, mut later, data, next_pos, successor)
+                            }
+                        }
+                    },
+                    SparseOp => {
+                        if pos < width {
+                            let start: u64 = int.widen(inst.a)
+                            let end_edge = start + int.widen(inst.b)
+                            let mut has_next = false
+                            let mut successor: u64 = 0
+                            for j in start .. end_edge {
+                                let edge = re.edges[j]
+                                if edge.lo <= ch && ch <= edge.hi {
+                                    successor = int.widen(edge.target)
+                                    has_next = true
+                                    break
+                                }
+                            }
+                            if has_next {
+                                if skip_enabled && successor == entry && later.ready == 0 {
+                                    let Some(
+                                        hit,
+                                    ) = prefilter_at(data, re.prefilter, pref, next_pos) else {
+                                        return found
+                                    }
+                                    if hit != next_pos {
+                                        next_pos = hit
+                                        later.extent = 0
+                                    }
+                                }
+                                let mut k: u64 = 0
+                                while k < words {
+                                    c.work[flow.row + k] = c.work[row + k]
+                                    k += 1
+                                }
+                                closure(re, flow, mut c.work, mut later, data, next_pos, successor)
+                            }
+                        }
+                    },
+                    _ => {},
+                }
+                rank += 1
             }
+            if !re.longest || rank >= now.ready {
+                break
+            }
+            // The arm that matched ended the step, but a longer match may start where it did.
+            now.ready = rivals(mut c, now, now_slots, words, rank, walk)
             rank += 1
         }
         if pos == width {
@@ -640,7 +730,7 @@ fn pike_run(
                 c.work[flow.row + k] = 0xFFFFFFFF
                 k += 1
             }
-            closure(re, flow, mut c.work, mut now, s, pos, entry)
+            closure(re, flow, mut c.work, mut now, data, pos, entry)
         }
     }
     if let Some(m) = found {

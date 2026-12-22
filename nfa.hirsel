@@ -698,7 +698,7 @@ cold fn write_names(p: String, h: Hir, i: u64, mut ns: NameTable) {
     }
 }
 
-cold fn compile_new(pattern: String, take input_hir: Hir) -> Result[Regex, Error] {
+cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Result[Regex, Error] {
     let mut hir = take input_hir
     let mut pool = dag_pool()
     let f = sized_alts(mut hir, mut pool, 0, false)?
@@ -814,5 +814,6 @@ cold fn compile_new(pattern: String, take input_hir: Hir) -> Result[Regex, Error
         can_empty: f.can_empty,
         has_look,
         quit_non_ascii: quit,
+        longest,
     ))
 }

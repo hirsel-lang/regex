@@ -1,14 +1,15 @@
 pkg_v1.Package(
     name: "hirsel.ai/regex",
-    version: "2.0.5",
+    version: "2.1.0",
     min_hirsel: "0.6.0",
     description: Some(
-        "Regular expressions over UTF-8 strings with the syntax and leftmost-first semantics of Rust's regex crate, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges.",
+        "Regular expressions over strings and bytes with the syntax and leftmost-first semantics of Rust's regex crate, or POSIX basic and extended syntax and leftmost-longest matching, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges.",
     ),
     topics: Some(["regex", "pattern-matching", "text", "unicode", "dfa"]),
     charge: ChargeV1,
     sources: [
         ("syntax.hirsel", "regex"),
+        ("posix.hirsel", "regex"),
         ("hir.hirsel", "regex"),
         ("utf8_dag.hirsel", "regex"),
         ("nfa.hirsel", "regex"),
@@ -43,7 +44,9 @@ pkg_v1.Package(
             ("upstream_testdata.hirsel", "regex"),
             ("go_testdata.hirsel", "regex"),
             ("re2_log.hirsel", "re2_log"),
+            ("posix_log.hirsel", "posix_log"),
             ("re2_search.hirsel", "re2_search"),
+            ("posix_cases.hirsel", "posix_cases"),
         ],
         root_limit: Some(67108864),
         grants: [Tasks],

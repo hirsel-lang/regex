@@ -1,0 +1,364 @@
+// POSIX basic and extended patterns, with the escapes the GNU tools add. The parser builds
+// the arena that `ast` builds, so translation and every engine are shared.
+
+// The most a POSIX repetition count may be.
+const POSIX_REPEAT_LIMIT: u64 = 32767
+
+fn posix_ast(s: String, options: Options) -> Result[Parser, Error] {
+    let basic = options.syntax == Basic
+    let mut p = parser(s)?
+    while p.at < p.width {
+        let start = p.at
+        let mut c = byte(s, start)
+        // An operator is written plain in one syntax and with a backslash in the other.
+        let mut operator = !basic
+        if c == b'\\' {
+            if start + 1 == p.width {
+                return Error(syntax(start, EscapeUnexpectedEof))
+            }
+            c = byte(s, start + 1)
+            operator = basic
+            p.at += 1
+        }
+        let escaped = p.at != start
+        match c {
+            b'(' if operator => {
+                p.at += 1
+                posix_open(mut p, start)?
+            },
+            b')' if operator && (basic || p.scope != 0) => {
+                if p.scope == 0 {
+                    return Error(syntax(start, GroupUnopened))
+                }
+                close_group(mut p)?
+            },
+            b'|' if operator => {
+                p.at += 1
+                next_arm(mut p)?
+            },
+            b'*' if !escaped => posix_repeat(s, mut p, basic, start)?,
+            b'+' if operator => posix_repeat(s, mut p, basic, start)?,
+            b'?' if operator => posix_repeat(s, mut p, basic, start)?,
+            b'{' if operator => posix_repeat(s, mut p, basic, start)?,
+            b'[' if !escaped => posix_bracket(s, mut p, options.ignore_case)?,
+            _ => {
+                let atom = posix_atom(s, mut p, basic, start, escaped)?
+                let _ = append(mut p, atom)?
+            },
+        }
+    }
+    if p.scope != 0 {
+        return Error(syntax(read(p.ast, p.scope).at, GroupUnclosed))
+    }
+    Ok(take p)
+}
+
+fn posix_open(mut p: Parser, start: u64) -> Result[(), Error] {
+    let index = capture_index(mut p, start)?
+    let opener = node(Capture, start, p.at, index, 2 * p.arm)
+    let opened = append(mut p, opener)?
+    p.scope = opened
+    p.arm = opened
+    p.tail = 0
+    Ok(())
+}
+
+// p.at is at the operator's last byte. With nothing before it to repeat, an operator is an
+// error in extended syntax and, but for an interval, a literal in basic syntax.
+fn posix_repeat(s: String, mut p: Parser, basic: bool, start: u64) -> Result[(), Error] {
+    let op = byte(s, p.at)
+    p.at += 1
+    let before = if p.tail == 0 {
+        Assert
+    } else {
+        read(p.ast, p.tail).kind
+    }
+    let stacked = basic && before == Repeat && (op == b'*' || op == b'{')
+    if stacked || (before == Assert && (!basic || op == b'{')) {
+        return Error(syntax(start, RepetitionMissing))
+    }
+    if before == Assert {
+        let literal = node(Literal, start, p.at, int.widen(op), 0)
+        let _ = append(mut p, literal)?
+        return Ok(())
+    }
+    let (lo, hi) = match op {
+        b'?' => (0u64, 1u64),
+        b'*' => (0u64, UNBOUNDED),
+        b'+' => (1u64, UNBOUNDED),
+        _ => posix_interval(s, mut p, basic, start)?,
+    }
+    repeat_tail(mut p, lo, hi, false)
+}
+
+fn posix_count(s: String, mut p: Parser) -> Option[u64] {
+    let from = p.at
+    let mut n: u64 = 0
+    while p.at < p.width && int.is_ascii_digit(byte(s, p.at)) {
+        if n <= POSIX_REPEAT_LIMIT {
+            n = 10 * n + int.widen(byte(s, p.at) - b'0')
+        }
+        p.at += 1
+    }
+    if p.at == from {
+        None
+    } else {
+        Some(n)
+    }
+}
+
+fn posix_interval(s: String, mut p: Parser, basic: bool, start: u64) -> Result[(u64, u64), Error] {
+    let closer = if basic {
+        "\\}"
+    } else {
+        "}"
+    }
+    let low = posix_count(s, mut p)
+    let mut high = low
+    let ranged = p.at < p.width && byte(s, p.at) == b','
+    if ranged {
+        p.at += 1
+        high = posix_count(s, mut p)
+    }
+    if !starts(s, p.at, closer) || (low == None && !ranged) {
+        while p.at < p.width && !starts(s, p.at, closer) {
+            p.at += 1
+        }
+        return Error(syntax(
+            start,
+            if p.at == p.width {
+                RepetitionCountUnclosed
+            } else {
+                RepetitionCountInvalid
+            },
+        ))
+    }
+    p.at += string.byte_len(closer)
+    let lo = option.unwrap_or(low, 0)
+    let hi = option.unwrap_or(high, UNBOUNDED)
+    if lo > POSIX_REPEAT_LIMIT || (hi != UNBOUNDED && hi > POSIX_REPEAT_LIMIT) {
+        return Error(syntax(start, DecimalInvalid))
+    }
+    if hi < lo {
+        return Error(syntax(start, RepetitionCountInvalid))
+    }
+    Ok((lo, hi))
+}
+
+fn posix_atom(
+    s: String,
+    mut p: Parser,
+    basic: bool,
+    start: u64,
+    escaped: bool,
+) -> Result[Node, Error] {
+    let (c, successor) = scalar(s, p.at)
+    p.at = successor
+    let literal = node(Literal, start, successor, c, 0)
+    if c >= 128 {
+        return Ok(literal)
+    }
+    let b: u8 = int.narrow(c)
+    if !escaped {
+        return Ok(
+            match b {
+                b'.' => node(Dot, start, successor, 0, 0),
+                b'^' if !basic || p.tail == 0 => node(Assert, start, successor, START_LINE, 0),
+                b'$' if !basic
+                    || successor == p.width
+                    || starts(s, successor, "\\)")
+                    || starts(s, successor, "\\|") => node(Assert, start, successor, END_LINE, 0),
+                _ => literal,
+            },
+        )
+    }
+    if b >= b'1' && b <= b'9' {
+        return Error(syntax(start, UnsupportedBackreference))
+    }
+    Ok(
+        match b {
+            b'w' => node(Perl, start, successor, PERL_WORD, 0),
+            b'W' => node(Perl, start, successor, PERL_WORD, 1),
+            b's' => node(Perl, start, successor, PERL_SPACE, 0),
+            b'S' => node(Perl, start, successor, PERL_SPACE, 1),
+            b'b' => node(Assert, start, successor, WORD, 0),
+            b'B' => node(Assert, start, successor, NOT_WORD, 0),
+            b'<' => node(Assert, start, successor, WORD_START, 0),
+            b'>' => node(Assert, start, successor, WORD_END, 0),
+            b'`' => node(Assert, start, successor, START_TEXT, 0),
+            b'\'' => node(Assert, start, successor, END_TEXT, 0),
+            _ => literal,
+        },
+    )
+}
+
+fn posix_bracket(s: String, mut p: Parser, ignore_case: bool) -> Result[(), Error] {
+    let start = p.at
+    p.at += 1
+    let negated: u64 = if starts(s, p.at, "^") {
+        1
+    } else {
+        0
+    }
+    p.at += negated
+    let bracket_node = node(Class, start, p.at, negated, 0)
+    let class = append(mut p, bracket_node)?
+    let mut tail: u64 = 0
+    while tail == 0 || !starts(s, p.at, "]") {
+        let (first, endpoint) = bracket_item(s, mut p, start)?
+        let mut item = first
+        if ranges_on(s, p) {
+            if !endpoint {
+                return Error(syntax(first.at, ClassRangeLiteral))
+            }
+            p.at += 1
+            let (last, closes) = bracket_item(s, mut p, start)?
+            if !closes {
+                return Error(syntax(last.at, ClassRangeLiteral))
+            }
+            let mut low = first.a
+            let mut high = last.a
+            if ignore_case {
+                low = upper_ascii(low)
+                high = upper_ascii(high)
+            }
+            if low > high {
+                return Error(syntax(first.at, ClassRangeInvalid))
+            }
+            item = node(Range, first.at, last.end, low, high)
+            item.more = last.at
+            if ranges_on(s, p) {
+                return Error(syntax(p.at, ClassRangeInvalid))
+            }
+        }
+        tail = append_set(mut p, class, tail, item)?
+    }
+    p.at += 1
+    Ok(())
+}
+
+// Range ends that ignore case compare in upper case, so `[A-z]` holds the letters alone.
+fn upper_ascii(c: u64) -> u64 {
+    if c >= 0x61 && c <= 0x7A {
+        c - 32
+    } else {
+        c
+    }
+}
+
+// Whether the `-` at p.at makes a range: a `-` before the closing bracket is a literal.
+fn ranges_on(s: String, p: Parser) -> bool {
+    starts(s, p.at, "-") && p.at + 1 < p.width && byte(s, p.at + 1) != b']'
+}
+
+// One item of a bracket, and whether it can end a range. `[:`, `[.` and `[=` always open an
+// item that their closing pair must end.
+fn bracket_item(s: String, mut p: Parser, opening: u64) -> Result[(Node, bool), Error] {
+    let start = p.at
+    if start == p.width {
+        return Error(syntax(opening, ClassUnclosed))
+    }
+    let (c, successor) = scalar(s, start)
+    p.at = successor
+    if c != 0x5B
+        || successor == p.width
+        || (
+            byte(s, successor) != b':' && byte(s, successor) != b'.' && byte(s, successor) != b'='
+        ) {
+        return Ok((node(Literal, start, successor, c, 0), true))
+    }
+    let mark = byte(s, successor)
+    let body = successor + 1
+    let mut end = body
+    while end < p.width && !(byte(s, end) == mark && starts(s, end + 1, "]")) {
+        end += 1
+    }
+    if end == p.width {
+        return Error(syntax(opening, ClassUnclosed))
+    }
+    p.at = end + 2
+    if mark == b':' {
+        let kind = class_kind(string.slice(s, body, end))
+        if kind == 0 || kind == CLASS_ASCII || kind == CLASS_WORD {
+            return Error(syntax(start, ClassNameInvalid))
+        }
+        return Ok((node(Ascii, start, p.at, kind, 0), false))
+    }
+    let (element, element_end) = scalar(s, body)
+    if body == end || element_end != end {
+        return Error(syntax(start, UnsupportedCollation))
+    }
+    Ok((node(Literal, start, p.at, element, 0), mark == b'.'))
+}
+
+fn add_property(mut pool: List[u32], name: String) {
+    let mut alias = ucd.PropertyAlias(letters: [0; 64], len: string.byte_len(name))
+    for i in 0u64 .. alias.len {
+        alias.letters[i] = byte(name, i)
+    }
+    if let Some(property) = ucd.property(alias) {
+        ucd.append_property_ranges(mut pool, property)
+    }
+}
+
+// Removes from the ranges at pair index lo on those from mid on.
+fn subtract(mut pool: List[u32], lo: u64, mid: u64) {
+    ucd.canonical(mut pool, mid)
+    ucd.combine(mut pool, lo, mid, Difference)
+}
+
+// The POSIX classes over Unicode, as the GNU C library's UTF-8 locales have them: a digit
+// is ASCII, every other decimal number is a letter, and a no-break space is punctuation.
+fn posix_ranges(mut pool: List[u32], kind: u64) {
+    let lo = list.len(pool) / 2
+    if kind == CLASS_DIGIT || kind == CLASS_XDIGIT {
+        ascii_ranges(mut pool, kind)
+    } else if kind == CLASS_ALPHA || kind == CLASS_ALNUM || kind == CLASS_WORD {
+        add_property(mut pool, "alphabetic")
+        add_property(mut pool, "nd")
+        if kind == CLASS_WORD {
+            ucd.add_range(mut pool, 95, 95)
+        }
+        ucd.canonical(mut pool, lo)
+        if kind == CLASS_ALPHA {
+            let mid = list.len(pool) / 2
+            ucd.add_range(mut pool, 48, 57)
+            subtract(mut pool, lo, mid)
+        }
+    } else if kind == CLASS_LOWER {
+        add_property(mut pool, "lowercase")
+    } else if kind == CLASS_UPPER {
+        add_property(mut pool, "uppercase")
+        add_property(mut pool, "lt")
+    } else if kind == CLASS_BLANK || kind == CLASS_SPACE {
+        if kind == CLASS_BLANK {
+            add_property(mut pool, "zs")
+            ucd.add_range(mut pool, 9, 9)
+        } else {
+            add_property(mut pool, "whitespace")
+        }
+        ucd.canonical(mut pool, lo)
+        let mid = list.len(pool) / 2
+        ucd.add_range(mut pool, 0x85, 0x85)
+        ucd.add_range(mut pool, 0xA0, 0xA0)
+        ucd.add_range(mut pool, 0x2007, 0x2007)
+        ucd.add_range(mut pool, 0x202F, 0x202F)
+        subtract(mut pool, lo, mid)
+    } else {
+        add_property(mut pool, "cc")
+        add_property(mut pool, "zl")
+        add_property(mut pool, "zp")
+        if kind == CLASS_CNTRL {
+            return
+        }
+        add_property(mut pool, "cn")
+        if kind != CLASS_PRINT {
+            posix_ranges(mut pool, CLASS_SPACE)
+        }
+        if kind == CLASS_PUNCT {
+            posix_ranges(mut pool, CLASS_ALNUM)
+        }
+        ucd.canonical(mut pool, lo)
+        ucd.negate(mut pool, lo, true)
+    }
+}

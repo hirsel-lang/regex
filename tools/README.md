@@ -48,7 +48,7 @@ each refused row fails `new`, and checks that every row is searched, refused or 
 | Skip reason | Rows | Why the package cannot run the row |
 |---|---|---|
 | `SetPatterns` | 59 | A pattern set; the package has no set API. |
-| `NotUtf8Mode` | 118 | `utf8 = false`: empty matches may split a scalar and haystacks may be bytes; the package searches UTF-8 strings only. |
+| `NotUtf8Mode` | 118 | `utf8 = false`: empty matches may split a scalar and haystacks may be bytes; no search lets an empty match split a scalar. |
 | `MatchKindAll` | 32 | `match-kind = "all"`; the package is leftmost-first only. |
 | `EndBound` | 12 | The search window ends before the haystack; a cursor sets only the start. |
 | `LineTerminator` | 11 | A custom line terminator; the package has `\n` and `(?R)` only. |
@@ -226,8 +226,8 @@ exits 0 only when all agree.
 
 RE2 writes the answers of its own test suite to two logs, and Go keeps both in
 `src/regexp/testdata` (golang/go `203c30e5a71d9c7be4c271af79364a1120c6c541`).
-`re2_log.hirsel` reads the format and compares `captures`, `find` and `is_match` with the
-full and leftmost-first columns. `re2_search.hirsel` holds `re2-search.txt` for the package
+`re2_log.hirsel` reads the format and compares `captures`, `find` and `is_match` with all
+four columns. `re2_search.hirsel` holds `re2-search.txt` for the package
 tests. `tools/re2` reads the 64 MB exhaustive log, which CI downloads:
 
 ```sh
@@ -239,7 +239,6 @@ hirsel build re2 --frozen --release --package-store ../vendor --set build.root_l
 
 | Difference | What the comparison does |
 |---|---|
-| The two leftmost-longest columns | Not compared; the package has no longest-match mode. |
 | `\C`, one byte | The package must refuse the pattern. |
 | Octal escapes such as `\141` | The package must refuse the pattern. |
 | RE2's `\d`, `\s`, `\w`, `\b` are ASCII | Rewritten as ASCII classes and `(?-u:\b)`. |
@@ -261,3 +260,22 @@ is not UTF-8, one asks for no matches, and two escape `<` and `>`, which are wor
 escapes here. The verdict tests take every UTF-8 pattern of RE2's `badtests`,
 `only_posix` and `error_tests` and of Go's `badRe`; Go's `\pL` row repeats 1,000 times
 rather than 27,000, which is still past the size limit.
+
+## posix: the C library's answers
+
+`posix/glibc.c` prints the answers of `regcomp` and `regexec` in the `C.UTF-8` locale, for
+cases it reads or for random ones. `posix_log.hirsel` reads its rows and compares
+`find_bytes`, and `find` and `is_match` where the text is UTF-8. `posix_cases.hirsel` holds
+chosen rows for the package tests, and `tools/posix` reads a file of any length:
+
+```sh
+gcc -O2 -D_GNU_SOURCE -o glibc tools/posix/glibc.c
+mkdir -p /tmp/posix-logs && ./glibc random 2 50000 > /tmp/posix-logs/random.txt
+(cd tools/stage && hirsel run . --frozen -- .stage)
+cd .stage && hirsel lock . --package-store ../vendor
+hirsel build posix --frozen --release --package-store ../vendor --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
+./posix-check --hirsel-dir=logs /tmp/posix-logs -- random.txt
+```
+
+The random patterns leave out what SPEC.md lists as different (RE-2). One difference is too
+rare to leave out: `a*\B`, about once in 800,000 patterns.

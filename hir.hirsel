@@ -25,13 +25,27 @@ const EXIT_REPEAT: u64 = 2
 
 const ENTER_ARM: u64 = 0
 
-cold fn compile_hir(s: String) -> Result[Hir, Error] {
-    let parsed = ast(s)?
+cold fn compile_hir(s: String, options: Options) -> Result[Hir, Error] {
+    let mut active = UNICODE
+    if options.ignore_case {
+        active |= INSENSITIVE
+    }
+    if options.newline {
+        active |= MULTILINE
+    }
+    if options.syntax != Perl {
+        active |= POSIX
+    }
+    let parsed = if options.syntax == Perl {
+        ast(s)?
+    } else {
+        posix_ast(s, options)?
+    }
     check_depth(parsed.ast)?
     let mut nodes: List[Node] = list.with_capacity(parsed.width + 1)
     list.append(mut nodes, parsed.ast)
     let mut ranges: List[u32] = list.new()
-    translate(s, parsed.ast, mut nodes, mut ranges)?
+    translate(s, parsed.ast, active, mut nodes, mut ranges)?
     let Parser(names: take names, ..) = take parsed
     Ok(Hir(nodes: take nodes, ranges: take ranges, names: take names))
 }
@@ -39,10 +53,11 @@ cold fn compile_hir(s: String) -> Result[Hir, Error] {
 cold fn translate(
     s: String,
     tree: List[Node],
+    flags: u64,
     mut nodes: List[Node],
     mut ranges: List[u32],
 ) -> Result[(), Error] {
-    let mut active = UNICODE
+    let mut active = flags
     let mut pending: Inline[Translate, 753] = [Translate(i: 0, kind: ENTER_ARM, saved: 0); 753]
     let mut used: u64 = 1
     while used != 0 {
@@ -128,14 +143,21 @@ cold fn translate_atom(
     let unicode = (active & UNICODE) != 0
     let lo = list.len(ranges) / 2
     if n.kind == Assert {
-        result.b = active & (MULTILINE | CRLF | UNICODE)
+        result.b = active & (MULTILINE | CRLF | UNICODE | POSIX)
         return Ok(result)
     }
     if n.kind == Dot {
         if !unicode {
             return Error(syntax(n.at, InvalidUtf8))
         }
-        if (active & DOT_ALL) != 0 {
+        if (active & POSIX) != 0 {
+            ucd.add_range(mut ranges, 1, 0x10FFFF)
+            if (active & MULTILINE) != 0 {
+                let mid = list.len(ranges) / 2
+                ucd.add_range(mut ranges, 10, 10)
+                subtract(mut ranges, lo, mid)
+            }
+        } else if (active & DOT_ALL) != 0 {
             ucd.add_range(mut ranges, 0, 0x10FFFF)
         } else {
             ucd.add_range(mut ranges, 0, 9)
@@ -358,9 +380,9 @@ fn perl_ranges(mut pool: List[u32], kind: u64, unicode: bool) {
         ascii_ranges(
             mut pool,
             if kind == PERL_DECIMAL {
-                6
+                CLASS_DIGIT
             } else {
-                13
+                CLASS_WORD
             },
         )
     }
@@ -412,7 +434,24 @@ fn item_ranges(s: String, n: Node, active: u64, mut pool: List[u32]) -> Result[(
             ucd.append_property_ranges(mut pool, p.property)
             negated = p.negate
         } else if n.kind == Perl {
-            perl_ranges(mut pool, n.a, unicode)
+            if (active & POSIX) == 0 {
+                perl_ranges(mut pool, n.a, unicode)
+            } else if n.a == PERL_SPACE {
+                posix_ranges(mut pool, CLASS_SPACE)
+            } else {
+                posix_ranges(mut pool, CLASS_WORD)
+            }
+        } else if (active & POSIX) != 0 {
+            // Without regard to case, an upper or lower case letter is any letter.
+            let cased = n.a == CLASS_UPPER || n.a == CLASS_LOWER
+            posix_ranges(
+                mut pool,
+                if cased && (active & INSENSITIVE) != 0 {
+                    CLASS_ALPHA
+                } else {
+                    n.a
+                },
+            )
         } else {
             ascii_ranges(mut pool, n.a)
         }
@@ -507,6 +546,10 @@ fn translate_class(
             } else {
                 let class = read(tree, open_class_id)
                 if class.a != 0 {
+                    if (active & POSIX) != 0 && (active & MULTILINE) != 0 {
+                        ucd.add_range(mut pool, 10, 10)
+                        ucd.canonical(mut pool, frame.lo)
+                    }
                     ucd.negate(mut pool, frame.lo, unicode)
                 }
                 if !unicode {

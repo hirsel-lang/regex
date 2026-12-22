@@ -9,7 +9,7 @@ fn holds(ok: bool) -> Result[(), ()] {
 }
 
 fn oracle_syntax(p: String, expected: Option[SyntaxError]) -> bool {
-    match compile_hir(p) {
+    match compile_hir(p, PERL) {
         Ok(_) => expected == None,
         Error(Syntax(e)) => expected == Some(e),
         Error(_) => false,

@@ -27,9 +27,13 @@ const DFA_LIVE_LIMIT: u64 = 0x3FFFFFFF
 
 const DFA_INPUT_END: u64 = 256
 
+// A state in a key of a leftmost-longest search, and the mark on the first of a group.
+const DFA_THREAD: u32 = 0x7FFFFFFF
+
+const DFA_GROUP: u32 = 0x80000000
+
 // What a state knows about the byte beside it: the byte behind a forward state, the
-// byte ahead of a reverse one. A reverse state behind a continuation byte stands
-// inside a scalar, where no match may start; assertions read DFA_CONT as DFA_OTHER.
+// byte ahead of a reverse one.
 const DFA_EDGE: u32 = 0
 
 const DFA_OTHER: u32 = 1
@@ -39,8 +43,6 @@ const DFA_WORD: u32 = 2
 const DFA_LF: u32 = 3
 
 const DFA_CR: u32 = 4
-
-const DFA_CONT: u32 = 5
 
 // The second word of a key: the context, and whether the key is packed.
 const DFA_CONTEXT: u32 = 0xFF
@@ -118,7 +120,9 @@ type DfaLayout: key {
     quit: bool,
     start_bit: u32,
     start_entry: u32,
+    anchored: u32,
     reverse: bool,
+    longest: bool,
 }
 
 fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
@@ -168,7 +172,9 @@ fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
             0
         },
         start_entry: int.narrow(re.start),
+        anchored: int.narrow(re.anchored),
         reverse,
+        longest: re.longest && !reverse,
     )
 }
 
@@ -198,9 +204,7 @@ fn dfa_context(ch: u64) -> u32 {
 
 // The context a state takes from the byte ch it stands beside.
 fn dfa_beside(d: DfaLayout, ch: u64) -> u32 {
-    if d.reverse && (ch & 0xC0) == 0x80 {
-        DFA_CONT
-    } else if d.has_look {
+    if d.has_look {
         dfa_context(ch)
     } else {
         DFA_EDGE
@@ -468,7 +472,7 @@ fn dfa_start(
     } else {
         int.widen(context)
     }
-    let remember = (ordinary || !d.has_look) && context != DFA_CONT
+    let remember = ordinary || !d.has_look
     if remember {
         let stored = work[d.starts + kind]
         if stored != 0 {
@@ -501,8 +505,8 @@ fn dfa_reach(mut work: List[u32], d: DfaLayout, len_out: u64, target: u32) -> u6
 }
 
 // Follows the epsilon closure of one state of a key and steps each consuming state it
-// reaches over ch. It answers true when the walk is over: a forward walk stops at the
-// first match, because leftmost-first drops every thread after it.
+// reaches over ch. It answers true when the walk is over: a forward leftmost-first walk
+// stops at the first match, which drops every thread after it.
 fn dfa_follow(
     program: List[NfaState],
     edges: List[NfaEdge],
@@ -549,7 +553,7 @@ fn dfa_follow(
                 MatchOp => {
                     if valid {
                         visit.matched = true
-                        if !d.reverse {
+                        if !d.reverse && !d.longest {
                             return true
                         }
                     }
@@ -586,8 +590,9 @@ fn dfa_follow(
 
 // Steps the key at work[key .. key + len] over ch, leaving the next key's states in
 // the scratch. A key lists its NFA states in priority order, or, when packed, holds one
-// bit for each. valid says whether a match may be reported here, which is false inside
-// a scalar.
+// bit for each. valid says whether a match may start here, which is false inside a scalar.
+// Whatever has consumed bytes stands at the end of a scalar, so only the states a search
+// starts from, which are numbered from d.anchored up, need the answer.
 fn dfa_walk(
     program: List[NfaState],
     edges: List[NfaEdge],
@@ -631,13 +636,69 @@ fn dfa_walk(
         }
         return visit
     }
+    if d.longest {
+        return dfa_walk_longest(program, edges, mut work, d, key, len, ch, left, right, valid)
+    }
     for i in 0u64 .. len {
         let seed = work[key + i]
-        if dfa_follow(program, edges, mut work, d, seed, ch, left, right, valid, mut visit) {
+        let ends = valid || seed < d.anchored
+        if dfa_follow(program, edges, mut work, d, seed, ch, left, right, ends, mut visit) {
             break
         }
     }
     visit
+}
+
+// For the leftmost-longest match, a key lists its states in groups, one for each offset a
+// match could start at, earliest first. DFA_GROUP marks the first state of every group but
+// the first. A match ends the threads that started later and no other: one that started with
+// it may be longer, and one that started before it is preferred however late it ends. So the
+// last match a search sees is the longest of the leftmost.
+fn dfa_walk_longest(
+    program: List[NfaState],
+    edges: List[NfaEdge],
+    mut work: List[u32],
+    d: DfaLayout,
+    key: u64,
+    len: u64,
+    ch: u64,
+    left: u32,
+    right: u32,
+    valid: bool,
+) -> DfaVisit {
+    let mut visit = DfaVisit(len_out: 0, matched: false)
+    let mut group: u64 = 0
+    for i in 0u64 .. len {
+        let word = work[key + i]
+        let mut seed = word & DFA_THREAD
+        // The unanchored start holds the thread that starts here and the one that skips a byte.
+        let skips = seed == d.start_entry && seed != d.anchored
+        if skips || (word & DFA_GROUP) != 0 {
+            if visit.matched {
+                break
+            }
+            dfa_mark_group(mut work, d, group, visit.len_out)
+            group = visit.len_out
+        }
+        if skips {
+            seed = d.anchored
+        }
+        let ends = valid || seed < d.anchored
+        let _ = dfa_follow(program, edges, mut work, d, seed, ch, left, right, ends, mut visit)
+        if skips && !visit.matched && ch != DFA_INPUT_END {
+            dfa_mark_group(mut work, d, group, visit.len_out)
+            group = visit.len_out
+            visit.len_out = dfa_reach(mut work, d, visit.len_out, d.start_entry)
+        }
+    }
+    dfa_mark_group(mut work, d, group, visit.len_out)
+    visit
+}
+
+fn dfa_mark_group(mut work: List[u32], d: DfaLayout, group: u64, len_out: u64) {
+    if group != 0 && group < len_out {
+        work[d.scratch + group] |= DFA_GROUP
+    }
 }
 
 // A reverse key has no priority order, so one with more states than a bit for every
@@ -665,9 +726,8 @@ fn dfa_pack(mut work: List[u32], d: DfaLayout, len_out: u64) -> u64 {
 }
 
 // Builds and caches the transition of state over the bytes of class col, of which ch
-// is one. Whether a match may be reported is the same for every byte of the class: a
-// forward state stands at a scalar boundary unless ch is a continuation byte, and a
-// reverse state unless the byte it last consumed was one.
+// is one. Whether an empty match may be reported is the same for every byte of the class:
+// a forward state stands at a scalar boundary unless ch is a continuation byte.
 fn dfa_transition(
     program: List[NfaState],
     edges: List[NfaEdge],
@@ -688,11 +748,7 @@ fn dfa_transition(
     let behind = work[key + 1] & DFA_CONTEXT
     let packed = (work[key + 1] & DFA_PACKED) != 0
     let ahead = dfa_beside(d, ch)
-    let at_boundary = if d.reverse {
-        behind != DFA_CONT
-    } else {
-        (ch & 0xC0) != 0x80
-    }
+    let at_boundary = d.reverse || (ch & 0xC0) != 0x80
     let (left, right) = if d.reverse {
         (ahead, behind)
     } else {
@@ -771,9 +827,8 @@ fn dfa_search(
     mut work: List[u32],
     d: DfaLayout,
     query: DfaQuery,
-    s: String,
+    data: Bytes,
 ) -> DfaRun {
-    let data = string.as_bytes(s)
     let width = list.len(data)
     let row_base = int.wrapping_sub(d.transitions, d.columns)
     let reverse = d.reverse
@@ -801,7 +856,7 @@ fn dfa_search(
     }
     let mut clears: u64 = 0
     let mut state: u32 = 0
-    if !d.has_look && query.ordinary_entry && (!reverse || (behind & 0xC0) != 0x80) {
+    if !d.has_look && query.ordinary_entry {
         state = work[d.starts]
     }
     if state == 0 {
@@ -1015,23 +1070,23 @@ fn dfa_search(
     DfaRun(half, stopped_at: pos, hit_at)
 }
 
-fn forward_run(re: Regex, mut c: Cache, s: String, at: u64) -> DfaRun {
+fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
     let d = dfa_layout(re, c, false)
     let q = DfaQuery(
         begin: at,
-        limit: string.byte_len(s),
+        limit: list.len(data),
         entry: re.start,
         ordinary_entry: true,
         skip_enabled: true,
     )
-    dfa_search(re, re.forward, mut c.work, d, q, s)
+    dfa_search(re, re.forward, mut c.work, d, q, data)
 }
 
-fn forward_end(re: Regex, mut c: Cache, s: String, at: u64) -> Half {
-    forward_run(re, mut c, s, at).half
+fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
+    forward_run(re, mut c, data, at).half
 }
 
-fn reverse_start(re: Regex, mut c: Cache, s: String, end: u64, limit: u64) -> Half {
+fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
     let d = dfa_layout(re, c, true)
     let q = DfaQuery(
         begin: end,
@@ -1040,5 +1095,5 @@ fn reverse_start(re: Regex, mut c: Cache, s: String, end: u64, limit: u64) -> Ha
         ordinary_entry: true,
         skip_enabled: false,
     )
-    dfa_search(re, re.reverse, mut c.work, d, q, s).half
+    dfa_search(re, re.reverse, mut c.work, d, q, data).half
 }

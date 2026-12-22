@@ -1,7 +1,8 @@
 # hirsel.ai/regex
 
-Regular expressions over UTF-8 strings for Hirsel, with the syntax and leftmost-first
-semantics of Rust's `regex` crate. The package is `hirsel.ai/regex@2`: pure Hirsel,
+Regular expressions over strings and bytes for Hirsel, with the syntax and leftmost-first
+semantics of Rust's `regex` crate, or with POSIX basic and extended syntax and
+leftmost-longest matching. The package is `hirsel.ai/regex@2`: pure Hirsel,
 with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
@@ -64,6 +65,30 @@ string and reuse its capacity. It applies the same match and capture rules as `r
 `unicode_property_message(pattern, error)` names an unsupported Unicode property in a
 syntax error. Pass the pattern that produced the error.
 
+## POSIX patterns and bytes
+
+`new_with(pattern, options)` compiles the pattern languages of `grep` and `grep -E`:
+
+```hirsel
+let options = regex.Options(
+    syntax: Extended,
+    longest: true,
+    ignore_case: false,
+    newline: true,
+)
+let re = regex.new_with("^(feat|fix)[[:space:]]*:", options)?
+let mut cache = regex.cache(re)
+let hit = regex.find_bytes(re, mut cache, line, 0)
+```
+
+`Basic` is the other POSIX syntax and `Perl` the one `new` reads. `longest` picks the longest
+of the leftmost matches, as POSIX asks. `newline` lets `^` and `$` match at every line. The
+options work with every search. Back-references and collating elements of several characters
+are refused by name.
+
+`find_bytes` searches bytes that need not be UTF-8, at the cost of `find`. A byte that
+belongs to no scalar matches nothing.
+
 ## Limits to know
 
 One search takes time linear in the text for any pattern, and so does a whole pass over it:
@@ -73,8 +98,8 @@ crate, RE2 and Go take quadratic time. The factor grows with the square of the p
 size, so limit steps or pattern length when the pattern comes from someone you do not trust.
 Use one cursor for one text, and one cache for each cursor that is still walking.
 
-The package has no POSIX or Perl mode. [SPEC.md](SPEC.md) lists which of their constructs
-are refused and which mean something else (RE-2).
+[SPEC.md](SPEC.md) lists where POSIX patterns differ from the GNU C library's answers, and
+which Perl constructs are refused or mean something else (RE-2).
 
 ## Charges and steps
 
@@ -110,8 +135,9 @@ group names, and six log-scanning counts, one per prefilter kind. `laws.hirsel` 
 layouts, charges, refusals, step bounds, failure causes and size limits of SPEC.md, and
 that the Unicode classes from `hirsel.ai/unicode` agree with `std.char` on every scalar.
 [`tools/diff_fuzz.rs`](tools/README.md) compares the package with the crate on random
-patterns and haystacks.
-[`bench/`](bench/README.md) times six workloads.
+patterns and haystacks. `posix_cases.hirsel` holds the GNU C library's answers for POSIX
+patterns, and [`tools/posix`](tools/README.md) compares random ones.
+[`bench/`](bench/README.md) times eight workloads.
 
 ## License
 

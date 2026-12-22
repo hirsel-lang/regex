@@ -1,0 +1,182 @@
+// The C library's answers for POSIX patterns, as tools/posix/glibc.c writes them. A row holds
+// its flags and the pattern, then either `!` and the number of its regcomp error, if that is
+// known, or a text and a span for each search, all separated by tabs. The flags are B (basic)
+// or E (extended), i (either case) and n (newline mode). `%XX` is a byte.
+pub type Report {
+    patterns: u64,
+    searches: u64,
+    refused: u64,
+    failures: List[String],
+}
+
+const KEPT_FAILURES: u64 = 40
+
+fn hex_value(b: u8) -> u8 {
+    if b >= b'a' {
+        b - b'a' + 10
+    } else if b >= b'A' {
+        b - b'A' + 10
+    } else {
+        b - b'0'
+    }
+}
+
+fn decoded(field: String) -> Bytes {
+    let b = string.as_bytes(field)
+    let mut out: Bytes = list.new()
+    let mut at: u64 = 0
+    while at < list.len(b) {
+        if b[at] == b'%' {
+            list.push(mut out, 16 * hex_value(b[at + 1]) + hex_value(b[at + 2]))
+            at += 3
+        } else {
+            list.push(mut out, b[at])
+            at += 1
+        }
+    }
+    out
+}
+
+/// The number regcomp gives for an error of this kind.
+fn code(kind: regex.SyntaxKind) -> u64 {
+    match kind {
+        regex.UnsupportedCollation => 3,
+        regex.ClassNameInvalid => 4,
+        regex.EscapeUnexpectedEof => 5,
+        regex.UnsupportedBackreference => 6,
+        regex.ClassUnclosed => 7,
+        regex.GroupUnclosed => 8,
+        regex.RepetitionCountUnclosed => 9,
+        regex.RepetitionCountInvalid => 10,
+        regex.ClassRangeInvalid => 11,
+        regex.ClassRangeLiteral => 11,
+        regex.RepetitionMissing => 13,
+        regex.DecimalInvalid => 15,
+        regex.GroupUnopened => 16,
+        _ => 0,
+    }
+}
+
+fn shown(m: Option[regex.Match]) -> String {
+    match m {
+        Some(m) => "\(m.start)-\(m.end)",
+        None => string.from("-"),
+    }
+}
+
+/// Compares find_bytes, and on UTF-8 text find and is_match, with the C library's span.
+fn differs(re: regex.Regex, mut c: regex.Cache, text: Bytes, want: String) -> Option[String] {
+    let raw = shown(regex.find_bytes(re, mut c, text, 0))
+    if raw != want {
+        return Some("find_bytes \(raw)")
+    }
+    let Ok(s) = string.from_utf8(clone(text)) else {
+        return None
+    }
+    let found = shown(regex.find(re, mut c, s, 0))
+    if found != want {
+        return Some("find \(found)")
+    }
+    if regex.is_match(re, mut c, s, 0) != (want != "-") {
+        return Some(string.from("is_match disagrees with find"))
+    }
+    None
+}
+
+fn check_row(line: String, mut report: Report) {
+    let mut fields: List[String] = list.new()
+    let mut rest = clone(line)
+    while let Some((field, after)) = string.split_once(rest, "\t") {
+        list.push(mut fields, string.from(field))
+        rest = clone(after)
+    }
+    list.push(mut fields, take rest)
+    let flags = fields[0]
+    let Ok(pattern) = string.from_utf8(decoded(fields[1])) else {
+        list.push(mut report.failures, "\(line): the pattern is not UTF-8")
+        return
+    }
+    let options = regex.Options(
+        syntax: if string.contains(flags, "E") {
+            regex.Extended
+        } else {
+            regex.Basic
+        },
+        longest: true,
+        ignore_case: string.contains(flags, "i"),
+        newline: string.contains(flags, "n"),
+    )
+    report.patterns += 1
+    let got = regex.new_with(pattern, options)
+    if list.len(fields) == 3 {
+        report.refused += 1
+        let refusal = match got {
+            Error(regex.Syntax(e)) => "!\(code(e.kind))",
+            Error(regex.TooBig(_)) => string.from("!12"),
+            Ok(_) => string.from("accepted"),
+        }
+        // An unclosed bracket is 2 or 7, and an unopened group 16, or 8 in basic syntax.
+        let want = match fields[2] {
+            "!" => if refusal == "accepted" {
+                string.from("!")
+            } else {
+                clone(refusal)
+            },
+            "!2" => string.from("!7"),
+            "!8" => if refusal == "!16" {
+                clone(refusal)
+            } else {
+                string.from("!8")
+            },
+            _ => clone(fields[2]),
+        }
+        if refusal != want {
+            list.push(
+                mut report
+                    .failures, "\(flags) \(fields[1]): \(refusal), the C library \(fields[2])",
+            )
+        }
+        return
+    }
+    let re = match got {
+        Ok(take re) => re,
+        Error(regex.Syntax(e)) => {
+            list.push(
+                mut report
+                    .failures, "\(flags) \(fields[1]): refused with \(code(e.kind)) at \(e.at)",
+            )
+            return
+        }
+        Error(regex.TooBig(_)) => {
+            list.push(mut report.failures, "\(flags) \(fields[1]): too big")
+            return
+        }
+    }
+    let mut c = regex.cache(re)
+    let mut i: u64 = 2
+    while i + 1 < list.len(fields) {
+        report.searches += 1
+        if let Some(why) = differs(re, mut c, decoded(fields[i]), fields[i + 1]) {
+            list.push(
+                mut report
+                    .failures, "\(flags) \(fields[1]) on \(fields[i]): \(why), the C library \(fields[i + 1])",
+            )
+        }
+        i += 2
+    }
+}
+
+pub fn check(log: String) -> Report {
+    let mut report = Report(patterns: 0, searches: 0, refused: 0, failures: list.new())
+    let mut at: u64 = 0
+    while let Some((line, following)) = string.next_line(log, at) {
+        at = following
+        if list.len(report.failures) >= KEPT_FAILURES {
+            break
+        }
+        if string.contains(line, "\t") {
+            check_row(line, mut report)
+        }
+    }
+    report
+}

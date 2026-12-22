@@ -1,7 +1,6 @@
 // RE2's search log format: blocks of quoted `strings`, then quoted `regexps`, each
 // followed by one row per string. A row's columns are the full match, the leftmost-first
-// match, and their leftmost-longest forms. This package is leftmost-first, so only the
-// first two columns apply. tools/README.md names every other difference.
+// match, and their leftmost-longest forms. tools/README.md names every difference.
 pub type Report {
     patterns: u64,
     rows: u64,
@@ -11,13 +10,11 @@ pub type Report {
 
 const KEPT_FAILURES: u64 = 40
 
-type Compiled {
-    whole: regex.Regex,
-    partial: regex.Regex,
-    whole_cache: regex.Cache,
-    partial_cache: regex.Cache,
-    whole_groups: regex.Groups,
-    partial_groups: regex.Groups,
+type Search {
+    pattern: String,
+    re: regex.Regex,
+    cache: regex.Cache,
+    groups: regex.Groups,
 }
 
 fn hex_value(b: u8) -> Option[u32] {
@@ -141,25 +138,34 @@ fn refused(pattern: String) -> bool {
     false
 }
 
-fn compile(pattern: String) -> Option[Compiled] {
-    let Ok(partial) = regex.new(pattern) else {
-        return None
+/// One search for each column of a row, or None when the pattern is refused.
+fn compile(pattern: String) -> Option[List[Search]] {
+    let mut out: List[Search] = list.new()
+    for longest in [false, true] {
+        for spelled in ["\\A(?:\(pattern))\\z", clone(pattern)] {
+            let options = regex.Options(
+                syntax: regex.Perl,
+                longest: longest,
+                ignore_case: false,
+                newline: false,
+            )
+            let Ok(take re) = regex.new_with(spelled, options) else {
+                return None
+            }
+            let cache = regex.cache(re)
+            let groups = regex.groups(re)
+            list.push(
+                mut out,
+                Search(
+                    pattern: clone(spelled),
+                    re: take re,
+                    cache: take cache,
+                    groups: take groups,
+                ),
+            )
+        }
     }
-    let Ok(whole) = regex.new("\\A(?:\(pattern))\\z") else {
-        return None
-    }
-    let whole_cache = regex.cache(whole)
-    let partial_cache = regex.cache(partial)
-    let whole_groups = regex.groups(whole)
-    let partial_groups = regex.groups(partial)
-    Some(Compiled(
-        whole: take whole,
-        partial: take partial,
-        whole_cache: take whole_cache,
-        partial_cache: take partial_cache,
-        whole_groups: take whole_groups,
-        partial_groups: take partial_groups,
-    ))
+    Some(take out)
 }
 
 fn spans(re: regex.Regex, g: regex.Groups, matched: bool) -> String {
@@ -180,16 +186,9 @@ fn spans(re: regex.Regex, g: regex.Groups, matched: bool) -> String {
 }
 
 /// Compares captures, find and is_match with one column. Some holds the difference.
-fn differs(
-    re: regex.Regex,
-    mut c: regex.Cache,
-    mut g: regex.Groups,
-    text: String,
-    want: String,
-    removed: bool,
-) -> Option[String] {
-    let matched = regex.captures(re, mut c, text, 0, mut g)
-    let mut got = spans(re, g, matched)
+fn differs(mut s: Search, text: String, want: String, removed: bool) -> Option[String] {
+    let matched = regex.captures(s.re, mut s.cache, text, 0, mut s.groups)
+    let mut got = spans(s.re, s.groups, matched)
     // `(a){0}` keeps no group here, and RE2 reports it as unset.
     while removed && matched && string.byte_len(got) < string.byte_len(want) {
         string.push(mut got, " -")
@@ -198,14 +197,14 @@ fn differs(
         return Some("captures \(got)")
     }
     let whole = if matched {
-        regex.group(g, 0)
+        regex.group(s.groups, 0)
     } else {
         None
     }
-    if regex.find(re, mut c, text, 0) != whole {
+    if regex.find(s.re, mut s.cache, text, 0) != whole {
         return Some(string.from("find disagrees with captures"))
     }
-    if regex.is_match(re, mut c, text, 0) != matched {
+    if regex.is_match(s.re, mut s.cache, text, 0) != matched {
         return Some(string.from("is_match disagrees with captures"))
     }
     None
@@ -226,7 +225,7 @@ pub fn check(log: String) -> Report {
     let mut report = Report(patterns: 0, rows: 0, skipped: 0, failures: list.new())
     let mut in_strings = false
     let mut pattern = string.new()
-    let mut compiled: Option[Compiled] = None
+    let mut compiled: Option[List[Search]] = None
     let mut ascii_only = false
     let mut removed = false
     let mut row: u64 = 0
@@ -301,34 +300,26 @@ pub fn check(log: String) -> Report {
             report.skipped += 1
             continue
         }
-        let Some((whole, rest)) = string.split_once(line, ";") else {
-            list.push(mut report.failures, "\(pattern): malformed row \(line)")
-            break
+        let mut columns: List[String] = list.new()
+        let mut rest = clone(line)
+        while let Some((column, after)) = string.split_once(rest, ";") {
+            list.push(mut columns, string.from(column))
+            rest = clone(after)
         }
-        let Some((partial, _)) = string.split_once(rest, ";") else {
+        list.push(mut columns, string.from(rest))
+        if list.len(columns) != 4 {
             list.push(mut report.failures, "\(pattern): malformed row \(line)")
             break
         }
         report.rows += 1
-        if let Some(mut re) = compiled {
-            if let Some(
-                why,
-            ) = differs(re.whole, mut re.whole_cache, mut re.whole_groups, text, whole, removed) {
-                list.push(
-                    mut report.failures, "\\A(?:\(pattern))\\z on \(text): \(why), RE2 \(whole)",
-                )
-            }
-            if let Some(
-                why,
-            ) = differs(
-                re.partial,
-                mut re.partial_cache,
-                mut re.partial_groups,
-                text,
-                partial,
-                removed,
-            ) {
-                list.push(mut report.failures, "\(pattern) on \(text): \(why), RE2 \(partial)")
+        if let Some(mut searches) = compiled {
+            for i in 0 .. list.len(columns) {
+                if let Some(why) = differs(mut searches[i], text, columns[i], removed) {
+                    list.push(
+                        mut report
+                            .failures, "\(searches[i].pattern) on \(text): \(why), RE2 \(columns[i]) in column \(i + 1)",
+                    )
+                }
             }
         }
     }

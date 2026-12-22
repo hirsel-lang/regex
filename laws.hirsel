@@ -79,19 +79,22 @@ fn re7_redos_linear_and_recovery() -> Result[(), ()] {
 @test
 fn re7_passes_are_linear() -> Result[(), String] {
     let ambiguous: Inline[
-        (String, String, u64),
-        7,
+        (String, String, u64, bool),
+        10,
     ] = [
-        ("a*?b|a", "a", 0),
-        ("a+z|a", "a", 0),
-        ("(a)(?:a|b)*c|a", "ab", 1),
-        ("é.*x|é|", "é", 0),
-        ("(?:a|b)*?(?:c|dd)|(?:ab)?", "ab", 0),
-        ("(?m)^a.*z|a|\\ba", "a", 0),
-        ("a[^z]*z(?-u:\\b)|a+?", "a", 0),
+        ("a*?b|a", "a", 0, false),
+        ("a+z|a", "a", 0, false),
+        ("(a)(?:a|b)*c|a", "ab", 1, false),
+        ("é.*x|é|", "é", 0, false),
+        ("(?:a|b)*?(?:c|dd)|(?:ab)?", "ab", 0, false),
+        ("(?m)^a.*z|a|\\ba", "a", 0, false),
+        ("a[^z]*z(?-u:\\b)|a+?", "a", 0, false),
+        ("a|a+z", "a", 0, true),
+        ("a|(a)(?:a|b)*c", "ab", 1, true),
+        ("(?m)a|^a.*z|\\ba", "a", 0, true),
     ]
-    for (pattern, unit, left) in ambiguous {
-        let re = result.unwrap(new(pattern))
+    for (pattern, unit, left, longest) in ambiguous {
+        let re = result.unwrap(new_with(pattern, matching(longest)))
         let mut s = string.new()
         string.push_repeat(mut s, unit, 32768 / string.byte_len(unit))
         let want = string.byte_len(s) / string.byte_len(unit)
@@ -129,14 +132,55 @@ fn walking(at: u64) -> Cursor {
     k
 }
 
+fn matching(longest: bool) -> Options {
+    Options(syntax: Perl, longest, ignore_case: false, newline: false)
+}
+
+fn walks_agree(pattern: String, longest: bool) -> Result[(), String] {
+    let letters: Inline[String, 4] = ["a", "b", "c", "é"]
+    let re = result.unwrap(new_with(pattern, matching(longest)))
+    let mut c = cache(re)
+    let mut size: u64 = 1
+    for length in 0u64 ..= 7u64 {
+        for code in 0u64 .. size {
+            let mut s = string.new()
+            let mut rest = code
+            for _ in 0u64 .. length {
+                string.push(mut s, letters[rest % 4])
+                rest = rest / 4
+            }
+            let mut k = walking(0)
+            let mut at: u64 = 0
+            let mut after = false
+            loop {
+                let mut want = find(re, mut c, s, at)
+                if after && want == Some(Match(start: at, end: at)) {
+                    want = match string.next_scalar(s, at) {
+                        Some((_, beyond)) => find(re, mut c, s, beyond),
+                        None => None,
+                    }
+                }
+                let got = next(re, mut c, s, mut k)
+                if got != want {
+                    return Error("\(pattern) on \(s) from \(at)")
+                }
+                let Some(m) = want else {
+                    break
+                }
+                at = m.end
+                after = true
+            }
+        }
+        size *= 4
+    }
+    Ok(())
+}
+
 /// RE-7. A walk returns the matches that separate searches find, over every text of up
 /// to seven letters.
 @test
 fn re7_walks_agree_with_searches() -> Result[(), String] {
-    let patterns: Inline[
-        String,
-        14,
-    ] = [
+    let patterns = [
         "a*?b|a",
         "a+b|a",
         "(?:ab)*c|a|b",
@@ -152,42 +196,54 @@ fn re7_walks_agree_with_searches() -> Result[(), String] {
         "a(?:b(?:c(?:a|$))?)?|b+?c|c",
         "(?:a|b|c)*?abc|a??",
     ]
-    let letters: Inline[String, 4] = ["a", "b", "c", "é"]
     for pattern in patterns {
+        walks_agree(pattern, false)?
+    }
+    Ok(())
+}
+
+/// RE-7. So does a walk that looks for the longest match.
+@test
+fn re7_longest_walks_agree_with_searches() -> Result[(), String] {
+    let patterns = [
+        "a+b|a",
+        "a|(?:ab)*c|b",
+        "b||(?:a|ab)(?:c|bcb)*c",
+        "a*bc|a*|c",
+        "\\B|a|\\bab*c",
+        "(?m).|^b.*c|$",
+        "a|é|(?:a|é)*cb",
+        "(?:a(?:b|c)*c|a)(?:ba)?",
+        "(?:aa|bb)*c|ab|a?",
+        "[^c]|[^c]*cc",
+    ]
+    for pattern in patterns {
+        walks_agree(pattern, true)?
+    }
+    Ok(())
+}
+
+/// RE-7. A search of bytes takes steps linear in their length however many of them belong
+/// to no scalar: delimiters around such bytes, and stray bytes where an empty match fails.
+@test
+fn re7_byte_searches_are_linear() -> Result[(), String] {
+    let rows: Inline[(String, Bytes), 2] = [("<[^>]*>", b"<\xff"), ("\\bx*", b"\xa9\xff")]
+    for (pattern, unit) in rows {
         let re = result.unwrap(new(pattern))
-        let mut c = cache(re)
-        let mut size: u64 = 1
-        for length in 0u64 ..= 7u64 {
-            for code in 0u64 .. size {
-                let mut s = string.new()
-                let mut rest = code
-                for _ in 0u64 .. length {
-                    string.push(mut s, letters[rest % 4])
-                    rest = rest / 4
-                }
-                let mut k = walking(0)
-                let mut at: u64 = 0
-                let mut after = false
-                loop {
-                    let mut want = find(re, mut c, s, at)
-                    if after && want == Some(Match(start: at, end: at)) {
-                        want = match string.next_scalar(s, at) {
-                            Some((_, beyond)) => find(re, mut c, s, beyond),
-                            None => None,
-                        }
-                    }
-                    let got = next(re, mut c, s, mut k)
-                    if got != want {
-                        return Error("\(pattern) on \(s) from \(at)")
-                    }
-                    let Some(m) = want else {
-                        break
-                    }
-                    at = m.end
-                    after = true
-                }
-            }
-            size *= 4
+        let mut text: Bytes = list.new()
+        for _ in 0u64 .. 16384 {
+            list.append(mut text, unit)
+        }
+        list.push(mut text, b'>')
+        let c = cache(re)
+        let run = bound steps 1000 * list.len(text) {
+            let mut inside = take c
+            find_bytes(re, mut inside, text, 0)
+        }
+        match run {
+            Ok(None) => {},
+            Ok(Some(_)) => return Error("\(pattern): matched"),
+            Error(_) => return Error("\(pattern): out of steps"),
         }
     }
     Ok(())
@@ -351,7 +407,7 @@ fn regex_dfa_clear() -> bool {
     let mut c = cache_with_budget(re, 0)
     let d = dfa_layout(re, c, false)
     let run = bound bytes 0 {
-        forward_end(re, mut c, "xabcdefghijklmnopqrst", 0)
+        forward_end(re, mut c, b"xabcdefghijklmnopqrst", 0)
     }
     let end_is_exact = result.unwrap(run) == Found(21)
     let did_clear = c.work[d.header + H_CLEARS] > 0
@@ -365,7 +421,7 @@ fn regex_dfa_oversize() -> bool {
     let re = result.unwrap(new("a?{300}b|c"))
     let mut c = cache_with_budget(re, 0)
     let d = dfa_layout(re, c, false)
-    let outcome = forward_end(re, mut c, "ab", 0)
+    let outcome = forward_end(re, mut c, b"ab", 0)
     let free_keys = 16 * d.states
     // The refusal empties the table but leaves the start key's words in place.
     // The step's closure has an outgoing state for every optional a.
@@ -397,7 +453,8 @@ fn regex_dfa_quit() -> bool {
     let re = result.unwrap(new("\\B.*"))
     let mut c = cache(re)
     let s = "!˗"
-    forward_end(re, mut c, s, 0) == Retry && find(re, mut c, s, 0) == Some(Match(start: 0, end: 3))
+    forward_end(re, mut c, string.as_bytes(s), 0) == Retry
+        && find(re, mut c, s, 0) == Some(Match(start: 0, end: 3))
 }
 
 // Latin, Cyrillic, Greek, Arabic, Han, Hiragana and an emoji. By hand: eleven runs of
@@ -1110,7 +1167,7 @@ fn regex_groups_finalizer() -> bool {
 // The scalar ranges the only atom of pattern translates to, empty when it fails.
 fn class_ranges(pattern: String) -> List[u32] {
     let mut out: List[u32] = list.new()
-    let Ok(take h) = compile_hir(pattern) else {
+    let Ok(take h) = compile_hir(pattern, PERL) else {
         return take out
     }
     for n in h.nodes {
@@ -1570,7 +1627,7 @@ fn nested_alt_prefilter_and_replacements() -> Result[(), ()] {
         mut lc.work,
         lc.slices.saved,
         2 * levels.group_count,
-        "ERROR: 42",
+        b"ERROR: 42",
         0,
         9,
         levels.anchored,
@@ -1882,6 +1939,29 @@ fn re7_names_and_templates_are_linear() -> Result[(), String] {
             return Error(string.from("unclosed references are literal"))
         },
         Error(_) => return Error(string.from("20000 unclosed references")),
+    }
+    Ok(())
+}
+
+/// RE-2. A POSIX collating element or equivalence class is refused by name, where the crate
+/// reads a nested class. A bracket that only looks like the start of one is still a class.
+@test
+fn re2_collation_is_refused() -> Result[(), String] {
+    let refused: List[(String, u64)] = [("[[.a.]]", 1), ("[b[=a=]]", 2), ("[^[.space.]-z]", 2)]
+    for (pattern, at) in refused {
+        if !oracle_syntax(pattern, Some(SyntaxError(at, kind: UnsupportedCollation))) {
+            return Error("\(pattern) was not refused at \(at)")
+        }
+    }
+    let classes: List[(String, String)] = [("[[.]a]", "a"), ("[[=a]b]", "="), ("[\\[.a.]", "[")]
+    for (pattern, text) in classes {
+        let Ok(re) = new(pattern) else {
+            return Error("\(pattern) was refused")
+        }
+        let mut c = cache(re)
+        if !is_match(re, mut c, text, 0) {
+            return Error("\(pattern) did not match \(text)")
+        }
     }
     Ok(())
 }
