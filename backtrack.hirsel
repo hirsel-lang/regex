@@ -88,6 +88,9 @@ const PATIENCE: u64 = 4
 // the whole text.
 const TRUST: u64 = 16
 
+// Failed starts that took this many steps together count as enough of them.
+const COSTLY: u64 = 4096
+
 // The bytes at the end of the text to look through for the literal that ends every match.
 const TAIL: u64 = 256
 
@@ -303,11 +306,13 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
     let start = re.program.start
     let mut from = at
     let mut failed: u64 = 0
+    let mut asked: u64 = 0
     let seeks = !start.any || start.lines || start.fence != 0 || !list.is_empty(re.program.literal)
     let mut held = Held(lead: 0, bar: 0)
     loop {
         let mut scanned = false
-        if failed >= PATIENCE && failed < PATIENCE + TRUST {
+        if asked < TRUST && (failed >= PATIENCE || (failed != 0 && steps - w.budget >= COSTLY)) {
+            asked += 1
             if let Some(scan) = view re.scan {
                 if let Some(mut cache) = w.scan {
                     let Some(m) = regex.find_bytes(scan, mut cache, data, from) else {

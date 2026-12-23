@@ -8,6 +8,11 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.5.1
+
+- A `Pcre` search without references asks its linear-time pattern where to go on as
+  soon as a start that failed took many steps, not only after four such starts.
+
 ## Changes in 2.5.0
 
 - `backtrack.steps_left` says how many of its steps the last search did not take, so one budget can
