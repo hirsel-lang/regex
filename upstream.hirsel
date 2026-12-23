@@ -20,7 +20,12 @@ fn upstream_observe(re: Regex, row: UpstreamRow, budget: u64, walk: bool) -> Str
         if row.limit != 0 && seen == row.limit {
             break
         }
-        if !next_captures(re, mut c, row.haystack, mut k, mut g) {
+        let more = next_captures(re, mut c, row.haystack, mut k, mut g)
+        let data = string.as_bytes(row.haystack)
+        if seen == 0 && !walk && !pauses_agree(re, data, row.at, budget, spans_of(g, more)) {
+            string.push(mut out, "pause disagreed")
+        }
+        if !more {
             break
         }
         let Some(whole) = group(g, 0) else {
@@ -100,7 +105,20 @@ fn upstream_bytes_observe(re: Regex, row: UpstreamByteRow, budget: u64) -> Strin
     let mut last: Option[u64] = None
     let mut seen: u64 = 0
     while at <= list.len(row.haystack) && (row.limit == 0 || seen < row.limit) {
-        let Some(m) = find_bytes(re, mut c, row.haystack, at) else {
+        let first = find_bytes(re, mut c, row.haystack, at)
+        let mut wanted: List[Option[Match]] = list.new()
+        let mut beside = false
+        if let Some(m) = first {
+            beside = m.start == m.end && continues(row.haystack, m.start)
+            list.push(mut wanted, first)
+        }
+        // Only `find_bytes` lets an empty match stand before a continuation byte.
+        if !beside
+            && !inside_scalar(row.haystack, at)
+            && !pauses_agree(re, row.haystack, at, budget, wanted) {
+            string.push(mut out, "pause disagreed")
+        }
+        let Some(m) = first else {
             break
         }
         if m.start == m.end && last == Some(m.end) {

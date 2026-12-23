@@ -29,7 +29,7 @@ fn raised[R](r: Result[Result[R, Causes], Capacity], want: u64) -> bool {
 /// word boundary, and each search still finds the match.
 @test
 fn re3_dfa_cache_paths() -> Result[(), ()] {
-    holds(regex_dfa_clear() && regex_dfa_oversize() && regex_dfa_quit())
+    holds(regex_dfa_clear() && regex_dfa_oversize() && regex_dfa_quit() && longest_in_pieces())
 }
 
 /// RE-3. A second pass over text in six scripts builds no DFA transition and never
@@ -345,6 +345,55 @@ fn re1_wrong_cache() -> Result[(), ()] {
     )
 }
 
+fn resumed(misuse: u64, at: u64) -> bool {
+    let re = result.unwrap(new("(a+)b"))
+    let mut c = cache(re)
+    let mut g = groups(re)
+    let mut s = capture_search(at)
+    let mut spent = 0u64
+    let text = b"xaaab\xc3\xa9"
+    let _ = resume_captures(re, mut c, text, mut s, mut g, 2, mut spent)
+    if misuse == 1 {
+        let _ = is_match(re, mut c, "", 0)
+    } else if misuse == 2 {
+        let mut other = capture_search(0)
+        let _ = resume_captures(re, mut c, text, mut other, mut g, 2, mut spent)
+    } else if misuse == 3 {
+        let _ = resume_captures(re, mut c, text, mut s, mut g, 1000, mut spent)
+    } else if misuse == 4 {
+        return resume_captures(re, mut c, b"xaaab", mut s, mut g, 1000, mut spent) == Found
+    }
+    resume_captures(re, mut c, text, mut s, mut g, 1000, mut spent) == Found
+        && group(g, 0) == Some(Match(start: 1, end: 5))
+}
+
+/// RE-3. A paused search goes on only with its own cache and text, and only until it ends.
+@test
+fn re3_resumed_out_of_turn() -> Result[(), ()] {
+    let runs: Inline[
+        (u64, u64, u64),
+        6,
+    ] = [
+        (1, 0, RAISED_FAIL),
+        (2, 0, RAISED_FAIL),
+        (3, 0, RAISED_FAIL),
+        (4, 0, RAISED_FAIL),
+        (0, 6, RAISED_BOUNDS),
+        (0, 8, RAISED_BOUNDS),
+    ]
+    for (misuse, at, want) in runs {
+        holds(raised(
+            isolate(
+                fn() -> bool {
+                    resumed(misuse, at)
+                },
+            ),
+            want,
+        ))?
+    }
+    holds(resumed(0, 0))
+}
+
 /// RE-3. A start offset inside a UTF-8 scalar fails with Bounds.
 @test
 fn re3_inside_scalar() -> Result[(), ()] {
@@ -443,6 +492,23 @@ fn regex_dfa_clear() -> bool {
     end_is_exact
         && did_clear
         && find(re, mut c, "xabcdefghijklmnopqrst", 0) == Some(Match(start: 1, end: 21))
+}
+
+fn longest_in_pieces() -> bool {
+    // "abc" is a match too, and the threads meet it before the longer one.
+    let re = result.unwrap(new_with("(a|ab)(c|bcd)(d*)", matching(true)))
+    pauses_agree(
+        re,
+        b"xabcd",
+        0,
+        0,
+        [
+            Some(Match(start: 1, end: 5)),
+            Some(Match(start: 1, end: 2)),
+            Some(Match(start: 2, end: 5)),
+            Some(Match(start: 5, end: 5)),
+        ],
+    )
 }
 
 fn regex_dfa_oversize() -> bool {
@@ -600,6 +666,20 @@ fn last_counted_one(s: String) -> Option[Match] {
     None
 }
 
+// What a search in pieces of five units finds.
+fn find_in_pieces(re: Regex, mut c: Cache, s: String) -> Option[Match] {
+    let mut g = groups(re)
+    let mut search = capture_search(0)
+    let mut spent = 0u64
+    loop {
+        match resume_captures(re, mut c, string.as_bytes(s), mut search, mut g, 5, mut spent) {
+            Found => return group(g, 0),
+            NotFound => return None,
+            Paused => {},
+        }
+    }
+}
+
 fn regex_thrash_recovery() -> bool {
     // The pattern's DFA has 2^18 states and the cache holds fifteen, so noise builds a
     // state for nearly every byte.
@@ -609,6 +689,13 @@ fn regex_thrash_recovery() -> bool {
     // Zeros keep the DFA in one state.
     let quiet = "0000000000000000000000000000000000000000"
     if find(re, mut c, noise, 0) != last_counted_one(noise) || dfa_fallbacks(c) == 0 {
+        return false
+    }
+    let mut paused = cache_with_budget(re, 0)
+    if find_in_pieces(re, mut paused, noise) != last_counted_one(noise)
+        || dfa_fallbacks(paused) == 0
+        || find_in_pieces(re, mut paused, noise) != last_counted_one(noise)
+        || find_in_pieces(re, mut paused, quiet) != None {
         return false
     }
     // The cooldown after one thrash is one search.

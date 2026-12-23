@@ -29,7 +29,9 @@ pub opaque type Regex: shareable + send {
 }
 
 pub opaque type Cache: send {
+    // The regex's own mark, or a paused CaptureSearch's until another search runs.
     owner: Unique,
+    home: Unique,
     work: List[u32],
     slices: Layout,
     walk: Unique,
@@ -181,6 +183,7 @@ pub fn cache_with_budget(re: Regex, budget: u64) -> Cache {
     list.fill(mut work, n, 0)
     Cache(
         owner: re.owner,
+        home: re.owner,
         work: take work,
         slices,
         walk: unique.new(),
@@ -249,10 +252,17 @@ pub fn cursor(at: u64) -> Cursor {
     Cursor(at, after_match: false, finished: false, excess: 0, walk: None)
 }
 
-fn check_cache(re: Regex, c: Cache) {
+fn check_cache(re: Regex, mut c: Cache) {
     if re.owner != c.owner {
+        end_pause(re, mut c)
+    }
+}
+
+fn end_pause(re: Regex, mut c: Cache) {
+    if re.owner != c.home {
         fail("regex: cache belongs to another regex")
     }
+    c.owner = c.home
 }
 
 fn check_groups(re: Regex, g: Groups) {
@@ -541,13 +551,13 @@ fn publish_groups(re: Regex, c: Cache, mut g: Groups, span: Match) {
 }
 
 pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool {
-    check_cache(re, c)
+    check_cache(re, mut c)
     check_start(string.as_bytes(s), at)
     search_end(re, mut c, string.as_bytes(s), at) != None
 }
 
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
-    check_cache(re, c)
+    check_cache(re, mut c)
     check_start(string.as_bytes(s), at)
     search(re, mut c, string.as_bytes(s), at, 1)
 }
@@ -568,7 +578,7 @@ fn holds_invalid(data: Bytes, span: Match) -> bool {
 /// that is no part of a UTF-8 scalar matches nothing. An empty match may stand at any offset,
 /// inside a scalar too, which is where the answer on valid UTF-8 can differ from `find`'s.
 pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match] {
-    check_cache(re, c)
+    check_cache(re, mut c)
     if at > list.len(data) {
         let _ = data[list.len(data)]
     }
@@ -609,7 +619,7 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
 }
 
 pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> bool {
-    check_cache(re, c)
+    check_cache(re, mut c)
     check_groups(re, g)
     check_start(string.as_bytes(s), at)
     match search(re, mut c, string.as_bytes(s), at, re.group_count) {
@@ -643,12 +653,12 @@ fn next_search(
 }
 
 pub fn next(re: Regex, mut c: Cache, s: String, mut k: Cursor) -> Option[Match] {
-    check_cache(re, c)
+    check_cache(re, mut c)
     next_search(re, mut c, string.as_bytes(s), mut k, 1)
 }
 
 pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: Groups) -> bool {
-    check_cache(re, c)
+    check_cache(re, mut c)
     check_groups(re, g)
     match next_search(re, mut c, string.as_bytes(s), mut k, re.group_count) {
         Some(span) => {
@@ -999,7 +1009,7 @@ fn search_end_with_layout(
 }
 
 pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
-    check_cache(re, c)
+    check_cache(re, mut c)
     let data = string.as_bytes(s)
     if let Delimited(d) = re.pref_plan.kind {
         return count_delimited(data, d)
@@ -1151,7 +1161,7 @@ pub fn replace(re: Regex, mut c: Cache, s: String, replacement: String) -> Strin
 
 /// Overwrites out, retaining its capacity for repeated replacements.
 pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut out: String) {
-    check_cache(re, c)
+    check_cache(re, mut c)
     let data = string.as_bytes(s)
     string.truncate(mut out, 0)
     let width = string.byte_len(s)
@@ -1263,7 +1273,7 @@ fn replacement_group(re: Regex, name: String) -> Option[u64] {
 
 /// Returns the owned pieces between matches in cursor order, including empty pieces.
 pub fn split(re: Regex, mut c: Cache, s: String) -> List[String] {
-    check_cache(re, c)
+    check_cache(re, mut c)
     let mut k = cursor(0)
     let mut out: List[String] = list.new()
     let mut at: u64 = 0

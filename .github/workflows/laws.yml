@@ -80,6 +80,7 @@ jobs:
         hirsel.ai/regex@2/regex/re3_dfa_cache_paths
         hirsel.ai/regex@2/regex/re3_bytes_past_the_end
         hirsel.ai/regex@2/regex/re3_inside_scalar
+        hirsel.ai/regex@2/regex/re3_resumed_out_of_turn
         hirsel.ai/regex@2/regex/re3_word_assertions_beside_stray_bytes
         hirsel.ai/regex@2/regex/re3_utf8_dfa_zero_misses_warm
         hirsel.ai/regex@2/regex/re4_split_and_replace

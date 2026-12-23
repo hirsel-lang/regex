@@ -8,6 +8,11 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.4.0
+
+`capture_search` and `resume_captures` run one capture search over bytes in pieces, so a caller
+can stop between them. The rest of the package is unchanged.
+
 ## Changes in 2.3.0
 
 The new module `backtrack` matches what a linear-time engine cannot: look-around,
@@ -73,6 +78,32 @@ adjacent matches. Both allocate their output under the current byte limit and ca
 
 Use `replace_into(re, mut cache, text, replacement, mut out)` to overwrite an existing
 string and reuse its capacity. It applies the same match and capture rules as `replace`.
+
+`resume_captures` does the work of `captures` a bounded number of units at a time. It reads
+`Bytes`, and the budgets change neither the answer nor the total in `spent`:
+
+```hirsel
+let mut search = regex.capture_search(0)
+let mut spent: u64 = 0
+let mut more = true
+while more {
+    match regex.resume_captures(re, mut cache, data, mut search, mut groups, 2048, mut spent) {
+        Found => {
+            // Read groups here.
+            more = false
+        },
+        NotFound => {
+            more = false
+        },
+        Paused => {
+            // Do other work, or give up.
+        },
+    }
+}
+```
+
+Give a paused search its own cache: it fails with `Fail` when another search used the cache in
+between, and so does a search resumed after its end. Read `groups` only after `Found`.
 
 `unicode_property_message(pattern, error)` names an unsupported Unicode property in a
 syntax error. Pass the pattern that produced the error.

@@ -109,7 +109,24 @@ fn differs(re: regex.Regex, mut c: regex.Cache, text: Bytes, want: String) -> Op
     if regex.is_match(re, mut c, s, 0) != (want != "-") {
         return Some(string.from("is_match disagrees with find"))
     }
+    let paused = shown(paused_find(re, mut c, text))
+    if paused != want {
+        return Some("resume_captures \(paused)")
+    }
     None
+}
+
+fn paused_find(re: regex.Regex, mut c: regex.Cache, text: Bytes) -> Option[regex.Match] {
+    let mut g = regex.groups(re)
+    let mut s = regex.capture_search(0)
+    let mut spent = 0u64
+    loop {
+        match regex.resume_captures(re, mut c, text, mut s, mut g, 3, mut spent) {
+            Found => return regex.group(g, 0),
+            NotFound => return None,
+            Paused => (),
+        }
+    }
 }
 
 /// Compares the backtracking engine with the C library's span.

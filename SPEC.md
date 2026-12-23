@@ -28,6 +28,7 @@ pub type Options: key { syntax: Syntax, longest: bool, ignore_case: bool, newlin
 - A **`Cache`** holds the mutable search state of one regex: the lazily built automaton states and the scratch of the fallback engine. It is one block, admitted whole when it is made (RE-6). Searching writes into it and never grows it.
 - A **`Groups`** holds one span or none for each group of one regex.
 - A **`Cursor`** holds the state of an iteration: where the next search starts, whether a match ended there, and whether the iteration is finished (RE-4).
+- A **`CaptureSearch`** holds the state of one search that runs in pieces (RE-5).
 - A **`Match`** is a byte range `[start, end)` of the haystack. In a `String`, `start` and `end` are always scalar boundaries.
 
 Each `Regex` holds an identity from `unique.new()` ([MEM-18](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-18-pools-are-library-code)), made by `new`. `cache(re)`, `cache_with_budget(re, ..)` and `groups(re)` record it, and `clone` of a regex, cache or groups keeps it. Two regexes compiled separately from equal patterns have different identities. **Passing a `Cache` or `Groups` made for another regex is a failure** with primary cause `Fail` (RE-7).
@@ -50,6 +51,10 @@ pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match]
 pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match]
 pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> bool
+pub type Progress: key = Found | NotFound | Paused
+pub fn capture_search(at: u64) -> CaptureSearch
+pub fn resume_captures(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch,
+    mut g: Groups, budget: u64, mut spent: u64) -> Progress
 pub fn group(g: Groups, i: u64) -> Option[Match]
 pub fn cursor(at: u64) -> Cursor
 pub fn next(re: Regex, mut c: Cache, s: String, mut k: Cursor) -> Option[Match]
@@ -208,6 +213,11 @@ A `Groups` holds one span or none for each group of its regex. `groups(re)` make
 - `captures(re, mut c, s, at, mut g)` searches as `find` does. On a match it writes every group's span into `g` and returns `true`; the spans are the crate's `captures_at(s, at)` spans in the original haystack, and a group that took no part is none. An empty span (`[i, i)`) that took part differs from none. On no match it returns `false` and sets every group of `g` to none.
 - **Under `longest`** the span is the longest one, and the groups are those of the path the pattern prefers among the paths that match that span, as in RE2 and Go. POSIX instead makes each group from left to right as long as it can be, so `(a|ab)(bcd|cd)` on `abcd` has group 1 at `a` here and at `ab` there.
 - `next_captures(re, mut c, s, mut k, mut g)` is to `captures` what `next` is to `find`. When it returns `false`, every group of `g` is none.
+- `resume_captures(re, mut c, data, mut s, mut g, budget, mut spent)` goes on with the search that `capture_search(at)` began, for at most `budget` units, and adds the units it used to `spent`. A unit is one byte read by a scan or an automaton pass, or one thread stepped by the fallback engine.
+  - **Answer.** On valid UTF-8, `Found` and the spans in `g`, or `NotFound`, are what `captures` gives. In other bytes, a byte that is no part of a scalar matches nothing, and no empty match stands before a continuation byte. Invalid bytes never stop the search, and it reads nothing outside `data`.
+  - **Budgets.** For the same cache contents at the start, neither the answer nor the total of `spent` depends on the budgets. With a budget of 1 or more, a call that returns `Paused` has made progress. With 0 a call returns `Paused` and changes nothing.
+  - **Groups.** `g` is to be read only after `Found`. After `Paused` and `NotFound` its contents are unspecified.
+  - **Between calls.** Every call takes the same `re`, `c` and `data`. It fails with `Fail` when any other search has used `c` since the last call, when `data` has another length, and when the search has already returned `Found` or `NotFound`. A changed text of the same length is not detected.
 - `group(g, i)` is group `i`'s span, or `None` when it is none or `i` is not below `group_len`.
 
 ```hirsel
@@ -275,6 +285,7 @@ The package is user code to [MEM-30](https://github.com/hirsel-lang/hirsel/blob/
     - Eligible searches pay the ordinary whole-match steps, with `h = 1` if the search falls back. Publishing groups pays its normal call step under MEM-30. Writing the two fixed offsets takes no calls or loop back edges and adds no steps. The evaluator, Cranelift, LLVM and replay charge the same calls and loop back edges.
   - So one search takes O((n + 1) × N × (G + 1)) steps at most, with `n = string.byte_len(s)`.
 - **Clearing that does not pay.** A direction's table that fills is cleared, at most three times in a row. When it fills again with fewer than ten inspected bytes for each state built since the last clear, the table is emptied, the search restarts on the fallback engine, and that direction's next searches go straight to the fallback engine: one search the first time, twice as many each time this happens again, at most 32 (1, 2, 4, 8, 16, then 32 each time after). Those searches are counted per direction in the cache, so they are part of its deterministic state. A search that completes in the automaton without a clear, or with four inspected bytes for each state built since its last clear, ends the doubling. So a cache is never left unusable: after an input that defeats the automaton, ordinary inputs are served by it again.
+- **One piece.** A call of `resume_captures` takes O((budget + 1) × N × (G + 1)) steps: a unit can build one automaton state or follow one thread's empty edges, and publishing the groups takes one pass over them.
 - **Anchored patterns.** When every path through a pattern begins with `\A` or a `^` outside multi-line mode, a search from `at > 0` returns no match in O(1) steps, a search from 0 stops at the first byte no match can continue through, and a match's start is 0 without a backward pass.
 - **A pass is linear.** A pass over `s` (`count`, `replace`, `split`, or a cursor stepped by `next` or `next_captures` from 0 to its end) takes O((n + 1) × N × (N + G + 1)) steps: linear in the text for a fixed pattern.
   - A search may have to read far past the match it returns. `a+z|a` on a run of `a` reads the whole run to learn that no `z` follows, and returns one `a`. Repeating that from every match is quadratic.
@@ -284,7 +295,7 @@ The package is user code to [MEM-30](https://github.com/hirsel-lang/hirsel/blob/
 - **`new(p)`** takes O(L × 9,700 + size(re)) steps, where `L` is the pattern's byte length. A class escape materializes at most 821 ranges (`XID_Continue`), and Unicode case folding makes three passes over at most 450 runs per class. A class's byte automaton is built from its ranges cut into byte rectangles, at most seven for a range of one UTF-8 width, in a constant number of steps for each rectangle, and its reverse in three passes over its edges.
 - **Under `bound steps`.** A cache declared outside a `bound steps` scope cannot be lent `mut` into it (MEM-30, "Places outside"). To run a search under a bound, make the cache inside the body, or move a prepared cache in and return it with the result.
 - **Failures.** The operations fail only with:
-  - `Fail`, for a cache or groups of another regex (RE-1);
+  - `Fail`, for a cache or groups of another regex (RE-1), and for a `CaptureSearch` resumed out of turn (RE-5);
   - `Bounds`, for an `at` or a cursor position past the end or inside a scalar (RE-3, RE-4);
   - `Capacity`, for a refused admission of `new`, `cache` or `groups` (RE-6), the only operations that admit;
   - `OutOfTime`, at a step under an exhausted bound.

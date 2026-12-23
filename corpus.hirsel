@@ -529,6 +529,9 @@ fn observe_match(
         string.push(mut out, "capture disagreement")
     }
     show_groups(mut out, g, group_len(re))?
+    if !pauses_agree(re, string.as_bytes(s), at, budget, spans_of(g, matched)) {
+        string.push(mut out, "pause disagreement")
+    }
     string.push(mut out, "|")
     let first = if walk {
         walking(0)
@@ -2276,4 +2279,53 @@ fn regex_log_4() -> Result[(), ()] {
 @test
 fn regex_log_5() -> Result[(), ()] {
     holds(oracle_log_count("token=[^&\\s\"]+|api[_-]?key=[^&\\s\"]+", 2000))
+}
+
+/// Searches `data` from `at` with a fresh cache for every budget. Whether each search gives the
+/// match and the groups in `wanted`, or no match when it is empty, uses as many units as one that never pauses,
+/// and never more in a call than it was given.
+fn pauses_agree(re: Regex, data: Bytes, at: u64, room: u64, wanted: List[Option[Match]]) -> bool {
+    let mut whole = 0u64
+    for budget in [18446744073709551615u64, 1u64, 2u64, 7u64, 64u64] {
+        let mut c = cache_with_budget(re, room)
+        let mut g = groups(re)
+        let mut s = capture_search(at)
+        let mut spent = 0u64
+        let mut ended = Paused
+        while ended == Paused {
+            let before = spent
+            if resume_captures(re, mut c, data, mut s, mut g, 0, mut spent) != Paused
+                || spent != before {
+                return false
+            }
+            ended = resume_captures(re, mut c, data, mut s, mut g, budget, mut spent)
+            if spent - before > budget || (ended == Paused && spent - before != budget) {
+                return false
+            }
+        }
+        if budget == 18446744073709551615 {
+            whole = spent
+        } else if spent != whole {
+            return false
+        }
+        if (ended == Found) != (list.len(wanted) != 0) {
+            return false
+        }
+        for i in 0u64 .. list.len(wanted) {
+            if group(g, i) != wanted[i] {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn spans_of(g: Groups, matched: bool) -> List[Option[Match]] {
+    let mut out: List[Option[Match]] = list.new()
+    if matched {
+        for i in 0u64 .. list.len(g.spans) / 2 {
+            list.push(mut out, group(g, i))
+        }
+    }
+    out
 }

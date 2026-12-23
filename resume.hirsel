@@ -1,0 +1,669 @@
+type SearchPhase: key = Begin | ScanSet | Ahead | Back | OnePass | Threads | Ended
+
+/// A capture search that can stop between any two units of work and go on later.
+pub opaque type CaptureSearch: send {
+    phase: SearchPhase,
+    at: u64,
+    size: u64,
+    walk: Option[Unique],
+    pos: u64,
+    limit: u64,
+    state: u64,
+    skip: bool,
+    clears: u64,
+    // Every match starts here or later.
+    floor: u64,
+    last: Option[u64],
+    found: Option[Match],
+    slots: u64,
+    now: Frontier,
+    later: Frontier,
+    rank: u64
+}
+
+pub type Progress: key =
+    Found
+    | NotFound
+    /// The units ran out first. The groups are not to be read.
+    | Paused
+
+type Advance: key = Halted | Finished | Refused
+
+/// A search for the first match at or after `at`, to run with `resume_captures`.
+pub fn capture_search(at: u64) -> CaptureSearch {
+    let none = Frontier(offset: 0, extent: 0, ready: 0)
+    CaptureSearch(
+        phase: Begin,
+        at,
+        size: 0,
+        walk: None,
+        pos: at,
+        limit: 0,
+        state: 0,
+        skip: false,
+        clears: 0,
+        floor: at,
+        last: None,
+        found: None,
+        slots: 0,
+        now: none,
+        later: none,
+        rank: 0,
+    )
+}
+
+/// Goes on with `s` for at most `budget` units and adds the units used to `spent`. A unit is a
+/// byte read or a thread stepped. The answer and the sum of the units do not depend on the
+/// budgets. With a budget of 1 or more, `Paused` means that the search moved on; with 0 the
+/// call changes nothing and returns `Paused`.
+///
+/// `Found` fills `g`; after `Paused` or `NotFound` it is not to be read. On text the answer is
+/// that of `captures`. In other bytes, one that is no part of a UTF-8 scalar matches nothing,
+/// and no empty match stands before a continuation byte.
+///
+/// Every call takes the same `re`, `c` and `data`. It fails when `c` ran another search since
+/// the last call, when `data` has another length, and when `s` has already ended.
+pub fn resume_captures(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    mut s: CaptureSearch,
+    mut g: Groups,
+    budget: u64,
+    mut spent: u64,
+) -> Progress {
+    if re.owner != c.home {
+        fail("regex: cache belongs to another regex")
+    }
+    check_groups(re, g)
+    if s.phase == Ended {
+        fail("regex: the search has ended")
+    }
+    if s.phase == Begin {
+        check_start(data, s.at)
+    } else if s.walk != Some(c.owner) || s.size != list.len(data) {
+        fail("regex: the cache or the text changed under a paused search")
+    }
+    if budget == 0 {
+        return Paused
+    }
+    c.owner = c.home
+    let mut left = budget
+    let more = run_search(re, mut c, data, mut s, mut left)
+    spent += budget - left
+    if more {
+        if s.walk == None {
+            let fresh = unique.new()
+            s.walk = Some(fresh)
+            s.size = list.len(data)
+        }
+        if let Some(stamp) = s.walk {
+            c.owner = stamp
+        }
+        return Paused
+    }
+    s.phase = Ended
+    match s.found {
+        Some(span) => {
+            publish_groups(re, c, mut g, span)
+            Found
+        },
+        None => NotFound,
+    }
+}
+
+// Whether the search has more to do. It has used up `left` then.
+fn run_search(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut left: u64) -> bool {
+    let width = list.len(data)
+    loop {
+        match s.phase {
+            Begin => {
+                if re.anchored_start && s.at != 0 {
+                    return false
+                }
+                if re.pref_plan.kind == ExactSet {
+                    s.phase = ScanSet
+                } else {
+                    let begin = s.at
+                    enter_half(re, mut c, data, mut s, false, begin, width)
+                }
+            },
+            ScanSet => {
+                if left == 0 {
+                    return true
+                }
+                if skip_ahead(re, data, mut s, mut left) {
+                    let span = Match(start: s.pos, end: s.pos + re.pref_plan.width)
+                    if enter_groups(re, mut c, mut s, span) {
+                        return false
+                    }
+                } else if s.pos == width {
+                    return false
+                }
+            },
+            Ahead => match step_half(re, re.forward, mut c, data, mut s, false, mut left) {
+                Halted => return true,
+                Refused => enter_fallback(re, mut c, data, mut s),
+                Finished => {
+                    let Some(end) = s.last else {
+                        return false
+                    }
+                    if re.anchored_start {
+                        if enter_groups(re, mut c, mut s, Match(start: 0, end)) {
+                            return false
+                        }
+                    } else {
+                        let floor = s.floor
+                        s.found = Some(Match(start: floor, end))
+                        enter_half(re, mut c, data, mut s, true, end, floor)
+                    }
+                },
+            },
+            Back => match step_half(re, re.reverse, mut c, data, mut s, true, mut left) {
+                Halted => return true,
+                Refused => enter_fallback(re, mut c, data, mut s),
+                Finished => {
+                    let half = s.found
+                    let Some(start) = s.last else {
+                        return false
+                    }
+                    if let Some(m) = half {
+                        if enter_groups(re, mut c, mut s, Match(start, end: m.end)) {
+                            return false
+                        }
+                    }
+                },
+            },
+            OnePass => match step_onepass(re, mut c, data, mut s, mut left) {
+                Halted => return true,
+                Finished => return false,
+                Refused => {
+                    if let Some(span) = s.found {
+                        let slots = s.slots
+                        enter_threads(
+                            re,
+                            mut c,
+                            data,
+                            mut s,
+                            span.start,
+                            span.end,
+                            re.anchored,
+                            slots,
+                        )
+                    }
+                },
+            },
+            Threads => return step_threads(re, mut c, data, mut s, mut left),
+            Ended => return false,
+        }
+    }
+}
+
+// The slots the matchers record: the whole match only when the groups stand at fixed offsets.
+fn wanted_slots(re: Regex) -> u64 {
+    if re.capture_offsets != None {
+        2
+    } else {
+        2 * re.group_count
+    }
+}
+
+// Moves to the next place a match can start, reading at most `left` bytes. False when it
+// read them, or the rest of the text, without one.
+fn skip_ahead(re: Regex, data: Bytes, mut s: CaptureSearch, mut left: u64) -> bool {
+    let width = list.len(data)
+    let stop = order.min(width, int.saturating_add(s.pos, left))
+    let needle = order.max(re.pref_plan.width, 1)
+    let window = list.slice(data, 0, order.min(width, int.saturating_add(stop, needle - 1)))
+    let hit = if s.pos == stop {
+        None
+    } else if re.pref_plan.kind == ExactSet {
+        scan_at(window, re.prefilter, re.pref_plan, s.pos)
+    } else {
+        prefilter_at(window, re.prefilter, re.pref_plan, s.pos)
+    }
+    let next = match hit {
+        Some(start) => start,
+        None => stop,
+    }
+    left -= next - s.pos
+    s.pos = next
+    hit != None
+}
+
+fn byte_behind(data: Bytes, pos: u64, reverse: bool) -> u64 {
+    if reverse {
+        if pos == list.len(data) {
+            DFA_INPUT_END
+        } else {
+            int.widen(data[pos])
+        }
+    } else if pos == 0 {
+        DFA_INPUT_END
+    } else {
+        int.widen(data[pos - 1])
+    }
+}
+
+// Starts one direction of the automaton, or the fallback engine when it cannot run.
+fn enter_half(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    mut s: CaptureSearch,
+    reverse: bool,
+    begin: u64,
+    limit: u64,
+) {
+    let d = dfa_layout(re, c, reverse)
+    s.phase = if reverse {
+        Back
+    } else {
+        Ahead
+    }
+    s.pos = begin
+    s.limit = limit
+    s.last = None
+    s.clears = 0
+    s.skip = d.start_bit != 0
+    let cooldown = c.work[d.header + H_COOLDOWN]
+    if cooldown != 0 {
+        c.work[d.header + H_COOLDOWN] = cooldown - 1
+    } else if enter_state(re, mut c.work, d, data, mut s) {
+        return
+    }
+    let _ = dfa_retry(mut c.work, begin, begin)
+    enter_fallback(re, mut c, data, mut s)
+}
+
+fn enter_state(
+    re: Regex,
+    mut work: List[u32],
+    d: DfaLayout,
+    data: Bytes,
+    mut s: CaptureSearch,
+) -> bool {
+    let behind = byte_behind(data, s.pos, d.reverse)
+    if d.quit && behind >= 128 && behind != DFA_INPUT_END {
+        return false
+    }
+    let entry = if d.reverse {
+        re.reverse_start
+    } else {
+        re.start
+    }
+    let state = dfa_start(mut work, d, entry, behind, true, mut s.clears)
+    s.state = int.widen(state)
+    state != DFA_UNKNOWN
+}
+
+// `dfa_search` in pieces. A state's id lasts until another search uses the cache.
+fn step_half(
+    re: Regex,
+    program: List[NfaState],
+    mut c: Cache,
+    data: Bytes,
+    mut s: CaptureSearch,
+    reverse: bool,
+    mut left: u64,
+) -> Advance {
+    let d = dfa_layout(re, c, reverse)
+    let width = list.len(data)
+    let limit = s.limit
+    let row_base = int.wrapping_sub(d.transitions, d.columns)
+    loop {
+        if left == 0 {
+            return Halted
+        }
+        if s.skip {
+            let from = s.pos
+            let hit = skip_ahead(re, data, mut s, mut left)
+            if s.pos != from {
+                dfa_bytes(mut c.work, d, s.pos - from)
+                if d.has_look {
+                    // The state knew the byte behind the old place.
+                    s.state = 0
+                }
+            }
+            if !hit {
+                if s.pos == width {
+                    break
+                }
+                continue
+            }
+            s.skip = false
+            if s.last == None {
+                s.floor = s.pos
+            }
+            if s.state == 0 && !enter_state(re, mut c.work, d, data, mut s) {
+                let _ = dfa_retry(mut c.work, s.pos, s.pos)
+                return Refused
+            }
+            continue
+        }
+        let begin = s.pos
+        let mut pos = begin
+        let mut state = s.state
+        if reverse {
+            let stop = order.max(limit, int.saturating_sub(pos, left))
+            while pos > stop {
+                let col: u64 = int.widen(re.class_map[data[pos - 1]])
+                let edge = c.work[int.wrapping_add(row_base, state) + col]
+                if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
+                    state = int.widen(edge)
+                } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
+                    s.last = Some(pos)
+                    state = int.widen(edge ^ DFA_MATCH)
+                } else {
+                    break
+                }
+                pos -= 1
+            }
+        } else {
+            let stop = order.min(limit, int.saturating_add(pos, left))
+            while pos < stop {
+                let col: u64 = int.widen(re.class_map[data[pos]])
+                let edge = c.work[int.wrapping_add(row_base, state) + col]
+                if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
+                    state = int.widen(edge)
+                } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
+                    s.last = Some(pos)
+                    state = int.widen(edge ^ DFA_MATCH)
+                } else {
+                    break
+                }
+                pos += 1
+            }
+        }
+        let moved = if reverse {
+            begin - pos
+        } else {
+            pos - begin
+        }
+        s.pos = pos
+        s.state = state
+        if moved != 0 {
+            dfa_bytes(mut c.work, d, moved)
+            left -= moved
+            if left == 0 {
+                return Halted
+            }
+        }
+        // A special transition, or the byte at the limit.
+        left -= 1
+        let ch = byte_behind(data, pos, !reverse)
+        let col: u64 = if ch == DFA_INPUT_END {
+            d.columns - 1
+        } else {
+            int.widen(re.class_map[ch])
+        }
+        let mut edge = c.work[int.wrapping_add(row_base, state) + col]
+        if edge == DFA_UNKNOWN {
+            edge = dfa_transition(
+                program,
+                re.edges,
+                mut c.work,
+                d,
+                int.narrow(state),
+                col,
+                ch,
+                mut s.clears,
+            )
+        }
+        if edge == DFA_UNKNOWN || edge == DFA_QUIT {
+            let _ = dfa_retry(mut c.work, pos, pos)
+            return Refused
+        }
+        if (edge & DFA_MATCH) != 0 {
+            s.last = Some(pos)
+        }
+        let target = edge & DFA_TARGET
+        if pos == limit || target == DFA_DEAD {
+            break
+        }
+        s.state = int.widen(target)
+        s.skip = d.start_bit != 0 && (edge & DFA_START) != 0
+        s.pos = if reverse {
+            pos - 1
+        } else {
+            pos + 1
+        }
+        dfa_bytes(mut c.work, d, 1)
+    }
+    if c.work[d.header + H_BACKOFF] != 0 {
+        let built: u64 = int.widen(c.work[d.header + H_BUILT])
+        if s.clears == 0 || dfa_seen_bytes(c.work, d) >= 4 * built {
+            c.work[d.header + H_BACKOFF] = 0
+        }
+    }
+    Finished
+}
+
+// The whole match is known. True when the search needs nothing more.
+fn enter_groups(re: Regex, mut c: Cache, mut s: CaptureSearch, span: Match) -> bool {
+    s.found = Some(span)
+    s.slots = wanted_slots(re)
+    if s.slots == 2 {
+        return true
+    }
+    for k in 0u64 .. 2 * s.slots {
+        c.work[c.slices.saved + k] = 0xFFFFFFFF
+    }
+    s.phase = OnePass
+    s.pos = span.start
+    s.limit = span.end
+    s.state = re.anchored
+    false
+}
+
+fn step_onepass(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    mut s: CaptureSearch,
+    mut left: u64,
+) -> Advance {
+    let width = s.limit
+    loop {
+        let inst = re.forward[s.state]
+        match inst.op {
+            ByteOp | SparseOp => {
+                if s.pos == width {
+                    return Refused
+                }
+                if left == 0 {
+                    return Halted
+                }
+                left -= 1
+                let Some(target) = target_of(re, inst, int.widen(data[s.pos])) else {
+                    return Refused
+                }
+                s.state = target
+                s.pos += 1
+            },
+            SaveOp => {
+                save_offset(mut c.work, c.slices.saved, s.slots, inst, s.pos)
+                s.state = int.widen(inst.b)
+            },
+            SplitOp => {
+                let first: u64 = int.widen(inst.a)
+                let other: u64 = int.widen(inst.b)
+                let a = branch_lives(re, data, first, s.pos, width)
+                let b = branch_lives(re, data, other, s.pos, width)
+                if a == None || b == None || a == b {
+                    return Refused
+                }
+                s.state = if a == Some(true) {
+                    first
+                } else {
+                    other
+                }
+            },
+            AssertOp => {
+                if !assertion(assert_kind(int.widen(inst.a)), int.widen(inst.b), data, s.pos) {
+                    return Refused
+                }
+                s.state = int.widen(inst.c)
+            },
+            MatchOp => return if s.pos == width {
+                Finished
+            } else {
+                Refused
+            },
+            DeadOp => return Refused,
+        }
+    }
+}
+
+// Where `ch` leads from a byte state.
+fn target_of(re: Regex, inst: NfaState, ch: u32) -> Option[u64] {
+    if inst.op == ByteOp {
+        return if (inst.a & 255) <= ch && ch <= (inst.a >> 8) {
+            Some(int.widen(inst.b))
+        } else {
+            None
+        }
+    }
+    let first: u64 = int.widen(inst.a)
+    let end = first + int.widen(inst.b)
+    for j in first .. end {
+        let edge = re.edges[j]
+        if edge.lo <= ch && ch <= edge.hi {
+            return Some(int.widen(edge.target))
+        }
+    }
+    None
+}
+
+fn save_offset(mut work: List[u32], saved: u64, slots: u64, inst: NfaState, pos: u64) {
+    let group: u64 = int.widen(inst.a)
+    let side: u64 = int.widen(inst.c)
+    let slot = 2 * group + side
+    if slot < slots {
+        work[saved + 2 * slot] = int.narrow(pos & OFFSET_LIMIT)
+        work[saved + 2 * slot + 1] = int.narrow(pos >> 32)
+    }
+}
+
+// Whether the branch at `from` can take the byte at `pos`, when a few steps tell.
+fn branch_lives(re: Regex, data: Bytes, from: u64, pos: u64, width: u64) -> Option[bool] {
+    let mut probe = from
+    for _ in 0u64 .. 8 {
+        let p = re.forward[probe]
+        match p.op {
+            SaveOp => {
+                probe = int.widen(p.b)
+            },
+            MatchOp => return Some(pos == width),
+            ByteOp
+                | SparseOp => return Some(
+                pos < width && target_of(re, p, int.widen(data[pos])) != None,
+            ),
+            DeadOp => return Some(false),
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn enter_fallback(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch) {
+    let at = s.at
+    enter_threads(re, mut c, data, mut s, at, list.len(data), re.start, wanted_slots(re))
+}
+
+fn thread_flow(re: Regex, c: Cache, slots: u64) -> Pike {
+    Pike(
+        width: list.len(re.forward),
+        slots,
+        row: c.slices.row,
+        saved: c.slices.saved,
+        stack: c.slices.stack,
+    )
+}
+
+fn enter_threads(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    mut s: CaptureSearch,
+    at: u64,
+    limit: u64,
+    entry: u64,
+    slots: u64,
+) {
+    s.phase = Threads
+    s.pos = at
+    s.limit = limit
+    s.slots = slots
+    s.found = None
+    s.rank = 0
+    s.now = Frontier(offset: c.slices.front, extent: 0, ready: 0)
+    s.later = Frontier(offset: c.slices.back, extent: 0, ready: 0)
+    for k in 0u64 .. 2 * slots {
+        c.work[c.slices.row + k] = 0xFFFFFFFF
+    }
+    closure(re, thread_flow(re, c, slots), mut c.work, mut s.now, data, at, entry)
+}
+
+// `pike_run` in pieces, without its walk or its scans. Whether there is more to do.
+fn step_threads(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut left: u64) -> bool {
+    let flow = thread_flow(re, c, s.slots)
+    let words = 2 * flow.slots
+    while s.now.ready > 0 {
+        let pos = s.pos
+        let more = pos < s.limit
+        let ch: u32 = if more {
+            int.widen(data[pos])
+        } else {
+            0
+        }
+        let rows = s.now.offset + 2 * flow.width
+        while s.rank < s.now.ready {
+            if left == 0 {
+                return true
+            }
+            left -= 1
+            let state: u64 = int.widen(c.work[s.now.offset + s.rank])
+            let row = rows + words * s.rank
+            let inst = re.forward[state]
+            match inst.op {
+                MatchOp => {
+                    let lo: u64 = (int.widen(c.work[row + 1]) << 32) | int.widen(c.work[row])
+                    let hi: u64 = (int.widen(c.work[row + 3]) << 32) | int.widen(c.work[row + 2])
+                    if lo != hi || !continues(data, pos) {
+                        s.found = Some(Match(start: lo, end: hi))
+                        for k in 0u64 .. words {
+                            c.work[flow.saved + k] = c.work[row + k]
+                        }
+                        if !re.longest {
+                            s.rank = s.now.ready
+                            break
+                        }
+                        s.now.ready = rivals(mut c, s.now, rows, words, s.rank, false)
+                    }
+                },
+                ByteOp | SparseOp => {
+                    if more {
+                        if let Some(target) = target_of(re, inst, ch) {
+                            for k in 0u64 .. words {
+                                c.work[flow.row + k] = c.work[row + k]
+                            }
+                            closure(re, flow, mut c.work, mut s.later, data, pos + 1, target)
+                        }
+                    }
+                },
+                _ => (),
+            }
+            s.rank += 1
+        }
+        if !more {
+            break
+        }
+        let spare = s.now.offset
+        s.now = s.later
+        s.later = Frontier(offset: spare, extent: 0, ready: 0)
+        s.rank = 0
+        s.pos = pos + 1
+    }
+    false
+}
