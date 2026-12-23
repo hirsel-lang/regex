@@ -98,7 +98,8 @@ fn word_assertion(kind: AssertKind, left: bool, right: bool) -> bool {
 }
 
 // Whether an assertion holds at byte offset at of data. Unicode word assertions decode the
-// scalars on both sides and fail inside a scalar.
+// scalars on both sides. One that a missing word scalar satisfies fails beside bytes that are
+// not UTF-8, so it never holds inside a scalar.
 fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
     let width = list.len(data)
     match kind {
@@ -153,16 +154,28 @@ fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
     let mut left = ascii_word(prev)
     let mut right = ascii_word(successor)
     if (mode & UNICODE) != 0 {
-        if inside_scalar(data, at) {
+        let mut left_broken = at != 0
+        left = false
+        if let Some((c, end)) = scalar_before(data, at) {
+            if end == at {
+                left_broken = false
+                left = mode_word(c, mode)
+            }
+        }
+        let mut right_broken = at != width
+        right = false
+        if let Some((c, _)) = scalar_at(data, at) {
+            right_broken = false
+            right = mode_word(c, mode)
+        }
+        let refused = match kind {
+            NotWordBoundary => left_broken || right_broken,
+            WordStartHalf => left_broken,
+            WordEndHalf => right_broken,
+            _ => false,
+        }
+        if refused {
             return false
-        }
-        left = match scalar_before(data, at) {
-            Some((c, end)) => end == at && mode_word(c, mode),
-            None => false,
-        }
-        right = match scalar_at(data, at) {
-            Some((c, _)) => mode_word(c, mode),
-            None => false,
         }
     }
     word_assertion(kind, left, right)

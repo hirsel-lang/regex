@@ -41,22 +41,22 @@ The tool reads the checkout's `testdata/*.toml` with Python 3.11 or later.
 `upstream_testdata.hirsel` holds every `[[test]]` row of the crate's `testdata/**/*.toml`
 at the pin above, including `fowler/` and `expensive.toml`. The expected spans are the
 TOML `matches`, so no crate build is involved. `upstream.hirsel` checks each searched row
-with `cursor`, `next_captures` and `find` at cache budgets 1048576 and 0, checks that
-each refused row fails `new`, and checks that every row is searched, refused or skipped:
-1207 rows, 923 searched, 25 refused and 259 skipped.
+with `cursor`, `next_captures` and `find` at cache budgets 1048576 and 0. Rows with
+`utf8 = false`, whose haystacks may be bytes and whose empty matches may stand inside a
+scalar, go through `find_bytes`, stepped as the crate's iterator steps. It also checks that
+each refused row fails `new`, and that every row is searched, refused or skipped:
+1207 rows, 923 searched as text, 91 searched as bytes, 50 refused and 143 skipped.
 
 | Skip reason | Rows | Why the package cannot run the row |
 |---|---|---|
 | `SetPatterns` | 59 | A pattern set; the package has no set API. |
-| `NotUtf8Mode` | 118 | `utf8 = false`: empty matches may split a scalar and haystacks may be bytes; no search lets an empty match split a scalar. |
 | `MatchKindAll` | 32 | `match-kind = "all"`; the package is leftmost-first only. |
-| `EndBound` | 12 | The search window ends before the haystack; a cursor sets only the start. |
+| `EndBound` | 14 | The search window ends before the haystack; a cursor sets only the start. |
 | `LineTerminator` | 11 | A custom line terminator; the package has `\n` and `(?R)` only. |
 | `SearchEarliest` | 9 | Earliest search, which the package does not offer. |
 | `RegexLiteSemantics` | 9 | `regex-lite.toml` states regex-lite's answers (ASCII Perl classes), which differ from the crate's. |
 | `SearchOverlapping` | 7 | Overlapping search, which the package does not offer. |
 | `StartInsideScalar` | 2 | The start bound falls inside a scalar; `cursor(at)` needs a scalar boundary. |
-| `HaystackNotUtf8` | 0 | A haystack that is not UTF-8 in a UTF-8 row. |
 
 The law `upstream_replace` in `laws.hirsel` runs `tests/replace.rs` at the same pin: 26 rows,
 13 run and 13 excluded. It then runs the 11 global rows of RE2's `Replace` test.
@@ -68,8 +68,8 @@ The law `upstream_replace` in `laws.hirsel` runs `tests/replace.rs` at the same 
 | `no_expand*` | 2 | `NoExpand`; a template always expands `$`. |
 | `closure_*` | 2 | A closure replacement, which the package does not offer. |
 
-The 25 refusals are the 5 rows with `compiles = false` and 20 rows the crate accepts but
-RE-2 refuses: `Emoji`, `Extended_Pictographic`, `Regional_Indicator`, and the
+The 50 refusals are the 5 rows with `compiles = false`, 25 `utf8 = false` rows whose pattern
+can match bytes that are not UTF-8, and 20 rows the crate accepts but RE-2 refuses: `Emoji`, `Extended_Pictographic`, `Regional_Indicator`, and the
 `Grapheme_Cluster_Break`, `Word_Break` and `Sentence_Break` values, which the TOML expects
 from the crate's `unicode-segment` feature. Anchored rows keep their pattern and take
 successive matches only while each starts where the last ended, or one byte later after
@@ -109,6 +109,14 @@ def crate_only(p):
         if name in CRATE_ONLY or name.split('=')[0] in SEGMENT_KEYS: return True
     return False
 
+def beyond_utf8(row):
+    p = row['regex'].replace('(?su:.)', '')
+    ascii_mode = not row.get('unicode', True) or '-u' in p
+    return ascii_mode and re.search(r'\.|\[\^|\\x[89A-Fa-f]', p) is not None
+
+def bytes_lit(t):
+    return 'b"' + ''.join(chr(c) if 0x20 <= c < 0x7f and c not in b'"\\' else '\\x%02x' % c for c in t) + '"'
+
 def show(m):
     if isinstance(m, dict): raise ValueError('set match')
     if len(m) == 2 and all(isinstance(x, int) for x in m):
@@ -126,55 +134,60 @@ def classify(stem, row):
     if sk == 'earliest': return 'SearchEarliest'
     if sk == 'overlapping': return 'SearchOverlapping'
     if row.get('line-terminator', '\n') != '\n': return 'LineTerminator'
-    if not row.get('utf8', True): return 'NotUtf8Mode'
     t = unescape(row['haystack']) if row.get('unescape', False) else row['haystack'].encode()
-    try: t.decode()
-    except UnicodeDecodeError: return 'HaystackNotUtf8'
     b = row.get('bounds', [0, len(t)])
     start, end = (b['start'], b['end']) if isinstance(b, dict) else b
     if end != len(t): return 'EndBound'
+    if not row.get('utf8', True): return 'refuse_bytes' if beyond_utf8(row) else 'bytes'
+    t.decode()
     if start < len(t) and t[start] & 0xc0 == 0x80: return 'StartInsideScalar'
     return 'search'
 
 files = sorted(root.rglob('*.toml'))
-inventory, searches, refusals, skips = [], [], [], []
+inventory, searches, byte_searches, refusals, skips = [], [], [], [], []
 for path in files:
     stem = str(path.relative_to(root).with_suffix(''))
     rows = tomllib.loads(path.read_text()).get('test', [])
-    tally = {'search': 0, 'refuse': 0, 'skip': 0}
+    tally = {'search': 0, 'bytes': 0, 'refuse': 0, 'skip': 0}
     for row in rows:
         kind = classify(stem, row)
-        if kind == 'search':
+        if kind in ('search', 'bytes'):
             p = row['regex']
-            t = (unescape(row['haystack']) if row.get('unescape', False) else row['haystack'].encode()).decode()
-            b = row.get('bounds', [0, len(t.encode())])
+            t = unescape(row['haystack']) if row.get('unescape', False) else row['haystack'].encode()
+            b = row.get('bounds', [0, len(t)])
             start = b['start'] if isinstance(b, dict) else b[0]
             p = ('(?i)' if row.get('case-insensitive', False) else '') + ('(?-u)' if not row.get('unicode', True) else '') + p
             shown = [show(m) for m in row['matches']]
             groups = max([g for g, _ in shown], default=0)
             limit = row.get('match-limit', 0)
-            searches.append((stem, row['name'], p, t, start, row.get('anchored', False), limit, groups, ''.join(s + ';' for _, s in shown)))
-            tally['search'] += 1
-        elif kind in ('refuse', 'refuse_spec'):
-            refusals.append((stem, row['name'], row['regex'], kind == 'refuse_spec'))
+            anchored = row.get('anchored', False)
+            if kind == 'search':
+                searches.append((stem, row['name'], p, t.decode(), start, anchored, limit, groups, ''.join(s + ';' for _, s in shown)))
+            else:
+                byte_searches.append((stem, row['name'], p, t, start, anchored, limit, ''.join(s.split('/')[0] + ';' for _, s in shown)))
+            tally[kind] += 1
+        elif kind.startswith('refuse'):
+            p = ('(?-u)' if not row.get('unicode', True) else '') + row['regex']
+            refusals.append((stem, row['name'], p, kind != 'refuse'))
             tally['refuse'] += 1
         else:
             skips.append((stem, row['name'], kind))
             tally['skip'] += 1
-    inventory.append((stem, len(rows), tally['search'], tally['refuse'], tally['skip']))
+    inventory.append((stem, len(rows), tally['search'], tally['bytes'], tally['refuse'], tally['skip']))
 
 o = []
 w = o.append
 w('// Generated from the pinned rust-lang/regex testdata/**/*.toml by the block in tools/README.md.')
 w('// Expected spans are the TOML `matches`; every upstream row is searched, refused or skipped by reason.')
 w('type UpstreamRow {\n    file: String,\n    name: String,\n    pattern: String,\n    haystack: String,\n    at: u64,\n    anchored: bool,\n    limit: u64,\n    groups: u64,\n    expected: String\n}\n')
+w('type UpstreamByteRow {\n    file: String,\n    name: String,\n    pattern: String,\n    haystack: Bytes,\n    at: u64,\n    anchored: bool,\n    limit: u64,\n    expected: String\n}\n')
 w('type UpstreamRefusal {\n    file: String,\n    name: String,\n    pattern: String,\n    hirsel_only: bool\n}\n')
-w('type UpstreamSkipReason: key =\n    SetPatterns\n    | MatchKindAll\n    | SearchEarliest\n    | SearchOverlapping\n    | LineTerminator\n    | NotUtf8Mode\n    | HaystackNotUtf8\n    | EndBound\n    | StartInsideScalar\n    | RegexLiteSemantics\n')
+w('type UpstreamSkipReason: key =\n    SetPatterns\n    | MatchKindAll\n    | SearchEarliest\n    | SearchOverlapping\n    | LineTerminator\n    | EndBound\n    | StartInsideScalar\n    | RegexLiteSemantics\n')
 w('type UpstreamSkip {\n    file: String,\n    name: String,\n    reason: UpstreamSkipReason\n}\n')
-w('type UpstreamFile {\n    file: String,\n    rows: u64,\n    searched: u64,\n    refused: u64,\n    skipped: u64\n}\n')
+w('type UpstreamFile {\n    file: String,\n    rows: u64,\n    searched: u64,\n    searched_bytes: u64,\n    refused: u64,\n    skipped: u64\n}\n')
 w('fn upstream_files() -> List[UpstreamFile] {\n    let mut out: List[UpstreamFile] = list.new()')
-for f, n, s, r, k in inventory:
-    w('    list.push(mut out, UpstreamFile(file: %s, rows: %d, searched: %d, refused: %d, skipped: %d))' % (lit(f), n, s, r, k))
+for f, n, s, b, r, k in inventory:
+    w('    list.push(mut out, UpstreamFile(file: %s, rows: %d, searched: %d, searched_bytes: %d, refused: %d, skipped: %d))' % (lit(f), n, s, b, r, k))
 w('    out\n}\n')
 CH = 48
 chunks = [searches[i:i + CH] for i in range(0, len(searches), CH)]
@@ -187,6 +200,10 @@ w('fn upstream_rows() -> List[UpstreamRow] {\n    let mut out: List[UpstreamRow]
 for i in range(len(chunks)):
     w('    upstream_rows_%d(mut out)' % i)
 w('    out\n}\n')
+w('fn upstream_byte_rows() -> List[UpstreamByteRow] {\n    let mut out: List[UpstreamByteRow] = list.new()')
+for f, n, p, t, a, an, l, e in byte_searches:
+    w('    list.push(mut out, UpstreamByteRow(file: %s, name: %s, pattern: %s, haystack: %s, at: %d, anchored: %s, limit: %d, expected: %s))' % (lit(f), lit(n), lit(p), bytes_lit(t), a, 'true' if an else 'false', l, lit(e)))
+w('    out\n}\n')
 w('fn upstream_refusals() -> List[UpstreamRefusal] {\n    let mut out: List[UpstreamRefusal] = list.new()')
 for f, n, p, h in refusals:
     w('    list.push(mut out, UpstreamRefusal(file: %s, name: %s, pattern: %s, hirsel_only: %s))' % (lit(f), lit(n), lit(p), 'true' if h else 'false'))
@@ -196,7 +213,7 @@ for f, n, r in skips:
     w('    list.push(mut out, UpstreamSkip(file: %s, name: %s, reason: %s))' % (lit(f), lit(n), r))
 w('    out\n}')
 sys.stdout.write('\n'.join(o) + '\n')
-sys.stderr.write('files %d searched %d refused %d skipped %d\n' % (len(inventory), len(searches), len(refusals), len(skips)))
+sys.stderr.write('files %d searched %d bytes %d refused %d skipped %d\n' % (len(inventory), len(searches), len(byte_searches), len(refusals), len(skips)))
 for f in inventory: sys.stderr.write('%s\n' % (f,))
 PY
 hirsel fmt upstream_testdata.hirsel
@@ -221,6 +238,14 @@ The arguments are the hirsel executable, a new directory for the generated packa
 many generated patterns must compile (refused ones are checked too, by error offset) and
 the seed. It prints every case the package answers differently and
 exits 0 only when all agree.
+
+`diff_fuzz bytes CASES SEED` prints instead what `regex::bytes` finds from every offset of
+haystacks with stray, truncated and overlong bytes, four for each pattern. Where a pattern has a Unicode word assertion, no stray continuation
+byte follows a whole scalar, because the crate's answer there is the exception in SPEC.md
+(RE-3). `tools/posix`
+reads that log and compares `find_bytes` at both cache sizes. CI builds the tool with
+`diff_fuzz.toml`, where `CRATE` stands for the checkout of the crate, and compares 20,000
+patterns.
 
 ## RE2's logs
 
@@ -273,7 +298,7 @@ gcc -O2 -D_GNU_SOURCE -o glibc tools/posix/glibc.c
 mkdir -p /tmp/posix-logs && ./glibc random 2 50000 > /tmp/posix-logs/random.txt
 (cd tools/stage && hirsel run . --frozen -- .stage)
 cd .stage && hirsel lock . --package-store ../vendor
-hirsel build posix --frozen --release --package-store ../vendor --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
+hirsel build posix --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
 ./posix-check --hirsel-dir=logs /tmp/posix-logs -- random.txt
 ```
 

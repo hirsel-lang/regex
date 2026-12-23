@@ -12,6 +12,17 @@ type UpstreamRow {
     expected: String
 }
 
+type UpstreamByteRow {
+    file: String,
+    name: String,
+    pattern: String,
+    haystack: Bytes,
+    at: u64,
+    anchored: bool,
+    limit: u64,
+    expected: String
+}
+
 type UpstreamRefusal {
     file: String,
     name: String,
@@ -25,8 +36,6 @@ type UpstreamSkipReason: key =
     | SearchEarliest
     | SearchOverlapping
     | LineTerminator
-    | NotUtf8Mode
-    | HaystackNotUtf8
     | EndBound
     | StartInsideScalar
     | RegexLiteSemantics
@@ -41,6 +50,7 @@ type UpstreamFile {
     file: String,
     rows: u64,
     searched: u64,
+    searched_bytes: u64,
     refused: u64,
     skipped: u64
 }
@@ -49,83 +59,289 @@ fn upstream_files() -> List[UpstreamFile] {
     let mut out: List[UpstreamFile] = list.new()
     list.push(
         mut out,
-        UpstreamFile(file: "anchored", rows: 12, searched: 10, refused: 0, skipped: 2),
+        UpstreamFile(
+            file: "anchored",
+            rows: 12,
+            searched: 10,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 2,
+        ),
     )
-    list.push(mut out, UpstreamFile(file: "bytes", rows: 26, searched: 0, refused: 0, skipped: 26))
-    list.push(mut out, UpstreamFile(file: "crazy", rows: 52, searched: 50, refused: 0, skipped: 2))
-    list.push(mut out, UpstreamFile(file: "crlf", rows: 15, searched: 15, refused: 0, skipped: 0))
-    list.push(mut out, UpstreamFile(file: "earliest", rows: 7, searched: 0, refused: 0, skipped: 7))
-    list.push(mut out, UpstreamFile(file: "empty", rows: 19, searched: 19, refused: 0, skipped: 0))
-    list.push(
-        mut out,
-        UpstreamFile(file: "expensive", rows: 2, searched: 2, refused: 0, skipped: 0),
-    )
-    list.push(mut out, UpstreamFile(file: "flags", rows: 11, searched: 11, refused: 0, skipped: 0))
-    list.push(
-        mut out,
-        UpstreamFile(file: "fowler/basic", rows: 204, searched: 204, refused: 0, skipped: 0),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "fowler/nullsubexpr", rows: 50, searched: 50, refused: 0, skipped: 0),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "fowler/repetition", rows: 91, searched: 91, refused: 0, skipped: 0),
-    )
-    list.push(mut out, UpstreamFile(file: "iter", rows: 22, searched: 22, refused: 0, skipped: 0))
-    list.push(
-        mut out,
-        UpstreamFile(file: "leftmost-all", rows: 3, searched: 0, refused: 0, skipped: 3),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "line-terminator", rows: 10, searched: 0, refused: 0, skipped: 10),
-    )
-    list.push(mut out, UpstreamFile(file: "misc", rows: 16, searched: 15, refused: 0, skipped: 1))
-    list.push(
-        mut out,
-        UpstreamFile(file: "multiline", rows: 140, searched: 137, refused: 0, skipped: 3),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "no-unicode", rows: 23, searched: 13, refused: 0, skipped: 10),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "overlapping", rows: 23, searched: 0, refused: 0, skipped: 23),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "regex-lite", rows: 9, searched: 0, refused: 0, skipped: 9),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "regression", rows: 109, searched: 76, refused: 5, skipped: 28),
-    )
-    list.push(mut out, UpstreamFile(file: "set", rows: 52, searched: 0, refused: 0, skipped: 52))
-    list.push(
-        mut out,
-        UpstreamFile(file: "substring", rows: 4, searched: 2, refused: 0, skipped: 2),
-    )
-    list.push(
-        mut out,
-        UpstreamFile(file: "unicode", rows: 84, searched: 64, refused: 20, skipped: 0),
-    )
-    list.push(mut out, UpstreamFile(file: "utf8", rows: 28, searched: 3, refused: 0, skipped: 25))
     list.push(
         mut out,
         UpstreamFile(
-            file: "word-boundary-special",
-            rows: 92,
-            searched: 82,
+            file: "bytes",
+            rows: 26,
+            searched: 0,
+            searched_bytes: 20,
+            refused: 6,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "crazy",
+            rows: 52,
+            searched: 50,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 2,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "crlf",
+            rows: 15,
+            searched: 15,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "earliest",
+            rows: 7,
+            searched: 0,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 7,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "empty",
+            rows: 19,
+            searched: 19,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "expensive",
+            rows: 2,
+            searched: 2,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "flags",
+            rows: 11,
+            searched: 11,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "fowler/basic",
+            rows: 204,
+            searched: 204,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "fowler/nullsubexpr",
+            rows: 50,
+            searched: 50,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "fowler/repetition",
+            rows: 91,
+            searched: 91,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "iter",
+            rows: 22,
+            searched: 22,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "leftmost-all",
+            rows: 3,
+            searched: 0,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 3,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "line-terminator",
+            rows: 10,
+            searched: 0,
+            searched_bytes: 0,
             refused: 0,
             skipped: 10,
         ),
     )
     list.push(
         mut out,
-        UpstreamFile(file: "word-boundary", rows: 103, searched: 57, refused: 0, skipped: 46),
+        UpstreamFile(
+            file: "misc",
+            rows: 16,
+            searched: 15,
+            searched_bytes: 1,
+            refused: 0,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "multiline",
+            rows: 140,
+            searched: 137,
+            searched_bytes: 0,
+            refused: 3,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "no-unicode",
+            rows: 23,
+            searched: 13,
+            searched_bytes: 6,
+            refused: 4,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "overlapping",
+            rows: 23,
+            searched: 0,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 23,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "regex-lite",
+            rows: 9,
+            searched: 0,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 9,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "regression",
+            rows: 109,
+            searched: 76,
+            searched_bytes: 16,
+            refused: 13,
+            skipped: 4,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "set",
+            rows: 52,
+            searched: 0,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 52,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "substring",
+            rows: 4,
+            searched: 2,
+            searched_bytes: 0,
+            refused: 0,
+            skipped: 2,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "unicode",
+            rows: 84,
+            searched: 64,
+            searched_bytes: 0,
+            refused: 20,
+            skipped: 0,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "utf8",
+            rows: 28,
+            searched: 3,
+            searched_bytes: 5,
+            refused: 0,
+            skipped: 20,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "word-boundary-special",
+            rows: 92,
+            searched: 82,
+            searched_bytes: 1,
+            refused: 0,
+            skipped: 9,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamFile(
+            file: "word-boundary",
+            rows: 103,
+            searched: 57,
+            searched_bytes: 42,
+            refused: 4,
+            skipped: 0,
+        ),
     )
     out
 }
@@ -13137,8 +13353,1313 @@ fn upstream_rows() -> List[UpstreamRow] {
     out
 }
 
+fn upstream_byte_rows() -> List[UpstreamByteRow] {
+    let mut out: List[UpstreamByteRow] = list.new()
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "word-boundary-ascii",
+            pattern: "(?-u) \\b",
+            haystack: b" \xce\xb4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "word-boundary-unicode",
+            pattern: " \\b",
+            haystack: b" \xce\xb4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "word-boundary-ascii-not",
+            pattern: "(?-u) \\B",
+            haystack: b" \xce\xb4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "word-boundary-unicode-not",
+            pattern: " \\B",
+            haystack: b" \xce\xb4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "perl-word-ascii",
+            pattern: "(?-u)\\w+",
+            haystack: b"a\xce\xb4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "perl-word-unicode",
+            pattern: "\\w+",
+            haystack: b"a\xce\xb4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,3;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "perl-decimal-ascii",
+            pattern: "(?-u)\\d+",
+            haystack: b"1\xe0\xa5\xa8\xe0\xa5\xa99",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;7,8;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "perl-decimal-unicode",
+            pattern: "\\d+",
+            haystack: b"1\xe0\xa5\xa8\xe0\xa5\xa99",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,8;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "perl-whitespace-ascii",
+            pattern: "(?-u)\\s+",
+            haystack: b" \xe1\x9a\x80",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "perl-whitespace-unicode",
+            pattern: "\\s+",
+            haystack: b" \xe1\x9a\x80",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "case-one-ascii",
+            pattern: "(?i)(?-u)a",
+            haystack: b"A",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "case-one-unicode",
+            pattern: "(?i)a",
+            haystack: b"A",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "case-class-simple-ascii",
+            pattern: "(?i)(?-u)[a-z]+",
+            haystack: b"AaAaA",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,5;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "case-class-ascii",
+            pattern: "(?i)(?-u)[a-z]+",
+            haystack: b"aA\xe2\x84\xaaaA",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,2;5,7;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "case-class-unicode",
+            pattern: "(?i)[a-z]+",
+            haystack: b"aA\xe2\x84\xaaaA",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,7;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "negate-unicode",
+            pattern: "[^a]",
+            haystack: b"\xce\xb4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "dotstar-prefix-ascii",
+            pattern: "(?-u)a",
+            haystack: b"\xffa",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "dotstar-prefix-unicode",
+            pattern: "a",
+            haystack: b"\xffa",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "word-boundary-ascii-100",
+            pattern: "(?-u)\\Bx\\B",
+            haystack: b"\xc3\xa1x\xce\xb2",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "bytes",
+            name: "word-boundary-ascii-200",
+            pattern: "(?-u)\\B",
+            haystack: b"0\xf1\xbe\xbd\x9e",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "2,2;3,3;4,4;5,5;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "misc",
+            name: "prefix-literal-match-ascii",
+            pattern: "(?-u)^abc",
+            haystack: b"abc",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,3;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "no-unicode",
+            name: "dotstar-prefix1",
+            pattern: "(?-u)a",
+            haystack: b"\xffa",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "no-unicode",
+            name: "dotstar-prefix2",
+            pattern: "a",
+            haystack: b"\xffa",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "no-unicode",
+            name: "iter1-bytes",
+            pattern: "",
+            haystack: b"\xe2\x98\x83",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "no-unicode",
+            name: "iter2-bytes",
+            pattern: "",
+            haystack: b"b\xffr",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "no-unicode",
+            name: "unanchored-invalid-utf8-match-100",
+            pattern: "[a-z]",
+            haystack: b"\xffa\xff",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "no-unicode",
+            name: "unanchored-invalid-utf8-nomatch",
+            pattern: "^(?s:.)*?[a-z]",
+            haystack: b"\xffa\xff",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "word-boundary-ascii-no-capture",
+            pattern: "(?-u)\\B",
+            haystack: b"\xf0\xa8\xbc\xbe",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "word-boundary-ascii-capture",
+            pattern: "(?-u)(?:\\B)",
+            haystack: b"\xf0\xa8\xbc\xbe",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "end-not-word-boundary",
+            pattern: "(?-u)$\\B",
+            haystack: b"\xf1\x9c\x84\xa4\xf2\xb5\x9d\xac",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "8,8;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "reverse-suffix-300",
+            pattern: "(?-u)\\w+foobar\\b",
+            haystack: b"xyzfoobarZ",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "stops",
+            pattern: "\\bs(?:[ab])",
+            haystack: b"s\xe4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "stops-ascii",
+            pattern: "(?-u:\\b)s(?:[ab])",
+            haystack: b"s\xe4",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-0",
+            pattern: "(?:(?-u:\\b)|(?u:h))+",
+            haystack: b"h",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-1",
+            pattern: "(?u:\\B)",
+            haystack: b"\xe9\x8b\xb8",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-3",
+            pattern: "(?:(?-u:\\B)|(?su:.))+",
+            haystack: b"\xf3\xbe\xbe\x80",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-4",
+            pattern: "(?m:$)(?m:^)(?su:.)",
+            haystack: b"\x0a\xe2\x80\xa3",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-5",
+            pattern: "(?m:$)^(?m:^)",
+            haystack: b"\x0a",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-6",
+            pattern: "(?P<kp>(?iu:do)(?m:$))*",
+            haystack: b"dodo",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-7",
+            pattern: "(?u:\\B)",
+            haystack: b"\xe4\xa1\x81",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-8",
+            pattern: "(?:(?-u:\\b)|(?u:[\\u{0}-W]))+",
+            haystack: b"0",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-10",
+            pattern: "(?m:$)(?m:$)^(?su:.)",
+            haystack: b"\x0a\xc2\x81\xc2\xa8\xe2\x80\x8a",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "regression",
+            name: "i429-11",
+            pattern: "(?-u:\\B)(?m:^)",
+            haystack: b"0\x0a",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "2,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "utf8",
+            name: "empty-utf8no",
+            pattern: "",
+            haystack: b"\xe2\x98\x83",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "utf8",
+            name: "empty-utf8no-anchored",
+            pattern: "",
+            haystack: b"\xf0\x9d\x9b\x83",
+            at: 0,
+            anchored: true,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "utf8",
+            name: "empty-utf8no-startbound",
+            pattern: "",
+            haystack: b"\xf0\x9d\x9b\x83",
+            at: 1,
+            anchored: false,
+            limit: 0,
+            expected: "1,1;2,2;3,3;4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "utf8",
+            name: "empty-utf8no-anchored-startbound",
+            pattern: "",
+            haystack: b"\xf0\x9d\x9b\x83",
+            at: 1,
+            anchored: true,
+            limit: 0,
+            expected: "1,1;2,2;3,3;4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "utf8",
+            name: "empty-utf8no-anchored-endbound",
+            pattern: "",
+            haystack: b"\xf0\x9d\x9b\x83",
+            at: 4,
+            anchored: true,
+            limit: 0,
+            expected: "4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary-special",
+            name: "word-start-half-ascii-060-noutf8",
+            pattern: "(?-u)\\b{start-half}",
+            haystack: b"\xf0\x9d\x9b\x83",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;2,2;3,3;4,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb1",
+            pattern: "(?-u)\\Bfoo\\B",
+            haystack: b"n foo xfoox that",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "7,10;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb2",
+            pattern: "(?-u)a\\B",
+            haystack: b"faoa x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb3",
+            pattern: "(?-u)\\Bbar",
+            haystack: b"bar x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb4",
+            pattern: "(?-u)\\Bbar",
+            haystack: b"foo\x0abar x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb5",
+            pattern: "(?-u)bar\\B",
+            haystack: b"foobar",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb6",
+            pattern: "(?-u)bar\\B",
+            haystack: b"foobar\x0axxx",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb7",
+            pattern: "(?-u)(?:foo|bar|[A-Z])\\B",
+            haystack: b"foox",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,3;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb8",
+            pattern: "(?-u)(?:foo|bar|[A-Z])\\B",
+            haystack: b"foo\x0a",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb9",
+            pattern: "(?-u)\\B",
+            haystack: b"",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb10",
+            pattern: "(?-u)\\B",
+            haystack: b"x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb11",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])",
+            haystack: b"foo",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb12",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])\\B",
+            haystack: b"xXy",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb13",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])\\B",
+            haystack: b"XY",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb14",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])\\B",
+            haystack: b"XYZ",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,2;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb15",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])\\B",
+            haystack: b"abara",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb16",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])\\B",
+            haystack: b"xfoo_",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb17",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])\\B",
+            haystack: b"xfoo\x0a",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb18",
+            pattern: "(?-u)\\B(?:foo|bar|[A-Z])\\B",
+            haystack: b"foo bar vNX",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "9,10;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb19",
+            pattern: "(?-u)\\B(?:fo|foo)\\B",
+            haystack: b"xfoo",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,3;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb20",
+            pattern: "(?-u)\\B(?:foo|fo)\\B",
+            haystack: b"xfooo",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "1,4;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb21",
+            pattern: "(?-u)\\B\\B",
+            haystack: b"",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb22",
+            pattern: "(?-u)\\B\\B",
+            haystack: b"x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb23",
+            pattern: "(?-u)\\B$",
+            haystack: b"",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb24",
+            pattern: "(?-u)\\B$",
+            haystack: b"x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb25",
+            pattern: "(?-u)\\B$",
+            haystack: b"y x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb27",
+            pattern: "(?-u)^\\B(?:fo|foo)\\B",
+            haystack: b"fo",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb28",
+            pattern: "(?-u)^\\B(?:fo|foo)\\B",
+            haystack: b"fo",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb29",
+            pattern: "(?-u)^\\B",
+            haystack: b"",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb30",
+            pattern: "(?-u)^\\B",
+            haystack: b"x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb31",
+            pattern: "(?-u)^\\B\\B",
+            haystack: b"",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb32",
+            pattern: "(?-u)^\\B\\B",
+            haystack: b"x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb33",
+            pattern: "(?-u)^\\B$",
+            haystack: b"",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb34",
+            pattern: "(?-u)^\\B$",
+            haystack: b"x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb37",
+            pattern: "(?-u)^^^^^\\B$$$$$",
+            haystack: b"",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "nb39",
+            pattern: "(?-u)^^^^^\\B$$$$$",
+            haystack: b"x",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "unicode4-only-ascii",
+            pattern: "(?-u)\\Bx\\B",
+            haystack: b"\xc3\xa1x\xce\xb2",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "unicode5-only-ascii",
+            pattern: "(?-u)\\b",
+            haystack: b"0\xf1\xbe\xbd\x9e",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "unicode5-noutf8",
+            pattern: "\\b",
+            haystack: b"0\xff\xff\xff\xff",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "unicode5-noutf8-only-ascii",
+            pattern: "(?-u)\\b",
+            haystack: b"0\xff\xff\xff\xff",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "0,0;1,1;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "unicode5-not-only-ascii",
+            pattern: "(?-u)\\B",
+            haystack: b"0\xf1\xbe\xbd\x9e",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "2,2;3,3;4,4;5,5;",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "unicode5-not-noutf8",
+            pattern: "\\B",
+            haystack: b"0\xff\xff\xff\xff",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "",
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamByteRow(
+            file: "word-boundary",
+            name: "unicode5-not-noutf8-only-ascii",
+            pattern: "(?-u)\\B",
+            haystack: b"0\xff\xff\xff\xff",
+            at: 0,
+            anchored: false,
+            limit: 0,
+            expected: "2,2;3,3;4,4;5,5;",
+        ),
+    )
+    out
+}
+
 fn upstream_refusals() -> List[UpstreamRefusal] {
     let mut out: List[UpstreamRefusal] = list.new()
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "bytes",
+            name: "mixed-dot",
+            pattern: "(.+)(?-u)(.+)",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "bytes",
+            name: "negate-ascii",
+            pattern: "(?-u)[^a]",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "bytes",
+            name: "null-bytes",
+            pattern: "(?-u)(?P<cstr>[^\\x00]+)\\x00",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "bytes",
+            name: "invalid-utf8-anchor-100",
+            pattern: "(?-u)\\xCC?^",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "bytes",
+            name: "invalid-utf8-anchor-200",
+            pattern: "(?-u)^\\xf7|4\\xff\\d\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a##########[] d\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a\\x8a##########\\[] #####\\x80\\S7|$",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "bytes",
+            name: "invalid-utf8-anchor-300",
+            pattern: "(?-u)^|ddp\\xff\\xffdddddlQd@\\x80",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "multiline",
+            name: "match-line-200",
+            pattern: "(?-u)(?m)^.+$",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "multiline",
+            name: "match-line-200-crlf",
+            pattern: "(?-u)(?Rm)^.+$",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "multiline",
+            name: "match-line-200-crlf-cr",
+            pattern: "(?-u)(?Rm)^.+$",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "no-unicode",
+            name: "invalid-utf8-literal1",
+            pattern: "(?-u)\\xFF",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "no-unicode",
+            name: "mixed",
+            pattern: "(?:.+)(?-u)(?:.+)",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "no-unicode",
+            name: "negate2",
+            pattern: "(?-u)[^a]",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "no-unicode",
+            name: "null-bytes1",
+            pattern: "(?-u)[^\\x00]+\\x00",
+            hirsel_only: true,
+        ),
+    )
     list.push(
         mut out,
         UpstreamRefusal(
@@ -13179,9 +14700,81 @@ fn upstream_refusals() -> List[UpstreamRefusal] {
         mut out,
         UpstreamRefusal(
             file: "regression",
+            name: "negated-full-byte-range",
+            pattern: "(?-u)[^\\x00-\\xFF]",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
             name: "invalid-repetition",
             pattern: "(?m){1,1}",
             hirsel_only: false,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
+            name: "word-boundary-weird-ascii",
+            pattern: "(?-u)\\b..\\b",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
+            name: "word-boundary-weird-minimal-ascii",
+            pattern: "(?-u)\\b..\\b",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
+            name: "i429-2",
+            pattern: "(?:(?u:\\b)|(?s-u:.))+",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
+            name: "i429-9",
+            pattern: "((?m:$)(?-u:\\B)(?s-u:.)(?-u:\\B)$)",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
+            name: "i429-12",
+            pattern: "(?:(?u:\\b)|(?-u:.))+",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
+            name: "reverse-inner-full-dfa-accel-false-positive",
+            pattern: "(?-u)b?a[^a]*a",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "regression",
+            name: "reverse-inner-full-dfa-accel-false-negative",
+            pattern: "(?-u) ?a[^a]*b",
+            hirsel_only: true,
         ),
     )
     list.push(
@@ -13364,6 +14957,42 @@ fn upstream_refusals() -> List[UpstreamRefusal] {
             hirsel_only: true,
         ),
     )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "word-boundary",
+            name: "nb26",
+            pattern: "(?-u)\\B.$",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "word-boundary",
+            name: "nb35",
+            pattern: "(?-u)^\\B.$",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "word-boundary",
+            name: "nb36",
+            pattern: "(?-u)^\\B.\\B$",
+            hirsel_only: true,
+        ),
+    )
+    list.push(
+        mut out,
+        UpstreamRefusal(
+            file: "word-boundary",
+            name: "nb38",
+            pattern: "(?-u)^^^^^\\B.$$$$$",
+            hirsel_only: true,
+        ),
+    )
     out
 }
 
@@ -13374,77 +15003,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
         UpstreamSkip(file: "anchored", name: "greedy-earliest", reason: SearchEarliest),
     )
     list.push(mut out, UpstreamSkip(file: "anchored", name: "nongreedy-all", reason: MatchKindAll))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "word-boundary-ascii", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "word-boundary-unicode", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "word-boundary-ascii-not", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "word-boundary-unicode-not", reason: NotUtf8Mode),
-    )
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "perl-word-ascii", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "perl-word-unicode", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "perl-decimal-ascii", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "perl-decimal-unicode", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "perl-whitespace-ascii", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "perl-whitespace-unicode", reason: NotUtf8Mode),
-    )
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "mixed-dot", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "case-one-ascii", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "case-one-unicode", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "case-class-simple-ascii", reason: NotUtf8Mode),
-    )
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "case-class-ascii", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "case-class-unicode", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "negate-ascii", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "negate-unicode", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "dotstar-prefix-ascii", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "dotstar-prefix-unicode", reason: NotUtf8Mode),
-    )
-    list.push(mut out, UpstreamSkip(file: "bytes", name: "null-bytes", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "invalid-utf8-anchor-100", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "invalid-utf8-anchor-200", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "invalid-utf8-anchor-300", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "word-boundary-ascii-100", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "bytes", name: "word-boundary-ascii-200", reason: NotUtf8Mode),
-    )
     list.push(mut out, UpstreamSkip(file: "crazy", name: "nothing-empty", reason: SetPatterns))
     list.push(mut out, UpstreamSkip(file: "crazy", name: "nothing-something", reason: SetPatterns))
     list.push(
@@ -13515,52 +15073,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
     list.push(
         mut out,
         UpstreamSkip(file: "line-terminator", name: "not-word-boundary-at", reason: LineTerminator),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "misc", name: "prefix-literal-match-ascii", reason: NotUtf8Mode),
-    )
-    list.push(mut out, UpstreamSkip(file: "multiline", name: "match-line-200", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "multiline", name: "match-line-200-crlf", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "multiline", name: "match-line-200-crlf-cr", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "no-unicode", name: "invalid-utf8-literal1", reason: NotUtf8Mode),
-    )
-    list.push(mut out, UpstreamSkip(file: "no-unicode", name: "mixed", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "no-unicode", name: "negate2", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "no-unicode", name: "dotstar-prefix1", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "no-unicode", name: "dotstar-prefix2", reason: NotUtf8Mode),
-    )
-    list.push(mut out, UpstreamSkip(file: "no-unicode", name: "null-bytes1", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "no-unicode", name: "iter1-bytes", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "no-unicode", name: "iter2-bytes", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "no-unicode",
-            name: "unanchored-invalid-utf8-match-100",
-            reason: NotUtf8Mode,
-        ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "no-unicode",
-            name: "unanchored-invalid-utf8-nomatch",
-            reason: NotUtf8Mode,
-        ),
     )
     list.push(
         mut out,
@@ -13731,61 +15243,10 @@ fn upstream_skips() -> List[UpstreamSkip] {
         mut out,
         UpstreamSkip(
             file: "regression",
-            name: "word-boundary-ascii-no-capture",
-            reason: NotUtf8Mode,
-        ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "regression", name: "word-boundary-ascii-capture", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "regression", name: "end-not-word-boundary", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "regression", name: "negated-full-byte-range", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "regression", name: "word-boundary-weird-ascii", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "regression",
-            name: "word-boundary-weird-minimal-ascii",
-            reason: NotUtf8Mode,
-        ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "regression", name: "reverse-suffix-300", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "regression",
             name: "reverse-suffix-all-no-early-matches-010",
             reason: MatchKindAll,
         ),
     )
-    list.push(mut out, UpstreamSkip(file: "regression", name: "stops", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "stops-ascii", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-0", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-1", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-2", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-3", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-4", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-5", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-6", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-7", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-8", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-9", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-10", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-11", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "regression", name: "i429-12", reason: NotUtf8Mode))
     list.push(mut out, UpstreamSkip(file: "regression", name: "i969", reason: SearchEarliest))
     list.push(mut out, UpstreamSkip(file: "regression", name: "regex-to-glob", reason: SetPatterns))
     list.push(
@@ -13794,22 +15255,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
             file: "regression",
             name: "prefilter-with-aho-corasick-standard-semantics",
             reason: MatchKindAll,
-        ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "regression",
-            name: "reverse-inner-full-dfa-accel-false-positive",
-            reason: NotUtf8Mode,
-        ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "regression",
-            name: "reverse-inner-full-dfa-accel-false-negative",
-            reason: NotUtf8Mode,
         ),
     )
     list.push(mut out, UpstreamSkip(file: "set", name: "basic10", reason: SetPatterns))
@@ -13900,7 +15345,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
         mut out,
         UpstreamSkip(file: "utf8", name: "empty-utf8yes-overlapping", reason: MatchKindAll),
     )
-    list.push(mut out, UpstreamSkip(file: "utf8", name: "empty-utf8no", reason: NotUtf8Mode))
     list.push(
         mut out,
         UpstreamSkip(file: "utf8", name: "empty-utf8no-overlapping", reason: MatchKindAll),
@@ -13910,7 +15354,7 @@ fn upstream_skips() -> List[UpstreamSkip] {
         mut out,
         UpstreamSkip(file: "utf8", name: "empty-utf8yes-bounds-overlapping", reason: MatchKindAll),
     )
-    list.push(mut out, UpstreamSkip(file: "utf8", name: "empty-utf8no-bounds", reason: NotUtf8Mode))
+    list.push(mut out, UpstreamSkip(file: "utf8", name: "empty-utf8no-bounds", reason: EndBound))
     list.push(
         mut out,
         UpstreamSkip(file: "utf8", name: "empty-utf8no-bounds-overlapping", reason: MatchKindAll),
@@ -13922,10 +15366,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
             name: "empty-utf8yes-anchored-overlapping",
             reason: MatchKindAll,
         ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "utf8", name: "empty-utf8no-anchored", reason: NotUtf8Mode),
     )
     list.push(
         mut out,
@@ -13945,7 +15385,7 @@ fn upstream_skips() -> List[UpstreamSkip] {
     )
     list.push(
         mut out,
-        UpstreamSkip(file: "utf8", name: "empty-utf8no-anchored-bounds", reason: NotUtf8Mode),
+        UpstreamSkip(file: "utf8", name: "empty-utf8no-anchored-bounds", reason: EndBound),
     )
     list.push(
         mut out,
@@ -13966,10 +15406,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
             name: "empty-utf8yes-startbound-overlapping",
             reason: MatchKindAll,
         ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "utf8", name: "empty-utf8no-startbound", reason: NotUtf8Mode),
     )
     list.push(
         mut out,
@@ -13997,10 +15433,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
     )
     list.push(
         mut out,
-        UpstreamSkip(file: "utf8", name: "empty-utf8no-anchored-startbound", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
         UpstreamSkip(
             file: "utf8",
             name: "empty-utf8no-anchored-startbound-overlapping",
@@ -14014,10 +15446,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
             name: "empty-utf8yes-anchored-endbound-overlapping",
             reason: MatchKindAll,
         ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "utf8", name: "empty-utf8no-anchored-endbound", reason: NotUtf8Mode),
     )
     list.push(
         mut out,
@@ -14063,14 +15491,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
         mut out,
         UpstreamSkip(
             file: "word-boundary-special",
-            name: "word-start-half-ascii-060-noutf8",
-            reason: NotUtf8Mode,
-        ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "word-boundary-special",
             name: "word-start-half-ascii-060-bounds",
             reason: EndBound,
         ),
@@ -14105,81 +15525,6 @@ fn upstream_skips() -> List[UpstreamSkip] {
             file: "word-boundary-special",
             name: "word-start-half-ascii-customlineterm",
             reason: LineTerminator,
-        ),
-    )
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb1", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb2", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb3", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb4", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb5", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb6", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb7", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb8", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb9", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb10", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb11", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb12", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb13", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb14", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb15", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb16", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb17", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb18", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb19", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb20", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb21", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb22", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb23", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb24", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb25", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb26", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb27", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb28", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb29", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb30", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb31", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb32", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb33", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb34", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb35", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb36", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb37", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb38", reason: NotUtf8Mode))
-    list.push(mut out, UpstreamSkip(file: "word-boundary", name: "nb39", reason: NotUtf8Mode))
-    list.push(
-        mut out,
-        UpstreamSkip(file: "word-boundary", name: "unicode4-only-ascii", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "word-boundary", name: "unicode5-only-ascii", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "word-boundary", name: "unicode5-noutf8", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "word-boundary",
-            name: "unicode5-noutf8-only-ascii",
-            reason: NotUtf8Mode,
-        ),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "word-boundary", name: "unicode5-not-only-ascii", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(file: "word-boundary", name: "unicode5-not-noutf8", reason: NotUtf8Mode),
-    )
-    list.push(
-        mut out,
-        UpstreamSkip(
-            file: "word-boundary",
-            name: "unicode5-not-noutf8-only-ascii",
-            reason: NotUtf8Mode,
         ),
     )
     out

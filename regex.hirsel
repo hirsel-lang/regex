@@ -563,12 +563,15 @@ fn holds_invalid(data: Bytes, span: Match) -> bool {
     false
 }
 
-/// The first match at or after `at` in bytes that need not be text. A byte that is no part of
-/// a UTF-8 scalar matches nothing: a match lies on one side of it, and an empty one may stand
-/// beside it. On valid UTF-8 the answer is `find`'s.
+/// The first match at or after `at` in bytes that need not be text. `at` is any offset up to
+/// the length, inside a scalar too, and past the length the call fails with `Bounds`. A byte
+/// that is no part of a UTF-8 scalar matches nothing. An empty match may stand at any offset,
+/// inside a scalar too, which is where the answer on valid UTF-8 can differ from `find`'s.
 pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match] {
     check_cache(re, c)
-    check_start(data, at)
+    if at > list.len(data) {
+        let _ = data[list.len(data)]
+    }
     let mut found = search(re, mut c, data, at, 1)
     if let Delimited(_) = re.pref_plan.kind {
         // The scan for the two delimiters does not look between them.
@@ -581,19 +584,26 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
     if !re.can_empty {
         return found
     }
-    // The search takes no empty match before a continuation byte, but a stray one ends the
-    // scalar before it.
+    // The search takes no empty match before a continuation byte. Every assertion gives the
+    // same answer at all offsets inside scalars, so one failure there decides the others.
     let end = match found {
         Some(m) => m.start,
         None => list.len(data),
     }
+    let mut fails_inside = false
     for i in at .. end {
-        if continues(data, i) && !inside_scalar(data, i) {
-            let empty = pike_search(re, mut c, data, i, i, re.anchored, 1)
-            if empty != None {
-                return empty
-            }
+        if !continues(data, i) {
+            continue
         }
+        let inside = inside_scalar(data, i)
+        if inside && fails_inside {
+            continue
+        }
+        let empty = pike_search(re, mut c, data, i, i, re.anchored, 1)
+        if empty != None {
+            return empty
+        }
+        fails_inside = fails_inside || inside
     }
     found
 }

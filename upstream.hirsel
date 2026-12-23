@@ -90,6 +90,60 @@ fn upstream_file_matches(file: String) -> Result[(), String] {
     Ok(())
 }
 
+// The rows for the crate's searches of bytes, stepped as its iterator steps: an empty match
+// where the last match ended is searched for again from the next byte.
+fn upstream_bytes_observe(re: Regex, row: UpstreamByteRow, budget: u64) -> String {
+    let mut c = cache_with_budget(re, budget)
+    let mut out = string.new()
+    let mut at = row.at
+    let mut want = row.at
+    let mut last: Option[u64] = None
+    let mut seen: u64 = 0
+    while at <= list.len(row.haystack) && (row.limit == 0 || seen < row.limit) {
+        let Some(m) = find_bytes(re, mut c, row.haystack, at) else {
+            break
+        }
+        if m.start == m.end && last == Some(m.end) {
+            at += 1
+            last = None
+            continue
+        }
+        if row.anchored && m.start != want {
+            break
+        }
+        string.push(mut out, "\(m.start),\(m.end);")
+        want = if m.start == m.end {
+            m.end + 1
+        } else {
+            m.end
+        }
+        at = m.end
+        last = Some(m.end)
+        seen += 1
+    }
+    out
+}
+
+/// RE-3. `find_bytes` gives the crate's answers for its rows that search bytes.
+@test
+fn upstream_bytes() -> Result[(), String] {
+    for row in upstream_byte_rows() {
+        let re = match new(row.pattern) {
+            Ok(re) => re,
+            Error(_) => return Error("\(row.file)/\(row.name): refused \(row.pattern)"),
+        }
+        for budget in [1048576u64, 0u64] {
+            let seen = upstream_bytes_observe(re, row, budget)
+            if seen != row.expected {
+                return Error(
+                    "\(row.file)/\(row.name) budget \(budget): got \(seen) want \(row.expected)",
+                )
+            }
+        }
+    }
+    Ok(())
+}
+
 @test
 fn upstream_anchored() -> Result[(), String] {
     upstream_file_matches("anchored")
@@ -198,6 +252,7 @@ fn upstream_refusals_do_not_compile() -> Result[(), String] {
 @test
 fn upstream_every_row_is_searched_refused_or_skipped() -> Result[(), String] {
     let rows = upstream_rows()
+    let byte_rows = upstream_byte_rows()
     let refusals = upstream_refusals()
     let skips = upstream_skips()
     let mut total: u64 = 0
@@ -208,6 +263,12 @@ fn upstream_every_row_is_searched_refused_or_skipped() -> Result[(), String] {
         for r in rows {
             if r.file == f.file {
                 searched += 1
+            }
+        }
+        let mut searched_bytes: u64 = 0
+        for r in byte_rows {
+            if r.file == f.file {
+                searched_bytes += 1
             }
         }
         for r in refusals {
@@ -221,14 +282,17 @@ fn upstream_every_row_is_searched_refused_or_skipped() -> Result[(), String] {
             }
         }
         if searched != f.searched
+            || searched_bytes != f.searched_bytes
             || refused != f.refused
             || skipped != f.skipped
-            || searched + refused + skipped != f.rows {
-            return Error("\(f.file): \(searched)+\(refused)+\(skipped) of \(f.rows)")
+            || searched + searched_bytes + refused + skipped != f.rows {
+            return Error(
+                "\(f.file): \(searched)+\(searched_bytes)+\(refused)+\(skipped) of \(f.rows)",
+            )
         }
         total += f.rows
     }
-    if total != list.len(rows) + list.len(refusals) + list.len(skips) {
+    if total != list.len(rows) + list.len(byte_rows) + list.len(refusals) + list.len(skips) {
         return Error("rows outside the inventory")
     }
     Ok(())

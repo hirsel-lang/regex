@@ -149,7 +149,7 @@ These answers differ from the C library's on purpose:
 | An escaped ordinary letter with `ignore_case`, `\x` on `x` | Matches | Never matches |
 | A range with an end above U+007F, `[a-é]` | By scalar value | Refused in `C.UTF-8` |
 | `ignore_case` for `ı`, `ß` and `ẞ`, `θ` and `ϴ`, and the like | Unicode simple case folding | The C library's upper and lower case tables |
-| A word assertion beside a byte that is not UTF-8 | The byte is not a word scalar | Not found |
+| `\b`, `\<` or `\>` beside a byte that is not UTF-8 | The byte is not a word scalar | Not found |
 | A pattern with several mistakes | The first one by position | Sometimes a later one |
 
 **Compared with Perl.** These Perl constructs have no counterpart in `Perl` syntax or mean something else there:
@@ -162,12 +162,16 @@ These answers differ from the C library's on purpose:
 A search of `s` from `at` gives the crate's `find_at(s, at)` answer: the **leftmost-first** match, which starts earliest at or after `at`, and is the one the pattern prefers among the matches that start there. Alternatives are preferred in order, greedy repetition prefers more and lazy repetition prefers fewer.
 
 - **`at`.** The search starts at `at`, but assertions see the whole haystack: `^`, `\b` and the other look-behind assertions at `at` look at `s` before `at`, as in the crate.
-- **Start-offset condition.** `at` must be at most `string.byte_len(s)` and a scalar boundary, as for `string.slice`. Otherwise the operation fails with `Bounds` (RE-7). The crate accepts an `at` inside a scalar: the empty pattern on `"é"` from 1 gives `[2,2)` there and `Bounds` here.
+- **Start-offset condition.** Over a `String`, `at` must be at most `string.byte_len(s)` and a scalar boundary, as for `string.slice`. Otherwise the operation fails with `Bounds` (RE-7). The crate accepts an `at` inside a scalar: the empty pattern on `"é"` from 1 gives `[2,2)` there and `Bounds` here.
 - **Longest.** Under `longest`, the match is the leftmost-longest one: it starts earliest at or after `at`, and is the longest of those that start there. Lazy repetition then makes no difference to the span. The bounds of RE-7 are the same.
-- **Positions** are byte offsets into `s`. No match, empty or not, starts or ends inside a scalar: a candidate empty match that would is skipped, as in the crate.
+- **Positions** are byte offsets into `s`. In a `String`, no match, empty or not, starts or ends inside a scalar: a candidate empty match that would is skipped, as in the crate.
 - `is_match(re, mut c, s, at)` is whether `find` would return a match.
 - `find(re, mut c, s, at)` returns the match, or `None`.
-- `find_bytes(re, mut c, data, at)` is `find` over bytes that need not be UTF-8, and gives `find`'s answer when they are. The start-offset condition is the same, and a byte that belongs to no scalar is a boundary on both sides. Such a byte matches nothing: not `.`, not a negated class, not `\W`. To a word assertion it is not a word scalar.
+- `find_bytes(re, mut c, data, at)` searches bytes that need not be UTF-8, and gives the `find_at(data, at)` answer of the crate's `regex::bytes::Regex`:
+  - **`at`** is any offset from 0 to `list.len(data)`, inside a scalar or beside a stray byte too. Past the length the call fails with `Bounds`, where the crate panics.
+  - **Bytes that belong to no scalar**, such as a lone continuation byte or a scalar cut short by the end of `data`, match nothing: not `.`, not a negated class, not `\W`. So a match that is not empty starts and ends at scalar boundaries, and from inside a scalar it starts after that scalar.
+  - **Empty matches** may stand at any offset, inside a scalar too: `[a-z]*` on `"é"` from 1 gives `[1,1)`. Only there can the answer on valid UTF-8 differ from `find`'s, and from a scalar boundary only through an ASCII assertion such as `(?-u:\B)`.
+  - **Assertions.** `^`, `$` and the ASCII word assertions look at single bytes. A Unicode word assertion takes a byte that belongs to no scalar for a non-word scalar, and `\B`, `\b{start-half}` and `\b{end-half}` fail beside one on a side they look at. So no Unicode word assertion holds inside a scalar. This is the same in every syntax. The crate differs in one place: behind stray continuation bytes that follow a whole scalar it still sees that scalar, so `\bbar` is missing from `foo\x80bar` there though found in `foo\xFFbar`. Here it is found in both.
 
 ```hirsel
 fn leftmost_first(re: regex.Regex) -> Option[regex.Match] {   // re from new("ab|abc")

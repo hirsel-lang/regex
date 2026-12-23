@@ -2,6 +2,7 @@
 //! fde4946d4a3cb367338a21493ec91ec7106a12b4 with the oracle's features (see README.md).
 //!
 //! diff_fuzz HIRSEL OUT [CASES [SEED]]
+//! diff_fuzz bytes [CASES [SEED]]
 //!
 //! Generates random patterns and mixed ASCII and UTF-8 haystacks from SEED until CASES of
 //! the patterns compile (defaults 10000 and 1), and answers each one with the crate:
@@ -10,6 +11,9 @@
 //! writes OUT as a copy of the package whose tests are those answers, runs
 //! `HIRSEL test OUT`, and prints every case the package answers differently. It exits 0
 //! only when every case agrees. Run it from the package root.
+//!
+//! With `bytes` it prints the answers of `regex::bytes` in the format posix_log.hirsel reads:
+//! each pattern on four haystacks that need not be UTF-8, with find_at from every offset.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -41,6 +45,7 @@ const ATOMS: &[&str] = &[
 ];
 const ASSERTS: &[&str] = &[
     "^", "$", r"\A", r"\z", r"\b", r"\B", r"\b{start}", r"\b{end}", r"(?-u:\b)", r"\<", r"\>",
+    r"(?-u:\B)", r"\b{start-half}", r"\b{end-half}", r"(?-u:\b{start-half})", r"(?-u:\b{end-half})",
 ];
 const REPEATS: &[&str] = &[
     "*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{0,2}", "{2,}", "{1,2}?",
@@ -101,6 +106,82 @@ fn pattern(r: &mut Rng) -> String {
 
 fn haystack(r: &mut Rng) -> String {
     (0..r.below(25)).map(|_| r.pick(SCALARS)).collect()
+}
+
+// Lone continuation bytes, bytes that start no scalar, truncated scalars, an overlong form and
+// a surrogate.
+const BROKEN: &[&[u8]] = &[
+    b"\x80", b"\xA9", b"\xBF", b"\xFF", b"\xC3", b"\xE5\xAD", b"\xF0\x9F\x90", b"\xC0\x80", b"\xED\xA0\x80",
+];
+
+fn raw_haystack(r: &mut Rng) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..r.below(12) {
+        if r.below(3) == 0 {
+            out.extend_from_slice(BROKEN[r.below(BROKEN.len())]);
+        } else {
+            out.extend_from_slice(r.pick(SCALARS).as_bytes());
+        }
+    }
+    out
+}
+
+fn escaped(text: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in text {
+        if b.is_ascii_graphic() && b != b'%' {
+            out.push(b as char);
+        } else {
+            write!(out, "%{b:02x}").unwrap();
+        }
+    }
+    out
+}
+
+// Whether p has a word assertion outside (?-u:..).
+fn unicode_word(p: &str) -> bool {
+    let mut rest = p.to_owned();
+    for ascii in ASSERTS.iter().filter(|a| a.starts_with("(?-u:")) {
+        rest = rest.replace(ascii, "");
+    }
+    [r"\b", r"\B", r"\<", r"\>"].iter().any(|a| rest.contains(a))
+}
+
+// Whether a stray continuation byte follows a whole scalar. The crate's word assertions then
+// read that scalar as the one that ends after the stray byte; the package reads no scalar.
+fn trails(text: &[u8]) -> bool {
+    text.utf8_chunks().any(|chunk| {
+        !chunk.valid().is_empty() && chunk.invalid().first().is_some_and(|b| b & 0xC0 == 0x80)
+    })
+}
+
+// Prints cases patterns that both of the crate's types accept.
+fn byte_answers(cases: usize, mut rng: Rng) {
+    let mut left = cases;
+    while left > 0 {
+        let p = pattern(&mut rng);
+        if regex::Regex::new(&p).is_err() {
+            continue;
+        }
+        let re = regex::bytes::Regex::new(&p).unwrap();
+        let mut row = format!("P\t{}", escaped(p.as_bytes()));
+        let word = unicode_word(&p);
+        for _ in 0..4 {
+            let mut text = raw_haystack(&mut rng);
+            while word && trails(&text) {
+                text = raw_haystack(&mut rng);
+            }
+            let spans: Vec<String> = (0..=text.len())
+                .map(|at| match re.find_at(&text, at) {
+                    Some(m) => format!("{}-{}", m.start(), m.end()),
+                    None => "-".to_owned(),
+                })
+                .collect();
+            write!(row, "\t{}\t{}", escaped(&text), spans.join(" ")).unwrap();
+        }
+        println!("{row}");
+        left -= 1;
+    }
 }
 
 fn literal(text: &str) -> String {
@@ -290,6 +371,11 @@ fn syntax_error_at(pattern: &str) -> Option<usize> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "bytes") {
+        let number = |i: usize, or: u64| args.get(i).map_or(or, |n| n.parse().unwrap());
+        byte_answers(number(1, 10000) as usize, Rng(number(2, 1)));
+        return ExitCode::SUCCESS;
+    }
     let (hirsel, out) = match args.as_slice() {
         [hirsel, out, ..] => (Path::new(hirsel), Path::new(out)),
         _ => {

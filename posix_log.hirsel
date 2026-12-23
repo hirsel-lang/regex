@@ -1,7 +1,9 @@
-// The C library's answers for POSIX patterns, as tools/posix/glibc.c writes them. A row holds
-// its flags and the pattern, then either `!` and the number of its regcomp error, if that is
-// known, or a text and a span for each search, all separated by tabs. The flags are B (basic)
-// or E (extended), i (either case) and n (newline mode). `%XX` is a byte.
+// The C library's answers for POSIX patterns, as tools/posix/glibc.c writes them, and the Rust
+// crate's for searches of bytes, as `diff_fuzz bytes` does. A row holds its flags and the
+// pattern, then either `!` and the number of its regcomp error, if that is known, or a text
+// and a span for each search, all separated by tabs. The flags are B (basic) or E (extended),
+// i (either case) and n (newline mode), or P for the crate's syntax. `%XX` is a byte. Under P
+// a text has a span for each start offset from 0 to its length, separated by spaces.
 pub type Report {
     patterns: u64,
     searches: u64,
@@ -37,6 +39,17 @@ fn decoded(field: String) -> Bytes {
     out
 }
 
+fn split(line: String, mark: String) -> List[String] {
+    let mut out: List[String] = list.new()
+    let mut at: u64 = 0
+    while let Some(end) = string.find(line, at, mark) {
+        list.push(mut out, string.from(string.slice(line, at, end)))
+        at = end + 1
+    }
+    list.push(mut out, string.from(string.slice(line, at, string.byte_len(line))))
+    out
+}
+
 /// The number regcomp gives for an error of this kind.
 fn code(kind: regex.SyntaxKind) -> u64 {
     match kind {
@@ -64,6 +77,22 @@ fn shown(m: Option[regex.Match]) -> String {
     }
 }
 
+/// Compares find_bytes from every start offset with the crate's spans.
+fn differs_from(re: regex.Regex, mut c: regex.Cache, text: Bytes, want: String) -> Option[String] {
+    let mut at: u64 = 0
+    for span in split(want, " ") {
+        let raw = shown(regex.find_bytes(re, mut c, text, at))
+        if raw != span {
+            return Some("find_bytes from \(at) \(raw) for \(span)")
+        }
+        at += 1
+    }
+    if at != list.len(text) + 1 {
+        return Some("\(at) spans")
+    }
+    None
+}
+
 /// Compares find_bytes, and on UTF-8 text find and is_match, with the C library's span.
 fn differs(re: regex.Regex, mut c: regex.Cache, text: Bytes, want: String) -> Option[String] {
     let raw = shown(regex.find_bytes(re, mut c, text, 0))
@@ -84,25 +113,22 @@ fn differs(re: regex.Regex, mut c: regex.Cache, text: Bytes, want: String) -> Op
 }
 
 fn check_row(line: String, mut report: Report) {
-    let mut fields: List[String] = list.new()
-    let mut rest = clone(line)
-    while let Some((field, after)) = string.split_once(rest, "\t") {
-        list.push(mut fields, string.from(field))
-        rest = clone(after)
-    }
-    list.push(mut fields, take rest)
+    let fields = split(line, "\t")
     let flags = fields[0]
     let Ok(pattern) = string.from_utf8(decoded(fields[1])) else {
         list.push(mut report.failures, "\(line): the pattern is not UTF-8")
         return
     }
+    let perl = string.contains(flags, "P")
     let options = regex.Options(
-        syntax: if string.contains(flags, "E") {
+        syntax: if perl {
+            regex.Perl
+        } else if string.contains(flags, "E") {
             regex.Extended
         } else {
             regex.Basic
         },
-        longest: true,
+        longest: !perl,
         ignore_case: string.contains(flags, "i"),
         newline: string.contains(flags, "n"),
     )
@@ -153,13 +179,24 @@ fn check_row(line: String, mut report: Report) {
         }
     }
     let mut c = regex.cache(re)
+    let mut small = regex.cache_with_budget(re, 0)
     let mut i: u64 = 2
     while i + 1 < list.len(fields) {
         report.searches += 1
-        if let Some(why) = differs(re, mut c, decoded(fields[i]), fields[i + 1]) {
+        let text = decoded(fields[i])
+        let mut found: Option[String] = None
+        if perl {
+            found = differs_from(re, mut c, text, fields[i + 1])
+            if found == None {
+                found = differs_from(re, mut small, text, fields[i + 1])
+            }
+        } else {
+            found = differs(re, mut c, text, fields[i + 1])
+        }
+        if let Some(why) = found {
             list.push(
                 mut report
-                    .failures, "\(flags) \(fields[1]) on \(fields[i]): \(why), the C library \(fields[i + 1])",
+                    .failures, "\(flags) \(fields[1]) on \(fields[i]): \(why), wanted \(fields[i + 1])",
             )
         }
         i += 2

@@ -301,12 +301,12 @@ pub fn check(log: String) -> Report {
             continue
         }
         let mut columns: List[String] = list.new()
-        let mut rest = clone(line)
-        while let Some((column, after)) = string.split_once(rest, ";") {
-            list.push(mut columns, string.from(column))
-            rest = clone(after)
+        let mut start: u64 = 0
+        while let Some(end) = string.find(line, start, ";") {
+            list.push(mut columns, string.from(string.slice(line, start, end)))
+            start = end + 1
         }
-        list.push(mut columns, string.from(rest))
+        list.push(mut columns, string.from(string.slice(line, start, string.byte_len(line))))
         if list.len(columns) != 4 {
             list.push(mut report.failures, "\(pattern): malformed row \(line)")
             break

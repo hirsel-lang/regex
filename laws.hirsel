@@ -358,6 +358,35 @@ fn re3_inside_scalar() -> Result[(), ()] {
     ))
 }
 
+/// RE-3. A stray byte is no word scalar, whether or not it could continue one.
+@test
+fn re3_word_assertions_beside_stray_bytes() -> Result[(), String] {
+    let re = result.unwrap(new("\\bbar"))
+    let mut c = cache(re)
+    for text in [b"foo\x80bar", b"foo\xffbar", b"fo\xc3\xa9\xa9bar"] {
+        let end = list.len(text)
+        if find_bytes(re, mut c, text, 0) != Some(Match(start: end - 3, end)) {
+            return Error("missed in \(end) bytes")
+        }
+    }
+    Ok(())
+}
+
+/// RE-3. `find_bytes` takes any start offset up to the length, and past it fails with Bounds.
+@test
+fn re3_bytes_past_the_end() -> Result[(), ()] {
+    holds(raised(
+        isolate(
+            fn() -> bool {
+                let re = result.unwrap(new("[a-z]*"))
+                let mut c = cache(re)
+                find_bytes(re, mut c, b"a \xc3", 4) != None
+            },
+        ),
+        RAISED_BOUNDS,
+    ))
+}
+
 /// RE-8. The compiled size limit admits the last fitting repetition and refuses the next.
 @test
 fn re8_counting_limit() -> Result[(), ()] {

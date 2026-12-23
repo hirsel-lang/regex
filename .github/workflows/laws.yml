@@ -35,11 +35,21 @@ jobs:
         echo "f1253bff45157cd2a71d7729e11a19ad8ae15efdc0af00fe0939289e6e1a4ec8  $RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2" | sha256sum -c -
         bunzip2 "$RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2"
         ./re2-check --hirsel-dir=logs "$RUNNER_TEMP/re2-logs" -- re2-exhaustive.txt
-        hirsel build posix --frozen --release --package-store ../vendor --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
+        hirsel build posix --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
         gcc -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -o "$RUNNER_TEMP/glibc" ../tools/posix/glibc.c
         mkdir -p "$RUNNER_TEMP/posix-logs"
         "$RUNNER_TEMP/glibc" random 2 50000 > "$RUNNER_TEMP/posix-logs/random.txt"
         ./posix-check --hirsel-dir=logs "$RUNNER_TEMP/posix-logs" -- random.txt
+        git init -q "$RUNNER_TEMP/crate"
+        git -C "$RUNNER_TEMP/crate" fetch -q --depth 1 https://github.com/rust-lang/regex fde4946d4a3cb367338a21493ec91ec7106a12b4
+        git -C "$RUNNER_TEMP/crate" checkout -q FETCH_HEAD
+        mkdir -p "$RUNNER_TEMP/diff-fuzz/src"
+        cp ../tools/diff_fuzz.rs "$RUNNER_TEMP/diff-fuzz/src/main.rs"
+        sed "s|CRATE|$RUNNER_TEMP/crate|" ../tools/diff_fuzz.toml > "$RUNNER_TEMP/diff-fuzz/Cargo.toml"
+        cargo build -q --release --manifest-path "$RUNNER_TEMP/diff-fuzz/Cargo.toml"
+        pids=
+        for seed in 1 2 3 4; do ("$RUNNER_TEMP/diff-fuzz/target/release/diff_fuzz" bytes 5000 "$seed" > "$RUNNER_TEMP/posix-logs/crate$seed.txt" && ./posix-check --hirsel-dir=logs "$RUNNER_TEMP/posix-logs" -- "crate$seed.txt") & pids="$pids $!"; done
+        for pid in $pids; do wait "$pid"; done
       required: |
         hirsel.ai/regex@2/posix_cases/posix_cases_agree
         hirsel.ai/regex@2/re2_search/re2_search_log
@@ -64,7 +74,9 @@ jobs:
         hirsel.ai/regex@2/regex/re2_unicode_word_class
         hirsel.ai/regex@2/regex/re2_unsupported_property_message
         hirsel.ai/regex@2/regex/re3_dfa_cache_paths
+        hirsel.ai/regex@2/regex/re3_bytes_past_the_end
         hirsel.ai/regex@2/regex/re3_inside_scalar
+        hirsel.ai/regex@2/regex/re3_word_assertions_beside_stray_bytes
         hirsel.ai/regex@2/regex/re3_utf8_dfa_zero_misses_warm
         hirsel.ai/regex@2/regex/re4_split_and_replace
         hirsel.ai/regex@2/regex/re6_cache_refusal
@@ -134,6 +146,7 @@ jobs:
         hirsel.ai/regex@2/regex/regex_search_9
         hirsel.ai/regex@2/regex/test262_two_hundred_nested_groups
         hirsel.ai/regex@2/regex/upstream_anchored
+        hirsel.ai/regex@2/regex/upstream_bytes
         hirsel.ai/regex@2/regex/upstream_crazy
         hirsel.ai/regex@2/regex/upstream_crlf
         hirsel.ai/regex@2/regex/upstream_empty

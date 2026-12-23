@@ -1,0 +1,11 @@
+[package]
+name = "diff_fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+regex = { path = "CRATE", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl", "unicode-gencat", "unicode-script", "unicode-bool"] }
+regex-syntax = { path = "CRATE/regex-syntax", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-gencat", "unicode-script", "unicode-bool"] }
+
+[workspace]

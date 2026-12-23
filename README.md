@@ -7,6 +7,12 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.2.0
+
+`find_bytes` accepts a start inside a character, where it failed with `Bounds`, and answers
+there as the crate's `regex::bytes` does. For the same reason `(?-u:\B)` can now match inside
+a character, and `\B` no longer matches beside a byte that is not UTF-8.
+
 ## Changes from 1.x
 
 2.0.0 changes these public names:
@@ -86,8 +92,11 @@ of the leftmost matches, as POSIX asks. `newline` lets `^` and `$` match at ever
 options work with every search. Back-references and collating elements of several characters
 are refused by name.
 
-`find_bytes` searches bytes that need not be UTF-8, at the cost of `find`. A byte that
-belongs to no scalar matches nothing.
+`find_bytes` searches bytes that need not be UTF-8, at the cost of `find`, with the answers
+of the crate's `regex::bytes`. A byte that belongs to no scalar matches nothing. The start is
+any offset up to the length, and an empty match may stand at any offset, inside a character
+too: to step past one, search again from the next byte, or from the next character if your
+caller must not split them.
 
 ## Limits to know
 
@@ -135,7 +144,8 @@ group names, and six log-scanning counts, one per prefilter kind. `laws.hirsel` 
 layouts, charges, refusals, step bounds, failure causes and size limits of SPEC.md, and
 that the Unicode classes from `hirsel.ai/unicode` agree with `std.char` on every scalar.
 [`tools/diff_fuzz.rs`](tools/README.md) compares the package with the crate on random
-patterns and haystacks. `posix_cases.hirsel` holds the GNU C library's answers for POSIX
+patterns and haystacks, and `find_bytes` with `regex::bytes` from every offset of random
+bytes. `posix_cases.hirsel` holds the GNU C library's answers for POSIX
 patterns, and [`tools/posix`](tools/README.md) compares random ones.
 [`bench/`](bench/README.md) times eight workloads.
 
