@@ -929,12 +929,12 @@ fn regex_clone_exact_and_search() -> bool {
     )
     got
         && (
-            match caught_capacity(take misses) {
+            match caught_capacity(misses) {
                 Some(e) => e.requested == cache_charge && e.available == cache_charge - 1,
                 None => false,
             }
         )
-        && match caught_capacity(take groups_miss) {
+        && match caught_capacity(groups_miss) {
             Some(e) => e.requested == groups_charge && e.available == groups_charge - 1,
             None => false,
         }
@@ -1004,12 +1004,12 @@ fn regex_scratch_is_capacity() -> bool {
         },
     )
     (
-        match caught_capacity(take parse_denied) {
+        match caught_capacity(parse_denied) {
             Some(e) => e.requested == 256 && e.available == 255,
             None => false,
         }
     )
-        && match caught_capacity(take class_denied) {
+        && match caught_capacity(class_denied) {
             Some(e) => e.requested > 0 && e.available == 0,
             None => false,
         }
