@@ -96,14 +96,12 @@ pkg fn append_scalar(mut needle: Needle, ch: u64) {
     if !needle.exact {
         return
     }
-    let literal = as_scalar(ch)
-    let width = char.utf8_len(literal)
-    for i in 0u64 .. width {
+    for i in 0u64 .. unit_width(ch) {
         if needle_width(needle) == SHARED_LITERAL_WIDTH {
             needle.exact = false
             break
         }
-        needle.items[needle_width(needle)] = char.utf8_byte(literal, i)
+        needle.items[needle_width(needle)] = unit_byte(ch, i)
         needle.width += 1
     }
 }
@@ -998,13 +996,11 @@ fn linear_atom(h: Hir, id: u64, mut output: Inline[u8, 100], mut width: u64, dep
         return false
     }
     if n.kind == Literal {
-        let literal = as_scalar(n.a)
-        let scalar_width = char.utf8_len(literal)
-        for offset in 0u64 .. scalar_width {
+        for offset in 0u64 .. unit_width(n.a) {
             if width == MAX_LITERAL_WIDTH {
                 return false
             }
-            output[width] = char.utf8_byte(literal, offset)
+            output[width] = unit_byte(n.a, offset)
             width += 1
         }
         return true

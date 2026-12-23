@@ -139,6 +139,7 @@ type Program: shareable + send {
     plain: u64,
     size: u64,
     conditions: List[Condition],
+    charset: regex.Charset,
 }
 
 type Width: key {
@@ -160,6 +161,7 @@ type Compiler {
     registers: u64,
     longest: bool,
     depth: u64,
+    charset: regex.Charset,
 }
 
 const UNMEASURED: u64 = 0xFFFFFFFFFFFFFFFF
@@ -184,6 +186,7 @@ cold fn build(
     captures: u64,
     longest: bool,
     lead: Lead,
+    charset: regex.Charset,
 ) -> Result[Program, Error] {
     let n = list.len(nodes)
     let follow = held_text(nodes, ranges)
@@ -215,6 +218,7 @@ cold fn build(
         registers: GROUP_WORDS * (captures + 1),
         longest,
         depth: 0,
+        charset,
     )
     let _ = measure_arms(mut b, 0)
     emit_arms(mut b, 0, false)?
@@ -333,6 +337,7 @@ cold fn build(
         plain,
         size: plain_size,
         conditions: take conditions,
+        charset,
     ))
 }
 
@@ -692,6 +697,10 @@ fn single(b: Compiler, i: u64) -> Option[u64] {
     loop {
         let n = b.nodes[at]
         if n.kind == regex.Literal || n.kind == regex.CharSet {
+            // A set tests scalars, so it does not see a stray byte between them.
+            if n.kind == regex.Literal && n.a >= regex.RAW && b.charset == regex.Utf8 {
+                return None
+            }
             return Some(at)
         }
         if n.kind != regex.Scoped
@@ -1005,10 +1014,12 @@ fn emit_repeat(mut b: Compiler, i: u64) -> Result[(), Error] {
     Ok(())
 }
 
-// The UTF-8 bytes of a scalar, the first in the low byte, and their number.
+// The bytes of a character, the first in the low byte, and their number.
 fn encoded(c: u32) -> (u64, u64) {
     let x: u64 = int.widen(c)
-    if x < 0x80 {
+    if x >= regex.RAW {
+        (x & 0xFF, 1)
+    } else if x < 0x80 {
         (x, 1)
     } else if x < 0x800 {
         ((0xC0 | (x >> 6)) | ((0x80 | (x & 63)) << 8), 2)
@@ -1228,7 +1239,7 @@ fn held_in(
 }
 
 // Makes a class of a group whose arms are all one scalar long.
-cold fn merge_arms(mut nodes: List[regex.Node], mut ranges: List[u32]) {
+cold fn merge_arms(mut nodes: List[regex.Node], mut ranges: List[u32], charset: regex.Charset) {
     for k in 0u64 .. list.len(nodes) {
         let group = list.len(nodes) - 1 - k
         match nodes[group].kind {
@@ -1252,7 +1263,7 @@ cold fn merge_arms(mut nodes: List[regex.Node], mut ranges: List[u32]) {
                 break
             }
             let n = nodes[first]
-            if n.kind == regex.Literal {
+            if n.kind == regex.Literal && (n.a < regex.RAW || charset != regex.Utf8) {
                 list.push(mut pairs, (int.narrow(n.a), int.narrow(n.a)))
             } else if n.kind == regex.CharSet {
                 for i in n.a .. n.b {
@@ -1399,7 +1410,11 @@ const SCAN_COPIES: u64 = 16
 
 // A linear-time pattern that matches wherever this one does, and maybe elsewhere: a search uses
 // it to skip text where no match can begin. None where it would say too little.
-cold fn scanner(nodes: List[regex.Node], ranges: List[u32]) -> Option[regex.Regex] {
+cold fn scanner(
+    nodes: List[regex.Node],
+    ranges: List[u32],
+    charset: regex.Charset,
+) -> Option[regex.Regex] {
     for n in nodes {
         if n.kind == regex.Reference {
             return None
@@ -1407,7 +1422,12 @@ cold fn scanner(nodes: List[regex.Node], ranges: List[u32]) -> Option[regex.Rege
     }
     let mut loose = clone(nodes)
     loosen(mut loose, 0, SCAN_COPIES)
-    let hir = regex.Hir(nodes: take loose, ranges: clone(ranges), names: list.new())
+    let hir = regex.Hir(
+        nodes: take loose,
+        ranges: clone(ranges),
+        names: list.new(),
+        anywhere: charset != regex.Utf8,
+    )
     regex.compile_scan(take hir)
 }
 

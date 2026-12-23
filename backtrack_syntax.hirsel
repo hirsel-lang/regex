@@ -88,6 +88,7 @@ type Reader {
     quoted: bool,
     repeatable: bool,
     known: Inline[u64, 13],
+    charset: regex.Charset,
 }
 
 fn invalid(at: u64) -> Error {
@@ -108,8 +109,9 @@ fn put(mut r: Reader, n: regex.Node, repeatable: bool) -> Result[u64, Error] {
     Ok(i)
 }
 
-cold fn pcre(s: String, options: Options) -> Result[Tree, Error] {
-    let p = regex.parser(s) ?=> |_| TooBig(regex.SIZE_LIMIT)
+// In a byte pattern each character of `s` stands for the byte of its value.
+cold fn pcre(s: String, options: Options, charset: regex.Charset) -> Result[Tree, Error] {
+    let p = regex.parser(string.byte_len(s)) ?=> |_| TooBig(regex.SIZE_LIMIT)
     let mut flags: u64 = 0
     if options.ignore_case {
         flags |= regex.INSENSITIVE
@@ -128,6 +130,7 @@ cold fn pcre(s: String, options: Options) -> Result[Tree, Error] {
         quoted: false,
         repeatable: false,
         known: [0; 13],
+        charset,
     )
     while r.p.at < r.p.width {
         token(s, mut r)?
@@ -288,10 +291,22 @@ fn literal(s: String, mut r: Reader) -> Result[(), Error] {
 
 fn scalar_node(mut r: Reader, start: u64, c: u64) -> Result[(), Error] {
     let lo = list.len(r.ranges) / 2
-    let mut n = regex.node(regex.Literal, start, r.p.at, c, 0)
+    let raw = r.charset != regex.Utf8 && c >= 128
+    let mut n = regex.node(
+        regex.Literal,
+        start,
+        r.p.at,
+        if raw {
+            regex.RAW + c
+        } else {
+            c
+        },
+        0,
+    )
     if (r.flags & regex.INSENSITIVE) != 0 {
         ucd.add_range(mut r.ranges, int.narrow(c), int.narrow(c))
-        ucd.fold_case_ranges(mut r.ranges, lo, true)
+        ucd.fold_case_ranges(mut r.ranges, lo, r.charset != regex.Ascii)
+        end_set(mut r, lo)
         let hi = list.len(r.ranges) / 2
         if hi == lo + 1 && r.ranges[2 * lo] == r.ranges[2 * lo + 1] {
             list.truncate(mut r.ranges, 2 * lo)
@@ -622,6 +637,7 @@ fn name(s: String, mut r: Reader, closer: u8) -> Result[String, Error] {
         let digit = char.category(c) == Nd
         if (length == 0 && digit)
             || !(c == '_' || digit || char.is_letter(c))
+            || (r.charset == regex.Ascii && char.to_u32(c) >= 128)
             || length == NAME_LIMIT {
             return Error(invalid(r.p.at))
         }
@@ -882,8 +898,16 @@ fn checked_scalar(n: u64, start: u64) -> Result[u64, Error] {
     Ok(n)
 }
 
-// The scalar an escape at start names, inside a class and out. r.p.at is after its letter.
+// The character an escape at start names, inside a class and out. r.p.at is after its letter.
 fn character(s: String, mut r: Reader, start: u64) -> Result[u64, Error] {
+    let c = named_scalar(s, mut r, start)?
+    if r.charset != regex.Utf8 && (c > 0xFF || starts(s, start, "\\N")) {
+        return Error(invalid(start))
+    }
+    Ok(c)
+}
+
+fn named_scalar(s: String, mut r: Reader, start: u64) -> Result[u64, Error] {
     let (c, end) = regex.scalar(s, start + 1)
     r.p.at = end
     if c >= 128 {
@@ -1009,11 +1033,65 @@ fn append_set(mut pool: List[u32], set: u64) {
     }
 }
 
+// Appends the ranges of a set the escapes name. Those of a byte pattern go by the C library's
+// tables of its charset where Pcre does.
+fn escape_ranges(mut r: Reader, set: u64) {
+    let base = set & 14
+    let kind = if base == DIGIT {
+        regex.CLASS_DIGIT
+    } else if base == SPACE {
+        regex.CLASS_SPACE
+    } else if base == WORD {
+        regex.CLASS_WORD
+    } else {
+        0
+    }
+    if r.charset == regex.Utf8 || kind == 0 {
+        append_set(mut r.ranges, set)
+        return
+    }
+    let lo = list.len(r.ranges) / 2
+    byte_class(mut r, kind)
+    if (set & 1) != 0 {
+        ucd.negate(mut r.ranges, lo, true)
+    }
+}
+
+// Appends a named class of a byte pattern.
+fn byte_class(mut r: Reader, kind: u64) {
+    let lo = list.len(r.ranges) / 2
+    let letters = kind == regex.CLASS_UPPER || kind == regex.CLASS_LOWER
+    if kind == regex.CLASS_ASCII {
+        ucd.add_range(mut r.ranges, 0, 0xFF)
+    } else if letters && (r.flags & regex.INSENSITIVE) != 0 {
+        regex.posix_ranges(mut r.ranges, regex.CLASS_ALPHA)
+    } else {
+        regex.posix_ranges(mut r.ranges, kind)
+    }
+    regex.clip(
+        mut r.ranges,
+        lo,
+        if r.charset == regex.Latin1 {
+            0xFF
+        } else {
+            0x7F
+        },
+    )
+}
+
+// Ends the ranges of a set from pair lo on.
+fn end_set(mut r: Reader, lo: u64) {
+    if r.charset != regex.Utf8 {
+        regex.to_bytes(mut r.ranges, lo)
+    }
+}
+
 // The node of one of the sets the escapes name; every use shares its ranges.
 fn known_set(mut r: Reader, start: u64, set: u64) -> Result[(), Error] {
     if r.known[set] == 0 {
         let lo = list.len(r.ranges) / 2
-        append_set(mut r.ranges, set)
+        escape_ranges(mut r, set)
+        end_set(mut r, lo)
         r.known[set] = (lo << 32) | (list.len(r.ranges) / 2)
     }
     let lo = r.known[set] >> 32
@@ -1024,6 +1102,7 @@ fn known_set(mut r: Reader, start: u64, set: u64) -> Result[(), Error] {
 }
 
 fn set_node(mut r: Reader, start: u64, lo: u64) -> Result[(), Error] {
+    end_set(mut r, lo)
     if 4 * list.len(r.ranges) > regex.SIZE_LIMIT {
         return Error(TooBig(regex.SIZE_LIMIT))
     }
@@ -1336,7 +1415,7 @@ fn class_range(mut r: Reader, low: u64, high: u64) {
     let mid = list.len(r.ranges) / 2
     ucd.add_range(mut r.ranges, int.narrow(low), int.narrow(high))
     if (r.flags & regex.INSENSITIVE) != 0 {
-        ucd.fold_case_ranges(mut r.ranges, mid, true)
+        ucd.fold_case_ranges(mut r.ranges, mid, r.charset != regex.Ascii)
     }
 }
 
@@ -1398,7 +1477,14 @@ fn class_token(
                 from += 1
             }
             let lo = list.len(r.ranges) / 2
-            if !posix_class(mut r.ranges, string.slice(s, from, closing)) {
+            let named = string.slice(s, from, closing)
+            if r.charset != regex.Utf8 {
+                let kind = regex.class_kind(named)
+                if kind == 0 {
+                    return Error(invalid(start))
+                }
+                byte_class(mut r, kind)
+            } else if !posix_class(mut r.ranges, named) {
                 return Error(invalid(start))
             }
             if negated {
@@ -1429,7 +1515,7 @@ fn class_token(
                 return Ok(Set)
             }
             if let Some(set) = escape_set(escaped) {
-                append_set(mut r.ranges, set)
+                escape_ranges(mut r, set)
                 return Ok(Set)
             }
             Ok(Char(character(s, mut r, start)?))

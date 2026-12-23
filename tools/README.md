@@ -309,6 +309,16 @@ Patterns with back-references go to the `backtrack` module, and all other rows t
 engines. The random patterns leave out references beside alternatives or repeated groups,
 where glibc misses matches. `pcre longest` covers those.
 
+`byte_cases` in the same file holds what `git grep` finds with patterns of bytes, one row for each
+pattern, options and locale. A row for a text comes from the first line this prints:
+
+```sh
+LC_ALL=C git grep --no-index -a -h -n --column -o -i -e PATTERN -- TEXT
+```
+
+The locale is `C`, `C.UTF-8` or an `en_US.ISO-8859-1` made by `localedef`. The set of a `=` row comes
+from a text with every byte but NUL and newline on a line of its own.
+
 ## pcre: PCRE2's answers
 
 `tools/pcre` writes random patterns in the format of `pcre2test` and compares the output with

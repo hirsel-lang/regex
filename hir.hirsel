@@ -1,7 +1,9 @@
 pkg type Hir {
     nodes: List[Node],
     ranges: List[u32],
-    names: List[u32]
+    names: List[u32],
+    // Whether a match may begin and end at any byte.
+    anywhere: bool
 }
 
 // Flags in HIR Repeat.more. The count pass records them before emission.
@@ -29,19 +31,29 @@ cold fn compile_hir(s: String, options: Options) -> Result[Hir, Error] {
     let parsed = if options.syntax == Perl {
         ast(s)?
     } else {
-        posix_ast(s, options, false)?
+        posix_ast(string.as_bytes(s), options, Utf8, false)?
     }
     lower(s, take parsed, options)
 }
 
-/// Translates a POSIX pattern whose back-references stay in the arena as Reference nodes.
-pkg cold fn posix_hir(s: String, options: Options) -> Result[Hir, Error] {
-    let parsed = posix_ast(s, options, true)?
-    lower(s, take parsed, options)
+/// Translates a POSIX pattern. With `references` its back-references stay in the arena as
+/// Reference nodes.
+pkg cold fn posix_hir(
+    s: Bytes,
+    options: Options,
+    charset: Charset,
+    references: bool,
+) -> Result[Hir, Error] {
+    let parsed = posix_ast(s, options, charset, references)?
+    lower("", take parsed, options)
 }
 
 cold fn lower(s: String, take parsed: Parser, options: Options) -> Result[Hir, Error] {
-    let mut active = UNICODE
+    let mut active = match parsed.charset {
+        Utf8 => UNICODE,
+        Ascii => 0,
+        Latin1 => LATIN1,
+    }
     if options.ignore_case {
         active |= INSENSITIVE
     }
@@ -56,8 +68,57 @@ cold fn lower(s: String, take parsed: Parser, options: Options) -> Result[Hir, E
     list.append(mut nodes, parsed.ast)
     let mut ranges: List[u32] = list.new()
     translate(s, parsed.ast, active, mut nodes, mut ranges)?
-    let Parser(names: take names, ..) = take parsed
-    Ok(Hir(nodes: take nodes, ranges: take ranges, names: take names))
+    let Parser(names: take names, stray, charset, ..) = take parsed
+    Ok(Hir(
+        nodes: take nodes,
+        ranges: take ranges,
+        names: take names,
+        anywhere: stray || charset != Utf8,
+    ))
+}
+
+// Whether the flags are those of a pattern whose characters are bytes.
+fn bytewise(active: u64) -> bool {
+    (active & (POSIX | UNICODE)) == POSIX
+}
+
+// Keeps what the ranges from pair index lo on have up to `most`.
+pkg fn clip(mut pool: List[u32], lo: u64, most: u32) {
+    ucd.canonical(mut pool, lo)
+    let mid = list.len(pool) / 2
+    ucd.add_range(mut pool, 0, most)
+    ucd.combine(mut pool, lo, mid, Intersection)
+}
+
+// Turns the characters from pair index lo on into bytes: those past 0xFF go, and those past 0x7F
+// become RAW ones.
+pkg fn to_bytes(mut pool: List[u32], lo: u64) {
+    clip(mut pool, lo, 0xFF)
+    let hi = list.len(pool) / 2
+    for i in lo .. hi {
+        let from = pool[2 * i]
+        let to = pool[2 * i + 1]
+        if from < 128 {
+            list.push(mut pool, from)
+            list.push(mut pool, std.order.min(to, 127))
+        }
+        if to >= 128 {
+            list.push(mut pool, int.narrow(RAW) + std.order.max(from, 128))
+            list.push(mut pool, int.narrow(RAW) + to)
+        }
+    }
+    let kept = list.len(pool) - 2 * hi
+    for i in 0u64 .. kept {
+        pool[2 * lo + i] = pool[2 * hi + i]
+    }
+    list.truncate(mut pool, 2 * lo + kept)
+}
+
+fn fold(mut pool: List[u32], lo: u64, active: u64) {
+    ucd.fold_case_ranges(mut pool, lo, (active & (UNICODE | LATIN1)) != 0)
+    if (active & LATIN1) != 0 {
+        clip(mut pool, lo, 0xFF)
+    }
 }
 
 cold fn translate(
@@ -153,7 +214,7 @@ cold fn translate_atom(
     let unicode = (active & UNICODE) != 0
     let lo = list.len(ranges) / 2
     if n.kind == Assert {
-        result.b = active & (MULTILINE | CRLF | UNICODE | POSIX)
+        result.b = active & (MULTILINE | CRLF | UNICODE | POSIX | LATIN1)
         return Ok(result)
     }
     if n.kind == Reference {
@@ -161,11 +222,19 @@ cold fn translate_atom(
         return Ok(result)
     }
     if n.kind == Dot {
-        if !unicode {
+        if !unicode && !bytewise(active) {
             return Error(syntax(n.at, InvalidUtf8))
         }
         if (active & POSIX) != 0 {
-            ucd.add_range(mut ranges, 1, 0x10FFFF)
+            ucd.add_range(
+                mut ranges,
+                1,
+                if unicode {
+                    0x10FFFF
+                } else {
+                    0xFF
+                },
+            )
             if (active & MULTILINE) != 0 {
                 let mid = list.len(ranges) / 2
                 ucd.add_range(mut ranges, 10, 10)
@@ -191,12 +260,18 @@ cold fn translate_atom(
             return Error(syntax(n.at, InvalidUtf8))
         }
         result.kind = Literal
-        if (active & INSENSITIVE) == 0 {
+        if (active & INSENSITIVE) == 0 || n.a >= RAW {
+            if bytewise(active) && n.a >= 128 {
+                result.a = RAW + n.a
+            }
             return Ok(result)
         }
         let ch: u32 = int.narrow(n.a)
         ucd.add_range(mut ranges, ch, ch)
-        ucd.fold_case_ranges(mut ranges, lo, unicode)
+        fold(mut ranges, lo, active)
+    }
+    if bytewise(active) {
+        to_bytes(mut ranges, lo)
     }
     let hi = list.len(ranges) / 2
     if hi == lo + 1 && ranges[2 * lo] == ranges[2 * lo + 1] {
@@ -426,18 +501,30 @@ fn check_ascii(pool: List[u32], lo: u64, at: u64) -> Result[(), Error] {
 
 fn item_ranges(s: String, n: Node, active: u64, mut pool: List[u32]) -> Result[(), Error] {
     let unicode = (active & UNICODE) != 0
+    let by_byte = bytewise(active)
     let lo = list.len(pool) / 2
     if n.kind == Literal || n.kind == FixedByte {
-        if !unicode {
+        if !unicode && !by_byte {
             byte_class_member(n.at, n.a, n.kind == FixedByte)?
+        }
+        if n.a >= RAW {
+            return Ok(())
         }
         ucd.add_range(mut pool, int.narrow(n.a), int.narrow(n.a))
     } else if n.kind == Range {
-        if !unicode {
+        if !unicode && !by_byte {
             byte_class_member(n.at, n.a, (n.first & 1) != 0)?
             byte_class_member(n.more, n.b, (n.first & 2) != 0)?
         }
         ucd.add_range(mut pool, int.narrow(n.a), int.narrow(n.b))
+        if (active & (POSIX | INSENSITIVE)) == (POSIX | INSENSITIVE) {
+            // The range holds the letters whose upper case it holds.
+            leave_out(mut pool, lo, 0x61, 0x7A, n.a)
+            if (active & LATIN1) != 0 {
+                leave_out(mut pool, lo, 0xE0, 0xF6, n.a)
+                leave_out(mut pool, lo, 0xF8, 0xFE, n.a)
+            }
+        }
     } else {
         let mut negated = n.b != 0
         if n.kind == Property {
@@ -470,19 +557,41 @@ fn item_ranges(s: String, n: Node, active: u64, mut pool: List[u32]) -> Result[(
             ascii_ranges(mut pool, n.a)
         }
         ucd.canonical(mut pool, lo)
+        if by_byte {
+            clip(
+                mut pool,
+                lo,
+                if (active & LATIN1) != 0 {
+                    0xFF
+                } else {
+                    0x7F
+                },
+            )
+        }
         // As in Rust regex, a property or POSIX class folds before it negates and a Perl
         // class does not fold.
         if n.kind != Perl && (active & INSENSITIVE) != 0 {
-            ucd.fold_case_ranges(mut pool, lo, unicode)
+            fold(mut pool, lo, active)
         }
         if negated {
             ucd.negate(mut pool, lo, unicode)
         }
-        if !unicode {
+        if !unicode && !by_byte {
             check_ascii(pool, lo, n.at)?
         }
     }
     Ok(())
+}
+
+// Takes the lower case letters from..=to whose upper case is before `least` out of the ranges
+// from pair index lo on.
+fn leave_out(mut pool: List[u32], lo: u64, from: u64, to: u64, least: u64) {
+    let last = std.order.min(to, least + 31)
+    if last >= from {
+        let mid = list.len(pool) / 2
+        ucd.add_range(mut pool, int.narrow(from), int.narrow(last))
+        subtract(mut pool, lo, mid)
+    }
 }
 
 type ClassFrame: key {
@@ -539,7 +648,7 @@ fn translate_class(
         if frame.successor == 0 {
             ucd.canonical(mut pool, frame.mid)
             if insensitive {
-                ucd.fold_case_ranges(mut pool, frame.mid, unicode)
+                fold(mut pool, frame.mid, active)
             }
             let segment = read(tree, frame.segment)
             if segment.kind == Segment {
@@ -566,7 +675,7 @@ fn translate_class(
                     }
                     ucd.negate(mut pool, frame.lo, unicode)
                 }
-                if !unicode {
+                if !unicode && !bytewise(active) {
                     check_ascii(pool, frame.lo, class.at)?
                 }
                 if open_class_id == root {
@@ -600,6 +709,22 @@ fn translate_class(
     }
 }
 
+fn unit_width(c: u64) -> u64 {
+    if c >= RAW {
+        1
+    } else {
+        char.utf8_len(as_scalar(c))
+    }
+}
+
+fn unit_byte(c: u64, i: u64) -> u8 {
+    if c >= RAW {
+        int.narrow(c & 0xFF)
+    } else {
+        char.utf8_byte(as_scalar(c), i)
+    }
+}
+
 // One mandatory capture with fixed-width neighbors is determined by the
 // whole match. Its body can still contain choices and repetitions.
 fn fixed_capture_offsets(h: Hir, highest_group: u64) -> Option[CaptureOffsets] {
@@ -614,7 +739,7 @@ fn fixed_capture_offsets(h: Hir, highest_group: u64) -> Option[CaptureOffsets] {
     while id != 0 {
         let n = read(h.nodes, id)
         if n.kind == Literal {
-            let width = char.utf8_len(as_scalar(n.a))
+            let width = unit_width(n.a)
             if found {
                 suffix += width
             } else {

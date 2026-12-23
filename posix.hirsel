@@ -5,20 +5,26 @@
 const POSIX_REPEAT_LIMIT: u64 = 32767
 
 // With references on, `\1` to `\9` name an earlier group instead of being refused.
-fn posix_ast(s: String, options: Options, references: bool) -> Result[Parser, Error] {
+fn posix_ast(
+    s: Bytes,
+    options: Options,
+    charset: Charset,
+    references: bool,
+) -> Result[Parser, Error] {
     let basic = options.syntax == Basic
-    let mut p = parser(s)?
+    let mut p = parser(list.len(s))?
+    p.charset = charset
     let mut openings: Inline[u64, 10] = [0; 10]
     while p.at < p.width {
         let start = p.at
-        let mut c = byte(s, start)
+        let mut c = s[start]
         // An operator is written plain in one syntax and with a backslash in the other.
         let mut operator = !basic
         if c == b'\\' {
             if start + 1 == p.width {
                 return Error(syntax(start, EscapeUnexpectedEof))
             }
-            c = byte(s, start + 1)
+            c = s[start + 1]
             operator = basic
             p.at += 1
         }
@@ -58,6 +64,12 @@ fn posix_ast(s: String, options: Options, references: bool) -> Result[Parser, Er
                     continue
                 }
                 let atom = posix_atom(s, mut p, basic, start, escaped)?
+                if atom.kind == Literal && atom.a >= RAW {
+                    p.stray = true
+                    if options.ignore_case && continues(s, atom.end - 1) {
+                        return Error(syntax(start, InvalidUtf8))
+                    }
+                }
                 let _ = append(mut p, atom)?
             },
         }
@@ -66,6 +78,26 @@ fn posix_ast(s: String, options: Options, references: bool) -> Result[Parser, Er
         return Error(syntax(read(p.ast, p.scope).at, GroupUnclosed))
     }
     Ok(take p)
+}
+
+fn begins(s: Bytes, at: u64, text: String) -> bool {
+    list.starts_with_at(s, at, string.as_bytes(text))
+}
+
+// The character at `at` and the offset after it. A byte that is no part of a UTF-8 scalar is RAW
+// and its value.
+fn unit(s: Bytes, charset: Charset, at: u64) -> (u64, u64) {
+    if at >= list.len(s) {
+        return (0, at)
+    }
+    let lead: u64 = int.widen(s[at])
+    if lead < 128 || charset != Utf8 {
+        return (lead, at + 1)
+    }
+    match scalar_at(s, at) {
+        Some((c, successor)) => (int.widen(char.to_u32(c)), successor),
+        None => (RAW + lead, at + 1),
+    }
 }
 
 // Whether the group that opens at `opening` has closed in the open arm or in one around it. As
@@ -112,8 +144,8 @@ fn posix_open(mut p: Parser, start: u64) -> Result[(), Error] {
 
 // p.at is at the operator's last byte. With nothing before it to repeat, an operator is an
 // error in extended syntax and, but for an interval, a literal in basic syntax.
-fn posix_repeat(s: String, mut p: Parser, basic: bool, start: u64) -> Result[(), Error] {
-    let op = byte(s, p.at)
+fn posix_repeat(s: Bytes, mut p: Parser, basic: bool, start: u64) -> Result[(), Error] {
+    let op = s[p.at]
     p.at += 1
     let before = if p.tail == 0 {
         Assert
@@ -138,12 +170,12 @@ fn posix_repeat(s: String, mut p: Parser, basic: bool, start: u64) -> Result[(),
     repeat_tail(mut p, lo, hi, false)
 }
 
-fn posix_count(s: String, mut p: Parser) -> Option[u64] {
+fn posix_count(s: Bytes, mut p: Parser) -> Option[u64] {
     let from = p.at
     let mut n: u64 = 0
-    while p.at < p.width && int.is_ascii_digit(byte(s, p.at)) {
+    while p.at < p.width && int.is_ascii_digit(s[p.at]) {
         if n <= POSIX_REPEAT_LIMIT {
-            n = 10 * n + int.widen(byte(s, p.at) - b'0')
+            n = 10 * n + int.widen(s[p.at] - b'0')
         }
         p.at += 1
     }
@@ -154,7 +186,7 @@ fn posix_count(s: String, mut p: Parser) -> Option[u64] {
     }
 }
 
-fn posix_interval(s: String, mut p: Parser, basic: bool, start: u64) -> Result[(u64, u64), Error] {
+fn posix_interval(s: Bytes, mut p: Parser, basic: bool, start: u64) -> Result[(u64, u64), Error] {
     let closer = if basic {
         "\\}"
     } else {
@@ -162,13 +194,13 @@ fn posix_interval(s: String, mut p: Parser, basic: bool, start: u64) -> Result[(
     }
     let low = posix_count(s, mut p)
     let mut high = low
-    let ranged = p.at < p.width && byte(s, p.at) == b','
+    let ranged = p.at < p.width && s[p.at] == b','
     if ranged {
         p.at += 1
         high = posix_count(s, mut p)
     }
-    if !starts(s, p.at, closer) || (low == None && !ranged) {
-        while p.at < p.width && !starts(s, p.at, closer) {
+    if !begins(s, p.at, closer) || (low == None && !ranged) {
+        while p.at < p.width && !begins(s, p.at, closer) {
             p.at += 1
         }
         return Error(syntax(
@@ -193,13 +225,13 @@ fn posix_interval(s: String, mut p: Parser, basic: bool, start: u64) -> Result[(
 }
 
 fn posix_atom(
-    s: String,
+    s: Bytes,
     mut p: Parser,
     basic: bool,
     start: u64,
     escaped: bool,
 ) -> Result[Node, Error] {
-    let (c, successor) = scalar(s, p.at)
+    let (c, successor) = unit(s, p.charset, p.at)
     p.at = successor
     let literal = node(Literal, start, successor, c, 0)
     if c >= 128 {
@@ -213,8 +245,8 @@ fn posix_atom(
                 b'^' if !basic || p.tail == 0 => node(Assert, start, successor, START_LINE, 0),
                 b'$' if !basic
                     || successor == p.width
-                    || starts(s, successor, "\\)")
-                    || starts(s, successor, "\\|") => node(Assert, start, successor, END_LINE, 0),
+                    || begins(s, successor, "\\)")
+                    || begins(s, successor, "\\|") => node(Assert, start, successor, END_LINE, 0),
                 _ => literal,
             },
         )
@@ -239,10 +271,10 @@ fn posix_atom(
     )
 }
 
-fn posix_bracket(s: String, mut p: Parser, ignore_case: bool) -> Result[(), Error] {
+fn posix_bracket(s: Bytes, mut p: Parser, ignore_case: bool) -> Result[(), Error] {
     let start = p.at
     p.at += 1
-    let negated: u64 = if starts(s, p.at, "^") {
+    let negated: u64 = if begins(s, p.at, "^") {
         1
     } else {
         0
@@ -251,7 +283,7 @@ fn posix_bracket(s: String, mut p: Parser, ignore_case: bool) -> Result[(), Erro
     let bracket_node = node(Class, start, p.at, negated, 0)
     let class = append(mut p, bracket_node)?
     let mut tail: u64 = 0
-    while tail == 0 || !starts(s, p.at, "]") {
+    while tail == 0 || !begins(s, p.at, "]") {
         let (first, endpoint) = bracket_item(s, mut p, start)?
         let mut item = first
         if ranges_on(s, p) {
@@ -265,9 +297,20 @@ fn posix_bracket(s: String, mut p: Parser, ignore_case: bool) -> Result[(), Erro
             }
             let mut low = first.a
             let mut high = last.a
+            if low >= RAW || high >= RAW {
+                if ignore_case {
+                    return Error(syntax(first.at, InvalidUtf8))
+                }
+                // The end counts as the ISO-8859-1 character of its value.
+                if (low < RAW && low >= 128) || (high < RAW && high >= 128) {
+                    return Error(syntax(first.at, UnsupportedCollation))
+                }
+                low &= 0xFF
+                high &= 0xFF
+            }
             if ignore_case {
-                low = upper_ascii(low)
-                high = upper_ascii(high)
+                low = upper_letter(p.charset, low)
+                high = upper_letter(p.charset, high)
             }
             if low > high {
                 return Error(syntax(first.at, ClassRangeInvalid))
@@ -285,8 +328,8 @@ fn posix_bracket(s: String, mut p: Parser, ignore_case: bool) -> Result[(), Erro
 }
 
 // Range ends that ignore case compare in upper case, so `[A-z]` holds the letters alone.
-fn upper_ascii(c: u64) -> u64 {
-    if c >= 0x61 && c <= 0x7A {
+fn upper_letter(charset: Charset, c: u64) -> u64 {
+    if (c >= 0x61 && c <= 0x7A) || (charset == Latin1 && c >= 0xE0 && c <= 0xFE && c != 0xF7) {
         c - 32
     } else {
         c
@@ -294,30 +337,28 @@ fn upper_ascii(c: u64) -> u64 {
 }
 
 // Whether the `-` at p.at makes a range: a `-` before the closing bracket is a literal.
-fn ranges_on(s: String, p: Parser) -> bool {
-    starts(s, p.at, "-") && p.at + 1 < p.width && byte(s, p.at + 1) != b']'
+fn ranges_on(s: Bytes, p: Parser) -> bool {
+    begins(s, p.at, "-") && p.at + 1 < p.width && s[p.at + 1] != b']'
 }
 
 // One item of a bracket, and whether it can end a range. `[:`, `[.` and `[=` always open an
 // item that their closing pair must end.
-fn bracket_item(s: String, mut p: Parser, opening: u64) -> Result[(Node, bool), Error] {
+fn bracket_item(s: Bytes, mut p: Parser, opening: u64) -> Result[(Node, bool), Error] {
     let start = p.at
     if start == p.width {
         return Error(syntax(opening, ClassUnclosed))
     }
-    let (c, successor) = scalar(s, start)
+    let (c, successor) = unit(s, p.charset, start)
     p.at = successor
     if c != 0x5B
         || successor == p.width
-        || (
-            byte(s, successor) != b':' && byte(s, successor) != b'.' && byte(s, successor) != b'='
-        ) {
+        || (s[successor] != b':' && s[successor] != b'.' && s[successor] != b'=') {
         return Ok((node(Literal, start, successor, c, 0), true))
     }
-    let mark = byte(s, successor)
+    let mark = s[successor]
     let body = successor + 1
     let mut end = body
-    while end < p.width && !(byte(s, end) == mark && starts(s, end + 1, "]")) {
+    while end < p.width && !(s[end] == mark && begins(s, end + 1, "]")) {
         end += 1
     }
     if end == p.width {
@@ -325,17 +366,25 @@ fn bracket_item(s: String, mut p: Parser, opening: u64) -> Result[(Node, bool), 
     }
     p.at = end + 2
     if mark == b':' {
-        let kind = class_kind(string.slice(s, body, end))
+        let kind = named_class(s, body, end)
         if kind == 0 || kind == CLASS_ASCII || kind == CLASS_WORD {
             return Error(syntax(start, ClassNameInvalid))
         }
         return Ok((node(Ascii, start, p.at, kind, 0), false))
     }
-    let (element, element_end) = scalar(s, body)
+    let (element, element_end) = unit(s, p.charset, body)
     if body == end || element_end != end {
         return Error(syntax(start, UnsupportedCollation))
     }
     Ok((node(Literal, start, p.at, element, 0), mark == b'.'))
+}
+
+fn named_class(s: Bytes, lo: u64, hi: u64) -> u64 {
+    let mut name = string.new()
+    for i in lo .. hi {
+        string.push_char(mut name, latin1(s[i]))
+    }
+    class_kind(name)
 }
 
 fn add_property(mut pool: List[u32], name: String) {
@@ -356,7 +405,7 @@ fn subtract(mut pool: List[u32], lo: u64, mid: u64) {
 
 // The POSIX classes over Unicode, as the GNU C library's UTF-8 locales have them: a digit
 // is ASCII, every other decimal number is a letter, and a no-break space is punctuation.
-fn posix_ranges(mut pool: List[u32], kind: u64) {
+pkg fn posix_ranges(mut pool: List[u32], kind: u64) {
     let lo = list.len(pool) / 2
     if kind == CLASS_DIGIT || kind == CLASS_XDIGIT {
         ascii_ranges(mut pool, kind)

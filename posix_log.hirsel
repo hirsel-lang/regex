@@ -4,6 +4,11 @@
 // and a span for each search, all separated by tabs. The flags are B (basic) or E (extended),
 // i (either case) and n (newline mode), or P for the crate's syntax. `%XX` is a byte. Under P
 // a text has a span for each start offset from 0 to its length, separated by spaces.
+//
+// The rows of check_bytes are git grep's answers. Their flags are a (Ascii), l (Latin1) or
+// u (Utf8), then B, E or P (Pcre), and i. The text `=` stands for every text of one byte but
+// NUL and newline, and its span for those that match, in hexadecimal. The first text that
+// matches is also searched for behind many lines of those that do not.
 pub type Report {
     patterns: u64,
     searches: u64,
@@ -307,6 +312,264 @@ pub fn check(log: String) -> Report {
         if string.contains(line, "\t") {
             check_row(line, mut report)
         }
+    }
+    report
+}
+
+fn byte_span(
+    re: Option[regex.ByteRegex],
+    mut c: Option[regex.Cache],
+    b: regex.backtrack.ByteRegex,
+    mut w: regex.backtrack.Scratch,
+    text: Bytes,
+) -> Result[String, String] {
+    let walked = match regex.backtrack.byte_find(b, mut w, text, 0, regex.backtrack.DEFAULT_STEPS) {
+        Found(m) => shown(Some(m)),
+        NotFound => string.from("-"),
+        _ => return Error(string.from("backtrack gave up")),
+    }
+    if let Some(re) = re {
+        if let Some(mut c) = c {
+            let found = shown(regex.byte_find(re, mut c, text, 0))
+            if found != walked {
+                return Error("\(found), by backtrack \(walked)")
+            }
+        }
+    }
+    Ok(walked)
+}
+
+// The programs of both engines, and the number of the first one's refusal.
+fn byte_programs(
+    pattern: Bytes,
+    flags: String,
+    charset: regex.Charset,
+    newline: bool,
+) -> (Option[regex.ByteRegex], u64, Result[regex.backtrack.ByteRegex, regex.backtrack.Error]) {
+    let pcre = string.contains(flags, "P")
+    let extended = string.contains(flags, "E")
+    let ignore_case = string.contains(flags, "i")
+    let backtracks = regex.backtrack.new_bytes(
+        pattern,
+        regex.backtrack.Options(
+            syntax: if pcre {
+                regex.backtrack.Pcre
+            } else if extended {
+                regex.backtrack.Extended
+            } else {
+                regex.backtrack.Basic
+            },
+            ignore_case: ignore_case,
+            newline: newline,
+        ),
+        charset,
+    )
+    let mut refusal = 0u64
+    let mut re: Option[regex.ByteRegex] = None
+    if !pcre {
+        match regex.new_bytes(
+            pattern,
+            regex.Options(
+                syntax: if extended {
+                    regex.Extended
+                } else {
+                    regex.Basic
+                },
+                longest: true,
+                ignore_case: ignore_case,
+                newline: newline,
+            ),
+            charset,
+        ) {
+            Ok(take compiled) => {
+                re = Some(take compiled)
+            },
+            Error(regex.Syntax(e)) => {
+                refusal = code(e.kind)
+            },
+            Error(regex.TooBig(_)) => {
+                refusal = 12
+            },
+        }
+    }
+    (re, refusal, backtracks)
+}
+
+/// Compares the first match in lines of texts with the span recorded for the text on its own.
+fn byte_lines_differ(
+    fields: List[String],
+    flags: String,
+    charset: regex.Charset,
+) -> Option[String] {
+    let mut data: Bytes = list.new()
+    let mut want: Option[(Bytes, String)] = None
+    let mut i: u64 = 2
+    while i + 1 < list.len(fields) {
+        if fields[i] != "=" {
+            if fields[i + 1] == "-" {
+                list.extend(mut data, decoded(fields[i]))
+                list.push(mut data, b'\n')
+            } else if want == None {
+                want = Some((decoded(fields[i]), clone(fields[i + 1])))
+            }
+        }
+        i += 2
+    }
+    let Some((text, span)) = want else {
+        return None
+    }
+    while list.len(data) != 0 && list.len(data) < 300 {
+        let again = clone(data)
+        list.extend(mut data, again)
+    }
+    let base = list.len(data)
+    list.extend(mut data, text)
+    let (re, _, backtracks) = byte_programs(decoded(fields[1]), flags, charset, true)
+    let Ok(b) = backtracks else {
+        return Some(string.from("refused in newline mode"))
+    }
+    let mut c = match re {
+        Some(re) => Some(regex.byte_cache(re)),
+        None => None,
+    }
+    let mut w = regex.backtrack.byte_scratch(b, 1048576)
+    let have = match byte_span(re, mut c, b, mut w, data) {
+        Ok(span) => span,
+        Error(why) => why,
+    }
+    let ends = split(span, "-")
+    let (Ok(start), Ok(end)) = (int.parse::[u64](ends[0]), int.parse::[u64](ends[1])) else {
+        return Some("a bad span \(span)")
+    }
+    if have == "\(base + start)-\(base + end)" {
+        None
+    } else {
+        Some("behind \(base) bytes of lines \(have), wanted \(span)")
+    }
+}
+
+fn check_byte_row(line: String, mut report: Report) {
+    let fields = split(line, "\t")
+    let flags = fields[0]
+    let pattern = decoded(fields[1])
+    let charset: regex.Charset = if string.starts_with(flags, "a") {
+        regex.Ascii
+    } else if string.starts_with(flags, "l") {
+        regex.Latin1
+    } else {
+        regex.Utf8
+    }
+    let pcre = string.contains(flags, "P")
+    report.patterns += 1
+    let (re, refusal, backtracks) = byte_programs(pattern, flags, charset, false)
+    if list.len(fields) == 3 {
+        report.refused += 1
+        let accepted = match backtracks {
+            Ok(_) => true,
+            Error(_) => false,
+        }
+        if accepted || !pcre && "!\(refusal)" != fields[2] {
+            list.push(
+                mut report.failures, "\(line): refused with \(refusal), by backtrack \(!accepted)",
+            )
+        }
+        return
+    }
+    let b = match backtracks {
+        Ok(take b) => b,
+        Error(_) => {
+            list.push(mut report.failures, "\(flags) \(fields[1]): refused by backtrack")
+            return
+        },
+    }
+    // 6 is a back-reference, which only backtrack takes.
+    if refusal != 0 && refusal != 6 {
+        list.push(mut report.failures, "\(flags) \(fields[1]): refused with \(refusal)")
+        return
+    }
+    let mut c = match re {
+        Some(re) => Some(regex.byte_cache(re)),
+        None => None,
+    }
+    let mut w = regex.backtrack.byte_scratch(b, 1048576)
+    let mut i: u64 = 2
+    while i + 1 < list.len(fields) {
+        report.searches += 1
+        let got = if fields[i] == "=" {
+            matched_bytes(re, mut c, b, mut w)
+        } else {
+            byte_span(re, mut c, b, mut w, decoded(fields[i]))
+        }
+        let have = match got {
+            Ok(span) => span,
+            Error(why) => why,
+        }
+        if have != fields[i + 1] {
+            list.push(
+                mut report
+                    .failures, "\(flags) \(fields[1]) on \(fields[i]): \(have), wanted \(fields[i + 1])",
+            )
+        }
+        i += 2
+    }
+    // A Pcre set holds the newline between two lines, and so does \W.
+    if !pcre && !string.contains(fields[1], "\\W") {
+        if let Some(why) = byte_lines_differ(fields, flags, charset) {
+            list.push(mut report.failures, "\(flags) \(fields[1]): \(why)")
+        }
+    }
+}
+
+fn hex(b: u64) -> String {
+    let digits = "0123456789abcdef"
+    "\(string.slice(digits, b / 16, b / 16 + 1))\(string.slice(digits, b % 16, b % 16 + 1))"
+}
+
+fn matched_bytes(
+    re: Option[regex.ByteRegex],
+    mut c: Option[regex.Cache],
+    b: regex.backtrack.ByteRegex,
+    mut w: regex.backtrack.Scratch,
+) -> Result[String, String] {
+    let mut out = string.new()
+    let mut first: Option[u64] = None
+    let mut at: u64 = 1
+    while at <= 256 {
+        let mut hit = false
+        if at < 256 && at != 10 {
+            let byte: u8 = int.narrow(at)
+            hit = byte_span(re, mut c, b, mut w, [byte])? != "-"
+        }
+        if hit && first == None {
+            first = Some(at)
+        }
+        if let Some(from) = first && !hit {
+            if string.byte_len(out) != 0 {
+                string.push(mut out, ",")
+            }
+            string.push(mut out, hex(from))
+            if from + 1 != at {
+                string.push(mut out, "-\(hex(at - 1))")
+            }
+            first = None
+        }
+        at += 1
+    }
+    if string.byte_len(out) == 0 {
+        string.push(mut out, "-")
+    }
+    Ok(out)
+}
+
+pub fn check_bytes(log: String) -> Report {
+    let mut report = Report(patterns: 0, searches: 0, refused: 0, failures: list.new())
+    let mut at: u64 = 0
+    while let Some((line, following)) = string.next_line(log, at) {
+        at = following
+        if list.len(report.failures) >= KEPT_FAILURES {
+            break
+        }
+        check_byte_row(line, mut report)
     }
     report
 }

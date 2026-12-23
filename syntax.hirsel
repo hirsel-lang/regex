@@ -95,6 +95,13 @@ const FLAG_BITS: u64 = 127
 // Set through a POSIX pattern: its classes, `.` and word assertions are the C library's.
 const POSIX: u64 = 128
 
+// Set through a byte pattern: a character is a byte, and letters are those of ISO-8859-1.
+pkg const LATIN1: u64 = 256
+
+// What a byte that is no part of a UTF-8 scalar, or any byte from 0x80 on in a byte pattern, is
+// in the arena: this and its value.
+pkg const RAW: u64 = 0x110000
+
 pkg const UNBOUNDED: u64 = 4294967296
 
 // first/successor link the contents of one arm; more links arms of a group or
@@ -129,6 +136,16 @@ pub type Options: key {
     newline: bool
 }
 
+/// What a character is to a byte pattern, and so to every search with it.
+pub type Charset: key =
+/// A UTF-8 scalar. In POSIX syntax a byte of the pattern that is no part of one matches that
+/// byte anywhere, inside a character too, and nothing where a bracket holds it.
+    Utf8
+    /// A byte. The classes and the case of letters are those of ASCII.
+    | Ascii
+    /// A byte. The classes and the case of letters are those of ISO-8859-1.
+    | Latin1
+
 pkg type Parser {
     ast: List[Node],
     names: List[u32],
@@ -139,7 +156,10 @@ pkg type Parser {
     free_space: bool,
     scope: u64,
     arm: u64,
-    tail: u64
+    tail: u64,
+    // Whether the pattern holds a byte that is no part of a UTF-8 scalar.
+    stray: bool,
+    charset: Charset
 }
 
 pkg fn node(kind: NodeKind, at: u64, end: u64, a: u64, b: u64) -> Node {
@@ -218,8 +238,7 @@ fn skip(s: String, mut p: Parser) {
     p.at = advance_space(s, p.at, p.free_space)
 }
 
-pkg cold fn parser(s: String) -> Result[Parser, Error] {
-    let width = string.byte_len(s)
+pkg cold fn parser(width: u64) -> Result[Parser, Error] {
     let mut arena: List[Node] = list.with_capacity(width + 1)
     let _ = insert(mut arena, node(Root, 0, 0, 0, 0))?
     Ok(Parser(
@@ -233,6 +252,8 @@ pkg cold fn parser(s: String) -> Result[Parser, Error] {
         scope: 0,
         arm: 0,
         tail: 0,
+        stray: false,
+        charset: Utf8,
     ))
 }
 
@@ -245,7 +266,7 @@ pkg fn next_arm(mut p: Parser) -> Result[(), Error] {
 }
 
 cold fn ast(s: String) -> Result[Parser, Error] {
-    let mut p = parser(s)?
+    let mut p = parser(string.byte_len(s))?
     loop {
         skip(s, mut p)
         if p.at == p.width {
@@ -1113,35 +1134,35 @@ fn set_item(s: String, mut p: Parser, opening: u64) -> Result[Node, Error] {
 }
 
 // The class an Ascii node names in its a field.
-const CLASS_ALNUM: u64 = 1
+pkg const CLASS_ALNUM: u64 = 1
 
-const CLASS_ALPHA: u64 = 2
+pkg const CLASS_ALPHA: u64 = 2
 
-const CLASS_ASCII: u64 = 3
+pkg const CLASS_ASCII: u64 = 3
 
-const CLASS_BLANK: u64 = 4
+pkg const CLASS_BLANK: u64 = 4
 
-const CLASS_CNTRL: u64 = 5
+pkg const CLASS_CNTRL: u64 = 5
 
-const CLASS_DIGIT: u64 = 6
+pkg const CLASS_DIGIT: u64 = 6
 
-const CLASS_GRAPH: u64 = 7
+pkg const CLASS_GRAPH: u64 = 7
 
-const CLASS_LOWER: u64 = 8
+pkg const CLASS_LOWER: u64 = 8
 
-const CLASS_PRINT: u64 = 9
+pkg const CLASS_PRINT: u64 = 9
 
-const CLASS_PUNCT: u64 = 10
+pkg const CLASS_PUNCT: u64 = 10
 
-const CLASS_SPACE: u64 = 11
+pkg const CLASS_SPACE: u64 = 11
 
-const CLASS_UPPER: u64 = 12
+pkg const CLASS_UPPER: u64 = 12
 
-const CLASS_WORD: u64 = 13
+pkg const CLASS_WORD: u64 = 13
 
-const CLASS_XDIGIT: u64 = 14
+pkg const CLASS_XDIGIT: u64 = 14
 
-fn class_kind(name: String) -> u64 {
+pkg fn class_kind(name: String) -> u64 {
     match name {
         "alnum" => CLASS_ALNUM,
         "alpha" => CLASS_ALPHA,

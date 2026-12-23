@@ -47,6 +47,13 @@ pub opaque type Regex: shareable + send {
     captures: u64,
     longest: bool,
     scan: Option[regex.Regex],
+    // A match may begin and end at any byte.
+    anywhere: bool,
+}
+
+/// A pattern that `new_bytes` compiled.
+pub opaque type ByteRegex: shareable + send {
+    regex: Regex,
 }
 
 pub opaque type Scratch: send {
@@ -111,31 +118,93 @@ const REACH: u64 = 4
 /// Reads and compiles a pattern.
 pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
     if options.syntax == Pcre {
-        let Tree(
-            nodes: take nodes,
-            ranges: take ranges,
-            names: take names,
-            captures,
-        ) = pcre(pattern, options)?
-        let mut nodes = take nodes
-        let mut ranges = take ranges
-        merge_arms(mut nodes, mut ranges)
-        let lead = lead_of(nodes, ranges)
-        let scan = if lead.whole {
-            None
-        } else {
-            scanner(nodes, ranges)
-        }
-        let program = build(take nodes, take ranges, captures, false, lead)?
-        return Ok(Regex(
-            owner: unique.new(),
-            program: take program,
-            names: take names,
-            captures,
-            longest: false,
-            scan: take scan,
-        ))
+        return pcre_regex(pattern, options, regex.Utf8)
     }
+    posix_regex(string.as_bytes(pattern), options, regex.Utf8)
+}
+
+/// Reads and compiles a pattern of bytes. An error's offset counts bytes of the pattern. With
+/// `Utf8` a stray byte in the pattern is an error in Pcre syntax; in the POSIX syntaxes it is one
+/// where `regex.new_bytes` refuses it.
+///
+/// In Pcre syntax `Latin1` also counts the ISO-8859-1 letters as such in `\w`, `\b`, the named
+/// classes and case; `\p` always has the Unicode properties of the character with the byte's
+/// value.
+pub fn new_bytes(
+    pattern: Bytes,
+    options: Options,
+    charset: regex.Charset,
+) -> Result[ByteRegex, Error] {
+    if options.syntax != Pcre {
+        let compiled = posix_regex(pattern, options, charset)?
+        return Ok(ByteRegex(regex: take compiled))
+    }
+    if charset == regex.Utf8 {
+        let text = whole_text(pattern)?
+        let compiled = pcre_regex(text, options, charset)?
+        return Ok(ByteRegex(regex: take compiled))
+    }
+    let mut text = string.new()
+    for b in pattern {
+        string.push_char(mut text, regex.latin1(b))
+    }
+    match pcre_regex(text, options, charset) {
+        Ok(take compiled) => Ok(ByteRegex(regex: take compiled)),
+        Error(Pattern(at, kind)) => {
+            let mut wide: u64 = 0
+            for b in list.slice(string.as_bytes(text), 0, at) {
+                if b & 0xC0 == 0x80 {
+                    wide += 1
+                }
+            }
+            Error(Pattern(at: at - wide, kind))
+        },
+        Error(e) => Error(e),
+    }
+}
+
+fn whole_text(pattern: Bytes) -> Result[String, Error] {
+    let mut text = string.new()
+    let mut at: u64 = 0
+    while at < list.len(pattern) {
+        let Some((c, end)) = regex.scalar_at(pattern, at) else {
+            return Error(Pattern(at, kind: Invalid))
+        }
+        string.push_char(mut text, c)
+        at = end
+    }
+    Ok(take text)
+}
+
+fn pcre_regex(pattern: String, options: Options, charset: regex.Charset) -> Result[Regex, Error] {
+    let Tree(
+        nodes: take nodes,
+        ranges: take ranges,
+        names: take names,
+        captures,
+    ) = pcre(pattern, options, charset)?
+    let mut nodes = take nodes
+    let mut ranges = take ranges
+    merge_arms(mut nodes, mut ranges, charset)
+    let lead = lead_of(nodes, ranges)
+    let scan = if lead.whole {
+        None
+    } else {
+        scanner(nodes, ranges, charset)
+    }
+    let program = build(take nodes, take ranges, captures, false, lead, charset)?
+    Ok(Regex(
+        owner: unique.new(),
+        program: take program,
+        names: take names,
+        captures,
+        longest: false,
+        scan: take scan,
+        anywhere: charset != regex.Utf8,
+    ))
+}
+
+fn posix_regex(pattern: Bytes, options: Options, charset: regex.Charset) -> Result[Regex, Error] {
     let shared = regex.Options(
         syntax: if options.syntax == Basic {
             regex.Basic
@@ -149,8 +218,9 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
     let regex.Hir(
         nodes: take nodes,
         ranges: take ranges,
+        anywhere,
         ..,
-    ) = match regex.posix_hir(pattern, shared) {
+    ) = match regex.posix_hir(pattern, shared, charset, true) {
         Ok(take h) => h,
         Error(regex.TooBig(n)) => return Error(TooBig(n)),
         Error(regex.Syntax(e)) => {
@@ -170,9 +240,9 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
     }
     let mut nodes = take nodes
     let mut ranges = take ranges
-    merge_arms(mut nodes, mut ranges)
+    merge_arms(mut nodes, mut ranges, charset)
     let lead = lead_of(nodes, ranges)
-    let program = build(take nodes, take ranges, captures, true, lead)?
+    let program = build(take nodes, take ranges, captures, true, lead, charset)?
     Ok(Regex(
         owner: unique.new(),
         program: take program,
@@ -180,6 +250,7 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
         captures,
         longest: true,
         scan: None,
+        anywhere,
     ))
 }
 
@@ -242,6 +313,11 @@ pub fn scratch(re: Regex, budget: u64) -> Scratch {
     w
 }
 
+/// Makes the scratch for searches with `re`, as `scratch` does.
+pub fn byte_scratch(re: ByteRegex, budget: u64) -> Scratch {
+    scratch(re.regex, budget)
+}
+
 /// The number of groups, with group 0 for the whole match.
 pub fn group_len(re: Regex) -> u64 {
     re.captures + 1
@@ -266,6 +342,13 @@ pub fn group(w: Scratch, i: u64) -> Option[regex.Match] {
 /// Valid only after a search.
 pub fn steps_left(w: Scratch) -> u64 {
     w.budget
+}
+
+/// Searches as `find` does. With `regex.Ascii` and `regex.Latin1` a character is one byte, so
+/// any byte can match, and a match may begin and end at any byte. The same holds for a POSIX
+/// pattern with a stray byte.
+pub fn byte_find(re: ByteRegex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outcome {
+    find(re.regex, mut w, data, at, steps)
 }
 
 /// Finds the first match that starts at or after `at`, in at most `steps` steps. `at` may be
@@ -351,6 +434,7 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
         let between = from != at
             && from < width
             && (data[from] & 192) == 128
+            && !re.anywhere
             && (!re.longest || regex.inside_scalar(data, from))
         if between {
             failed += 1
@@ -601,7 +685,7 @@ fn run_start(p: Program, set: Set, data: Bytes, least: u64, end: u64) -> u64 {
             pos -= 1
         } else {
             let mut first = pos - 1
-            while first > least && regex.continues(data, first) {
+            while first > least && regex.continues(data, first) && p.charset == regex.Utf8 {
                 first -= 1
             }
             if first + member(p, set, data, first) != pos {
@@ -769,10 +853,15 @@ fn member(p: Program, set: Set, data: Bytes, at: u64) -> u64 {
         }
         return word & 1
     }
-    let Some((c, end)) = regex.scalar_at(data, at) else {
-        return 0
+    let mut x: u32 = int.narrow(regex.RAW + int.widen(lead))
+    let mut width: u64 = 1
+    if p.charset == regex.Utf8 {
+        let Some((c, end)) = regex.scalar_at(data, at) else {
+            return 0
+        }
+        x = char.to_u32(c)
+        width = end - at
     }
-    let x = char.to_u32(c)
     let mut lo = set.lo
     let mut hi = set.hi
     while lo < hi {
@@ -782,10 +871,19 @@ fn member(p: Program, set: Set, data: Bytes, at: u64) -> u64 {
         } else if x < p.ranges[2 * mid] {
             hi = mid
         } else {
-            return end - at
+            return width
         }
     }
     0
+}
+
+// Where the character that ends at `at` begins.
+fn step_back(p: Program, data: Bytes, at: u64) -> u64 {
+    let mut pos = at - 1
+    while regex.continues(data, pos) && p.charset == regex.Utf8 {
+        pos -= 1
+    }
+    pos
 }
 
 type End: key = Matched | Failed | OutOfSteps | OutOfMemory
@@ -902,7 +1000,7 @@ fn ascii_word(c: u8) -> bool {
     word & 1 != 0
 }
 
-fn holds(code: u64, data: Bytes, at: u64, pos: u64) -> bool {
+fn holds(charset: regex.Charset, code: u64, data: Bytes, at: u64, pos: u64) -> bool {
     let width = list.len(data)
     if code == TEXT_START {
         return pos == 0
@@ -924,6 +1022,11 @@ fn holds(code: u64, data: Bytes, at: u64, pos: u64) -> bool {
     }
     if pos != 0 && pos != width && (data[pos - 1] | data[pos]) < 128 {
         return (ascii_word(data[pos - 1]) != ascii_word(data[pos])) == (code == BOUNDARY)
+    }
+    if charset != regex.Utf8 {
+        let before = pos != 0 && regex.word_byte(data[pos - 1], charset)
+        let after = pos != width && regex.word_byte(data[pos], charset)
+        return (before != after) == (code == BOUNDARY)
     }
     let mut stray = pos != 0 && pos != width
     let before = match regex.scalar_before(data, pos) {
@@ -959,11 +1062,39 @@ fn least_letter(mut w: Scratch, c: char) -> u64 {
     least
 }
 
-fn same_letter(mut w: Scratch, a: char, b: char) -> bool {
-    if a == b {
+// The character at `at` and the offset after it; a byte is the character of its value.
+fn character_at(p: Program, data: Bytes, at: u64) -> Option[(char, u64)] {
+    if p.charset == regex.Utf8 {
+        return regex.scalar_at(data, at)
+    }
+    if at < list.len(data) {
+        Some((regex.latin1(data[at]), at + 1))
+    } else {
+        None
+    }
+}
+
+fn ends_character(p: Program, data: Bytes, at: u64) -> bool {
+    if p.charset != regex.Utf8 {
         return true
     }
-    if char.to_u32(a) < 128 && char.to_u32(b) < 128 {
+    match regex.scalar_before(data, at) {
+        Some((_, end)) => end == at,
+        None => false,
+    }
+}
+
+fn small_letter(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+// Whether two different characters are one letter in either case.
+fn same_letter(charset: regex.Charset, mut w: Scratch, a: char, b: char) -> bool {
+    if charset == regex.Ascii || (char.to_u32(a) < 128 && char.to_u32(b) < 128) {
         return char.to_ascii_lower(a) == char.to_ascii_lower(b)
     }
     least_letter(mut w, a) == least_letter(mut w, b)
@@ -1015,7 +1146,7 @@ fn literal_only(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64) -> 
         let pos = begin + c.at
         let code: u64 = int.widen(c.inst.a)
         let held = if c.inst.op == Check {
-            holds(code, data, at, pos)
+            holds(re.program.charset, code, data, at, pos)
         } else if c.inst.op == LookText {
             looks(c.inst, data, pos)
         } else {
@@ -1184,10 +1315,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                 pc += 1
             },
             GroupLast => {
-                let mut opened = pos - 1
-                while regex.continues(data, opened) {
-                    opened -= 1
-                }
+                let opened = step_back(re.program, data, pos)
                 room = put_register(mut w, mut top, a, opened)
                     && put_register(mut w, mut top, a + 1, pos)
                 pc += 1
@@ -1197,7 +1325,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                 pc += 1
             },
             Check => {
-                stuck = !holds(a, data, at, pos)
+                stuck = !holds(re.program.charset, a, data, at, pos)
                 pc += 1
             },
             PosixCheck => {
@@ -1231,15 +1359,38 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                         return OutOfSteps
                     }
                     budget -= 1
-                    let Some((x, after_x)) = regex.scalar_at(data, i) else {
+                    if pos < list.len(data) && (data[i] | data[pos]) < 128 {
+                        if small_letter(data[i]) != small_letter(data[pos]) {
+                            stuck = true
+                            break
+                        }
+                        i += 1
+                        pos += 1
+                        continue
+                    }
+                    let whole = match character_at(re.program, data, i) {
+                        Some((x, after_x)) => if after_x <= end {
+                            Some((x, after_x))
+                        } else {
+                            None
+                        },
+                        None => None,
+                    }
+                    let Some((x, after_x)) = whole else {
+                        // The group holds a byte that is no part of a character.
+                        if pos == list.len(data) || data[pos] != data[i] {
+                            stuck = true
+                            break
+                        }
+                        i += 1
+                        pos += 1
+                        continue
+                    }
+                    let Some((y, after_y)) = character_at(re.program, data, pos) else {
                         stuck = true
                         break
                     }
-                    let Some((y, after_y)) = regex.scalar_at(data, pos) else {
-                        stuck = true
-                        break
-                    }
-                    if !same_letter(mut w, x, y) {
+                    if x != y && !same_letter(re.program.charset, mut w, x, y) {
                         stuck = true
                         break
                     }
@@ -1300,20 +1451,14 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             StepBack => {
                 let mut back: u64 = 0
                 while back < b {
-                    let Some((_, end)) = regex.scalar_before(data, pos) else {
-                        break
-                    }
-                    if end != pos {
+                    if pos == 0 || !ends_character(re.program, data, pos) {
                         break
                     }
                     if budget == 0 {
                         return OutOfSteps
                     }
                     budget -= 1
-                    pos -= 1
-                    while regex.continues(data, pos) {
-                        pos -= 1
-                    }
+                    pos = step_back(re.program, data, pos)
                     back += 1
                 }
                 if back < a {
@@ -1458,10 +1603,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     }
                 }
                 loop {
-                    pos -= 1
-                    while regex.continues(data, pos) {
-                        pos -= 1
-                    }
+                    pos = step_back(re.program, data, pos)
                     if pos == least || peek == 0 || int.widen::[u8, u32](data[pos]) == peek & 0xFF {
                         break
                     }
@@ -1510,7 +1652,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             } else {
                 let left = (head >> 32) - 1
                 // A stray byte may follow the place the look-behind began.
-                if let Some((_, end)) = regex.scalar_at(data, pos) {
+                if let Some((_, end)) = character_at(re.program, data, pos) {
                     pos = end
                 }
                 if left != 0 {

@@ -8,6 +8,14 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.6.0
+
+- `new_bytes(pattern, options, charset)` compiles a POSIX pattern of bytes for `Ascii` (`LC_ALL=C`),
+  `Latin1` (ISO-8859-1) or `Utf8`, and `byte_find` searches with it. `backtrack.new_bytes` does the
+  same for `Pcre`, `Basic` and `Extended`. See [Patterns of bytes](#patterns-of-bytes).
+- With `ignore_case`, a POSIX range that begins between `A` and `Z` no longer holds every small letter:
+  `[Z-~]` matches `z` and not `m`, as in the C library.
+
 ## Changes in 2.5.3
 
 - `backtrack` searches look 128 bytes at a time for the two rarest of the first bytes a match can
@@ -187,6 +195,26 @@ any offset up to the length, and an empty match may stand at any offset, inside 
 too: to step past one, search again from the next byte, or from the next character if your
 caller must not split them.
 
+### Patterns of bytes
+
+Under `LC_ALL=C` or in an ISO-8859-1 locale, `grep` takes one byte for one character. `new_bytes`
+compiles a pattern for such a text, or a pattern that is not UTF-8 itself:
+
+```hirsel
+let re = regex.new_bytes(b"caf[\xE8\xE9]", options, Latin1)?
+let mut cache = regex.byte_cache(re)
+let hit = regex.byte_find(re, mut cache, line, 0)
+```
+
+- **`Ascii`**: letters, digits and the other classes are those of ASCII, and only ASCII letters have
+  two cases. `.`, `[^a]` and ranges take every byte.
+- **`Latin1`**: as `Ascii`, with the letters, cases, punctuation and controls of ISO-8859-1.
+- **`Utf8`**: a character is a scalar, as in `new_with`. A stray byte in the pattern matches that
+  byte, inside a character too.
+
+The result is a `ByteRegex`, which only the `byte_` functions take: its matches can end inside a
+character, so none of them can cut a `String`. For patterns in the crate's syntax, use `new`.
+
 ## Look-around and back-references
 
 `regex.backtrack` tries one way after another, as PCRE2 does, so a pattern can take
@@ -265,7 +293,7 @@ that the Unicode classes from `hirsel.ai/unicode` agree with `std.char` on every
 [`tools/diff_fuzz.rs`](tools/README.md) compares the package with the crate on random
 patterns and haystacks, and `find_bytes` with `regex::bytes` from every offset of random
 bytes. `posix_cases.hirsel` holds the GNU C library's answers for POSIX
-patterns, and [`tools/posix`](tools/README.md) compares random ones.
+patterns and `git grep`'s for patterns of bytes, and [`tools/posix`](tools/README.md) compares random ones.
 `pcre_cases.hirsel` holds `pcre2test`'s answers for `backtrack`, and [`tools/pcre`](tools/README.md)
 compares random patterns with look-around, references and nested groups.
 [`bench/`](bench/README.md) times eight workloads.

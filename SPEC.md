@@ -66,6 +66,19 @@ pub fn split(re: Regex, mut c: Cache, s: String) -> List[String]
 pub fn unicode_property_message(pattern: String, error: SyntaxError) -> Option[String]
 ```
 
+A pattern of bytes has a type of its own:
+
+```hirsel
+pub opaque type ByteRegex: shareable + send
+pub type Charset: key = Utf8 | Ascii | Latin1
+pub fn new_bytes(pattern: Bytes, options: Options, charset: Charset) -> Result[ByteRegex, Error]
+pub fn byte_cache(re: ByteRegex) -> Cache
+pub fn byte_cache_size(re: ByteRegex) -> u64
+pub fn byte_find(re: ByteRegex, mut c: Cache, data: Bytes, at: u64) -> Option[Match]
+```
+
+It has the size limits, bounds and charges of a `Regex`, and `byte_cache` and `byte_cache_size` are `cache` and `cache_bytes` for it. RE-2 says what it matches.
+
 `new(p)` is `new_with(p, Options(syntax: Perl, longest: false, ignore_case: false, newline: false))`. The options:
 
 - `syntax` is the pattern language (RE-2): `Perl` is the crate's, `Basic` and `Extended` are the two of POSIX.
@@ -141,7 +154,7 @@ fn property() -> Result[regex.Regex, regex.Error] {
 - **`Basic`:** `\(..\)`, `\{n,m\}`, `\|`, `\+` and `\?` are operators, and the same characters without the backslash are literal. `^` is an assertion only where a branch or group starts, and `$` only where one ends. A `*` with nothing before it is a literal.
 - **`Extended`:** `(..)`, `{n,m}`, `|`, `+` and `?` are operators. `^` and `$` are always assertions. An operator with nothing before it is `RepetitionMissing`, and a `)` that closes nothing is a literal.
 - **Counts:** `{n}`, `{n,}`, `{,m}` and `{n,m}`, up to 32,767. A larger count is `DecimalInvalid`, and a `{` that does not hold a count is refused.
-- **Brackets:** a `]` that comes first is a literal, a backslash is a literal, and `[:name:]` takes the twelve POSIX names. The classes are Unicode's, with the C library's choices: `[:digit:]` and `[:xdigit:]` are ASCII, other decimal digits are letters, and a no-break space is punctuation. With `ignore_case`, range ends compare in upper case, so `[A-z]` holds letters alone.
+- **Brackets:** a `]` that comes first is a literal, a backslash is a literal, and `[:name:]` takes the twelve POSIX names. The classes are Unicode's, with the C library's choices: `[:digit:]` and `[:xdigit:]` are ASCII, other decimal digits are letters, and a no-break space is punctuation. With `ignore_case`, a range compares in upper case, so `[A-z]` holds letters alone, and `[Z-~]` holds `z` and no other small letter.
 - **Refused by name:** back-references (`UnsupportedBackreference`), and `[.x.]` or `[=x=]` around more than one character or none (`UnsupportedCollation`). Around one character they mean that character: no locale's collation table is consulted.
 
 These answers differ from the C library's on purpose:
@@ -156,6 +169,12 @@ These answers differ from the C library's on purpose:
 | `ignore_case` for `ı`, `ß` and `ẞ`, `θ` and `ϴ`, and the like | Unicode simple case folding | The C library's upper and lower case tables |
 | `\b`, `\<` or `\>` beside a byte that is not UTF-8 | The byte is not a word scalar | Not found |
 | A pattern with several mistakes | The first one by position | Sometimes a later one |
+
+**Patterns of bytes.** `new_bytes` reads the two POSIX grammars. `Perl` syntax is refused with `UnicodeNotAllowed`. Offsets in errors count bytes of the pattern.
+
+- **`Ascii` and `Latin1`:** every byte is one character, in the pattern and in the text, so a match may start and end anywhere. `.`, negated brackets and ranges take bytes from `\x80` up. Under `Ascii` no class holds such a byte and it has no other case. Under `Latin1` the classes and the cases are those of ISO-8859-1: `[:alpha:]` and `\w` hold `\xaa`, `\xb5`, `\xba` and `\xc0` to `\xff` but `\xd7` and `\xf7`, `[:cntrl:]` holds `\x80` to `\x9f`, `[:punct:]` the rest, and `[:space:]` and `[:blank:]` hold none. `\xb5`, `\xdf` and `\xff` have one case.
+- **`Utf8`:** a pattern that is UTF-8 means what it means to `new_with`. In any other pattern a byte that belongs to no scalar matches that byte wherever it stands, inside a scalar too, and `.` and brackets still take whole scalars. In a bracket such a byte matches nothing. As the end of a range it stands for the scalar with its value, and is refused with `UnsupportedCollation` when the other end is a scalar above U+007F.
+- With `ignore_case`, `Utf8` refuses with `InvalidUtf8` a stray byte from `\x80` to `\xbf` outside a bracket and any as the end of a range. The C library gives those other answers than without `ignore_case`.
 
 **Compared with Perl.** These Perl constructs have no counterpart in `Perl` syntax or mean something else there:
 
@@ -335,6 +354,10 @@ The module `regex.backtrack` is a second engine with its own `Regex` and its own
   - A look-behind needs a greatest length, and one of varying length may reach back at most 255 characters. Otherwise the pattern is refused as `UnboundedLookBehind`. The longest reach is tried first.
   - `Unsupported` are recursion, subroutine calls, conditionals, `(?|`, callouts, verbs and options in `(*..)`, `(?[`, `\X`, `\C`, `[[:<:]]`, collating elements, the flags `J a r`, a bare script name in `\p` (write `sc:Greek`), and groups nested more than 250 deep.
 - **`Basic` and `Extended` syntax** are read as `new_with` reads them, with `\1` to `\9` added. A reference in `Extended` is a GNU extension. It must name a group that has closed before it, and a group of an earlier alternative cannot be named in a later one; anything else is `UnknownGroup`. The match is the longest of the leftmost ones, whichever alternative comes first.
+- **Patterns of bytes.** `new_bytes(pattern: Bytes, options: Options, charset: regex.Charset)` returns this module's `ByteRegex`, for `byte_scratch(re, budget)` and `byte_find(re, mut w, data, at, steps)`, which are `scratch` and `find` for it. In POSIX syntax it reads what `regex.new_bytes` reads (RE-2). In `Pcre` syntax:
+  - `Ascii` and `Latin1` are PCRE2 without UTF mode: a character is a byte, and `\x{100}`, `\400` and `\N{U+41}` are refused. `Ascii` has PCRE2's built-in tables, and `Latin1` those PCRE2 makes in an ISO-8859-1 locale, for classes, `\w`, `\b` and cases. `git grep -P` uses the locale's tables only with `-i` and a byte from `\x80` up in the pattern.
+  - Whatever the tables, `\h` holds `\xa0`, `\v` and `\R` hold `\x85`, and `\p{..}` has Unicode's answers for U+0000 to U+00FF.
+  - `Utf8` refuses a pattern that is not UTF-8 with `InvalidUtf8`.
 - **References.** A reference matches what its group matched last, scalar by scalar under `ignore_case`. A reference to a group that has not taken part never matches.
 - **Repeats.** An iteration that matches nothing ends an unbounded repeat, so `(a*)*\1` finishes by itself. A counted repeat is a counter and takes no copies of its body. `new` returns `TooBig(10485760)` when the program would exceed `regex.SIZE_LIMIT`.
 - **`find(re, mut w, data, at, steps)`** finds the first match that starts at or after `at`. `data` need not be UTF-8. `at` is any offset up to the length, and one past it fails with `Bounds`. A match starts at `at` itself or at an offset outside every character, and in `Pcre` syntax not before a byte that could continue a character (`\x80` to `\xbf`) even where it stands alone. Look-behind, `\b` and `^` see the text before `at`.

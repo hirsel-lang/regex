@@ -9,6 +9,7 @@
 | Test262 | The 200-deep nested group pattern and its expected groups from `S15.10.2.8_A3_T15` and `_T16` | `laws.hirsel` (`test262_two_hundred_nested_groups`) | tc39/test262 `3bdf15a6e251c469fea90cc613486b84272785a7` | BSD (Test262) |
 | RE2 | The search log that RE2 generates, the exhaustive log run in CI, the global rows of its `Replace` test and the patterns its parser refuses | `re2_search.hirsel`, `go_testdata.hirsel`, `laws.hirsel` (`upstream_replace`), `tools/re2` | google/re2 `f8d59480c652c6ced3de7de5a54f43769c6feb1a` `re2/testing/`; logs from golang/go `203c30e5a71d9c7be4c271af79364a1120c6c541` `src/regexp/testdata/` | BSD-3-Clause (RE2) |
 | Go `regexp` tests | The find-all table and refused patterns | `go_testdata.hirsel` | golang/go `203c30e5a71d9c7be4c271af79364a1120c6c541` `src/regexp/` | BSD-3-Clause (Go) |
+| GNU C library, PCRE2 and Git | Answers recorded by running them (glibc 2.39, PCRE2 10.46, `git grep` 2.53.0) on patterns written for this package. No source or test text is copied. Tests only | `posix_cases.hirsel`, `pcre_cases.hirsel`, `tools/pcre/cases.txt` | [`tools/README.md`](tools/README.md) | None needed |
 
 The Rust `regex` crates are dual-licensed MIT or Apache-2.0; this package uses them under MIT.
 

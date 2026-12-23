@@ -118,7 +118,7 @@ fn sized_atom(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape,
         return Ok(shape(0, 0, true, false))
     }
     if n.kind == Literal {
-        return Ok(shape(char.utf8_len(as_scalar(n.a)), 0, false, true))
+        return Ok(shape(unit_width(n.a), 0, false, true))
     }
     if n.kind == Assert {
         return Ok(shape(1, 0, true, false))
@@ -238,7 +238,12 @@ fn disjoint_literals(xs: List[Node], i: u64, rev: bool) -> bool {
     }
 }
 
-// Sizes a class. An ASCII class is one state. The forward pass builds any other
+// Whether a set that ends in this value matches one byte.
+fn one_byte(last: u32) -> bool {
+    last < 128 || last >= int.narrow(RAW)
+}
+
+// Sizes a class. A class of single bytes is one state. The forward pass builds any other
 // class's automata once and leaves their pool index plus one in the node's first
 // link, where the reverse pass and both emissions find them.
 fn sized_set(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, Error] {
@@ -246,7 +251,7 @@ fn sized_set(mut h: Hir, mut pool: DagPool, i: u64, rev: bool) -> Result[Shape, 
     if n.a == n.b {
         return Ok(shape(1, 0, false, false))
     }
-    if h.ranges[2 * n.b - 1] < 128 {
+    if one_byte(h.ranges[2 * n.b - 1]) {
         return Ok(shape(
             1,
             if n.b - n.a > 1 {
@@ -352,13 +357,18 @@ fn emit_set(mut a: Assembler, h: Hir, n: Node, following: u64) -> u64 {
     if n.a == n.b {
         return emit(mut a, DeadOp, 0, 0, 0)
     }
-    if h.ranges[2 * n.b - 1] < 128 {
+    if one_byte(h.ranges[2 * n.b - 1]) {
         if n.b == n.a + 1 {
-            return emit_byte(mut a, h.ranges[2 * n.a], h.ranges[2 * n.a + 1], following)
+            return emit_byte(
+                mut a,
+                h.ranges[2 * n.a] & 0xFF,
+                h.ranges[2 * n.a + 1] & 0xFF,
+                following,
+            )
         }
         let offset = a.edges_used
         for i in n.a .. n.b {
-            emit_edge(mut a, h.ranges[2 * i], h.ranges[2 * i + 1], following)
+            emit_edge(mut a, h.ranges[2 * i] & 0xFF, h.ranges[2 * i + 1] & 0xFF, following)
         }
         return emit(mut a, SparseOp, offset, n.b - n.a, 0)
     }
@@ -410,8 +420,8 @@ fn emit_dag(mut a: Assembler, set: DagSet, following: u64) -> u64 {
     int.widen(a.dag_states[set.len - 1])
 }
 
-fn emit_scalar(mut a: Assembler, ch: char, following: u64) -> u64 {
-    let n = char.utf8_len(ch)
+fn emit_scalar(mut a: Assembler, ch: u64, following: u64) -> u64 {
+    let n = unit_width(ch)
     let mut head = following
     let mut i: u64 = 0
     let rev = a.rev
@@ -421,7 +431,7 @@ fn emit_scalar(mut a: Assembler, ch: char, following: u64) -> u64 {
         } else {
             n - i - 1
         }
-        let octet: u32 = int.widen(char.utf8_byte(ch, p))
+        let octet: u32 = int.widen(unit_byte(ch, p))
         head = emit_byte(mut a, octet, octet, head)
         i += 1
     }
@@ -444,7 +454,7 @@ fn emit_assert(mut a: Assembler, n: Node, following: u64) -> u64 {
         edge_bounds(mut a, 65, 90)
         edge_bounds(mut a, 95, 95)
         edge_bounds(mut a, 97, 122)
-        if (modes & UNICODE) != 0 {
+        if (modes & (UNICODE | LATIN1)) != 0 {
             edge_bounds(mut a, 128, 255)
             a.quit_non_ascii = true
         }
@@ -508,7 +518,7 @@ fn emit_atom(h: Hir, mut a: Assembler, i: u64, following: u64) -> u64 {
         return following
     }
     if n.kind == Literal {
-        return emit_scalar(mut a, as_scalar(n.a), following)
+        return emit_scalar(mut a, n.a, following)
     }
     if n.kind == CharSet {
         return emit_set(mut a, h, n, following)
@@ -700,6 +710,7 @@ cold fn write_names(p: String, h: Hir, i: u64, mut ns: NameTable) {
 
 cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Result[Regex, Error] {
     let mut hir = take input_hir
+    let anywhere = hir.anywhere
     let mut pool = dag_pool()
     let f = sized_alts(mut hir, mut pool, 0, false)?
     let r = sized_alts(mut hir, mut pool, 0, true)?
@@ -815,6 +826,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         has_look,
         quit_non_ascii: quit,
         longest,
+        anywhere,
     ))
 }
 

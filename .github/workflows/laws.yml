@@ -55,6 +55,7 @@ jobs:
         for pid in $pids; do wait "$pid"; done
       required: |
         hirsel.ai/regex@2/pcre_cases/pcre_cases_agree
+        hirsel.ai/regex@2/posix_cases/byte_cases_agree
         hirsel.ai/regex@2/posix_cases/posix_cases_agree
         hirsel.ai/regex@2/re2_search/re2_search_log
         hirsel.ai/regex@2/regex/delimited_nonempty_and_fallback

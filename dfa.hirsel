@@ -123,6 +123,7 @@ type DfaLayout: key {
     anchored: u32,
     reverse: bool,
     longest: bool,
+    anywhere: bool,
 }
 
 fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
@@ -175,6 +176,7 @@ fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
         anchored: int.narrow(re.anchored),
         reverse,
         longest: re.longest && !reverse,
+        anywhere: re.anywhere,
     )
 }
 
@@ -727,7 +729,8 @@ fn dfa_pack(mut work: List[u32], d: DfaLayout, len_out: u64) -> u64 {
 
 // Builds and caches the transition of state over the bytes of class col, of which ch
 // is one. Whether an empty match may be reported is the same for every byte of the class:
-// a forward state stands at a scalar boundary unless ch is a continuation byte.
+// a forward state stands at a scalar boundary unless ch is a continuation byte, and some patterns
+// match at any byte.
 fn dfa_transition(
     program: List[NfaState],
     edges: List[NfaEdge],
@@ -748,7 +751,7 @@ fn dfa_transition(
     let behind = work[key + 1] & DFA_CONTEXT
     let packed = (work[key + 1] & DFA_PACKED) != 0
     let ahead = dfa_beside(d, ch)
-    let at_boundary = d.reverse || (ch & 0xC0) != 0x80
+    let at_boundary = d.reverse || d.anywhere || (ch & 0xC0) != 0x80
     let (left, right) = if d.reverse {
         (ahead, behind)
     } else {

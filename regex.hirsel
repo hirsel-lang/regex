@@ -25,7 +25,14 @@ pub opaque type Regex: shareable + send {
     can_empty: bool,
     has_look: bool,
     quit_non_ascii: bool,
-    longest: bool
+    longest: bool,
+    // A match may begin and end at any byte.
+    anywhere: bool
+}
+
+/// A pattern that `new_bytes` compiled. Its searches take bytes that need not be text.
+pub opaque type ByteRegex: shareable + send {
+    regex: Regex
 }
 
 pub opaque type Cache: send {
@@ -323,6 +330,35 @@ pub fn new_with(pattern: String, options: Options) -> Result[Regex, Error] {
     compile_new(pattern, take hir, options.longest)
 }
 
+/// Compiles a pattern of bytes. An error's offset counts bytes of the pattern. `Perl` syntax is
+/// refused. With `Utf8` and `ignore_case` a stray continuation byte, or a stray byte that ends a
+/// range, is refused too.
+pub fn new_bytes(pattern: Bytes, options: Options, charset: Charset) -> Result[ByteRegex, Error] {
+    if options.syntax == Perl {
+        return Error(syntax(0, UnicodeNotAllowed))
+    }
+    let hir = posix_hir(pattern, options, charset, false)?
+    let regex = compile_new("", take hir, options.longest)?
+    Ok(ByteRegex(regex: take regex))
+}
+
+/// Makes the search scratch for `re`, as `cache` does.
+pub fn byte_cache(re: ByteRegex) -> Cache {
+    cache(re.regex)
+}
+
+/// The bytes `byte_cache(re)` allocates.
+pub fn byte_cache_size(re: ByteRegex) -> u64 {
+    cache_bytes(re.regex)
+}
+
+/// The first match at or after `at`, any offset up to the length; past it the call fails with
+/// `Bounds`. With `Ascii` and `Latin1`, and with a stray byte in the pattern, a match may begin
+/// and end at any byte. Otherwise the answer is that of `find_bytes`.
+pub fn byte_find(re: ByteRegex, mut c: Cache, data: Bytes, at: u64) -> Option[Match] {
+    find_bytes(re.regex, mut c, data, at)
+}
+
 fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Option[Match], ()] {
     let f = dfa_layout(re, c, false)
     let r = dfa_layout(re, c, true)
@@ -591,7 +627,7 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
             }
         }
     }
-    if !re.can_empty {
+    if !re.can_empty || re.anywhere {
         return found
     }
     // The search takes no empty match before a continuation byte. Every assertion gives the

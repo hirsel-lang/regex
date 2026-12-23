@@ -97,8 +97,13 @@ fn word_assertion(kind: AssertKind, left: bool, right: bool) -> bool {
     }
 }
 
-fn latin1(b: u8) -> char {
+pkg fn latin1(b: u8) -> char {
     option.unwrap(char.from_u32(int.widen(b)))
+}
+
+/// Whether a byte is a word character to a byte pattern.
+pkg fn word_byte(b: u8, charset: Charset) -> bool {
+    ascii_word(b) || (b >= 128 && charset == Latin1 && mode_word(latin1(b), POSIX))
 }
 
 // Whether an assertion holds at byte offset at of data. Unicode word assertions decode the
@@ -157,6 +162,10 @@ pkg fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
     }
     let mut left = ascii_word(prev)
     let mut right = ascii_word(successor)
+    if (mode & LATIN1) != 0 {
+        left = word_byte(prev, Latin1)
+        right = word_byte(successor, Latin1)
+    }
     if (mode & UNICODE) != 0 {
         let mut left_broken = at != 0
         left = false
@@ -639,7 +648,7 @@ fn pike_run(
         }
         let now_slots = now.offset + 2 * flow.width
         // An empty match must not split a scalar; whatever has consumed bytes never does.
-        let splits = (ch & 0xC0) == 0x80 && inside_scalar(data, pos)
+        let splits = (ch & 0xC0) == 0x80 && !re.anywhere && inside_scalar(data, pos)
         loop {
             while rank < now.ready {
                 if rank == lost {
