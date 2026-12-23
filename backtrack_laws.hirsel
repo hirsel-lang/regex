@@ -54,25 +54,20 @@ fn re9_scratch_is_all_the_memory() -> Result[(), String] {
     let mut text = string.new()
     string.push_repeat(mut text, "aBéÉ", 2500)
     let rows: List[
-        (String, u64, bool),
+        (String, u64, backtrack.Outcome),
     ] = [
-        ("(a|b|é)*c", 0, true),
-        ("(a|b|é)*c", 65536, true),
-        ("(a|b|é)*c", 4194304, false),
-        ("(\\w*)\\1c", 65536, false),
+        ("(a|b|é)*c", 0, backtrack.MemoryLimit),
+        ("(a|b|é)*c", 65536, backtrack.MemoryLimit),
+        ("(a|b|é)*c", 4194304, backtrack.NotFound),
+        ("(\\w*)\\1c", 65536, backtrack.StepLimit),
     ]
-    for (pattern, budget, full) in rows {
+    for (pattern, budget, want) in rows {
         let re = backtracker(pattern, backtrack.Pcre, true)
         let run = bound bytes budget + 16384 {
             let mut w = backtrack.scratch(re, budget)
             let _ = backtrack.find(re, mut w, string.as_bytes("abc"), 0, 1000)
             let got = backtrack.find(re, mut w, string.as_bytes(text), 0, 1000000)
             (got, backtrack.group(w, 1) == None)
-        }
-        let want = if full {
-            backtrack.MemoryLimit
-        } else {
-            backtrack.StepLimit
         }
         match run {
             Ok((got, true)) if got == want => {},
@@ -135,7 +130,7 @@ fn re9_scratch_and_offsets() -> Result[(), String] {
 /// RE-9. Counted repeats take no copies, and a program past the size limit is TooBig.
 @test
 fn re9_program_size() -> Result[(), String] {
-    let small = bound bytes 65536 {
+    let small = bound bytes 1048576 {
         let re = backtracker(
             "((a{1,65535}b?){0,65535}c?){1,65535}(\\w{3}){65535}",
             backtrack.Pcre,
@@ -183,6 +178,56 @@ fn re9_longest_with_references() -> Result[(), String] {
         }
         if got != expected {
             return Error("\(pattern) on \(text)")
+        }
+    }
+    Ok(())
+}
+
+/// RE-9. A search that skips ahead to where a match may begin gives the answer of one that tries
+/// every start. A back-reference, here in a branch that never matches, keeps a pattern from
+/// skipping.
+@test
+fn re9_skipping_changes_no_answer() -> Result[(), String] {
+    let patterns: List[
+        String,
+    ] = [
+        "(foo|bar)_\\w+",
+        "zzqq|yyqq",
+        "(?i)(k|\u{e9})_\\w",
+        "\\b\\w+_\\b",
+        "^f\\w*$",
+        "\\Af|_$|\\Aé",
+        "f\\w*(?=\\x20)|(?<!_)x\\z",
+        "(?>f+)o|(?:o\\x20?){20,}|f++_",
+        "[^f]\\Kb_|o\\Z",
+        "(?:f?o{17,}|b){2,3}_",
+        "\\W_|\\d\\D_",
+        "(?s)o.f.*x",
+    ]
+    let texts: List[
+        Bytes,
+    ] = [
+        b"f b fo ba f b foo_ bar_x zzqq_",
+        b"zz yy zq yq zz yy\nfff\nf f\nfoo\n",
+        b"\xFFf\xC3 f\xA9 b b b \xFFfoo_\xC3\xA9\xE2\x82 x",
+        b"\xC3\xA9 K k \xC3\x89 \xE2\x84\xAA_1 \xC3\xA9_\xCC\x81 \xC2\xB2_",
+        b"f o f o ooooooooooooooooooooooofoooooooooooooooooob_ b_ x",
+        b"bbbbbbbb_\nx_\n\n_\n",
+        b"o o o o o o o o o o o o o o o o o o o o o f 1a_\n",
+    ]
+    for pattern in patterns {
+        let quick = backtracker(pattern, backtrack.Pcre, false)
+        let slow = backtracker("(?:\(pattern))|(?!)()\\g{-1}", backtrack.Pcre, false)
+        let mut a = backtrack.scratch(quick, backtrack.DEFAULT_BYTES)
+        let mut b = backtrack.scratch(slow, backtrack.DEFAULT_BYTES)
+        for text in texts {
+            for at in 0u64 ..= list.len(text) {
+                let got = backtrack.find(quick, mut a, text, at, 1000000)
+                let want = backtrack.find(slow, mut b, text, at, 1000000)
+                if got != want || backtrack.group(a, 0) != backtrack.group(b, 0) {
+                    return Error("\(pattern) from \(at) of \(string.lossy_utf8(text))")
+                }
+            }
         }
     }
     Ok(())

@@ -46,6 +46,7 @@ pub opaque type Regex: shareable + send {
     names: Map[String, u64],
     captures: u64,
     longest: bool,
+    scan: Option[regex.Regex],
 }
 
 pub opaque type Scratch: send {
@@ -65,6 +66,7 @@ pub opaque type Scratch: send {
     letters: List[u64],
     folded: List[u32],
     budget: u64,
+    scan: Option[regex.Cache],
 }
 
 const UNSET: u64 = regex.ABSENT
@@ -76,6 +78,13 @@ const LEAST_FRAMES: u64 = 64
 const LEAST_SEEN: u64 = 16
 
 const LETTERS: u64 = 1024
+
+// The starts that fail before a search asks the scan for the next one.
+const PATIENCE: u64 = 4
+
+// The scan's starts that may fail before a search goes on without it. Each can cost a look at
+// the whole text.
+const TRUST: u64 = 16
 
 // A frame's first word is its kind, 29 bits of program counter and a count.
 const BRANCH: u64 = 0
@@ -97,6 +106,7 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
             names: take names,
             captures,
         ) = pcre(pattern, options)?
+        let scan = scanner(nodes, ranges)
         let program = build(take nodes, take ranges, captures, false)?
         return Ok(Regex(
             owner: unique.new(),
@@ -104,6 +114,7 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
             names: take names,
             captures,
             longest: false,
+            scan: take scan,
         ))
     }
     let shared = regex.Options(
@@ -139,7 +150,14 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
         }
     }
     let program = build(take nodes, take ranges, captures, true)?
-    Ok(Regex(owner: unique.new(), program: take program, names: map.new(), captures, longest: true))
+    Ok(Regex(
+        owner: unique.new(),
+        program: take program,
+        names: map.new(),
+        captures,
+        longest: true,
+        scan: None,
+    ))
 }
 
 fn seen_width(re: Regex) -> u64 {
@@ -157,7 +175,15 @@ pub fn scratch(re: Regex, budget: u64) -> Scratch {
             letters = LETTERS
         }
     }
-    let fixed = registers + spans + letters
+    let mut fixed = registers + spans + letters
+    let mut cache: Option[regex.Cache] = None
+    if let Some(scan) = view re.scan {
+        let size = regex.cache_bytes(scan)
+        if size <= budget / 8 {
+            cache = Some(regex.cache(scan))
+            fixed += size / 8
+        }
+    }
     let room = int.saturating_sub(budget / 8, fixed)
     let mut entries: u64 = 0
     if re.longest {
@@ -183,6 +209,7 @@ pub fn scratch(re: Regex, budget: u64) -> Scratch {
         letters: list.with_capacity(letters),
         folded: list.with_capacity(64),
         budget: 0,
+        scan: take cache,
     )
     list.fill(mut w.registers, registers, UNSET)
     list.fill(mut w.spans, spans, UNSET)
@@ -238,8 +265,21 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
     }
     let start = re.program.start
     let mut from = at
+    let mut failed: u64 = 0
     loop {
-        if !start.any {
+        let mut scanned = false
+        if failed >= PATIENCE && failed < PATIENCE + TRUST {
+            if let Some(scan) = view re.scan {
+                if let Some(mut cache) = w.scan {
+                    let Some(m) = regex.find_bytes(scan, mut cache, data, from) else {
+                        return NotFound
+                    }
+                    from = m.start
+                    scanned = true
+                }
+            }
+        }
+        if !scanned && !start.any {
             let Some(candidate) = next_start(start, data, from) else {
                 return NotFound
             }
@@ -253,7 +293,9 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
                 },
                 OutOfSteps => return StepLimit,
                 OutOfMemory => return MemoryLimit,
-                Failed => {},
+                Failed => {
+                    failed += 1
+                },
             }
             if start.run != 0 {
                 let set = re.program.sets[start.run - 1]

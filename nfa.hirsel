@@ -817,3 +817,11 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         longest,
     ))
 }
+
+/// Compiles a tree for the `backtrack` module, unless it matches the empty text.
+pkg cold fn compile_scan(take hir: Hir) -> Option[Regex] {
+    match compile_new("", take hir, false) {
+        Ok(take re) if !re.can_empty => Some(take re),
+        _ => None,
+    }
+}

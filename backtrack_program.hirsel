@@ -760,3 +760,81 @@ fn leading_run(b: Compiler) -> Option[u64] {
         group = g.first
     }
 }
+
+// The most copies of a node that the scan's pattern may hold.
+const SCAN_COPIES: u64 = 16
+
+// A linear-time pattern that matches wherever this one does, and maybe elsewhere: a search uses
+// it to skip text where no match can begin. None where it would say too little.
+cold fn scanner(nodes: List[regex.Node], ranges: List[u32]) -> Option[regex.Regex] {
+    for n in nodes {
+        if n.kind == regex.Reference {
+            return None
+        }
+    }
+    let mut loose = clone(nodes)
+    loosen(mut loose, 0, SCAN_COPIES)
+    let hir = regex.Hir(nodes: take loose, ranges: clone(ranges), names: list.new())
+    regex.compile_scan(take hir)
+}
+
+fn loosen(mut nodes: List[regex.Node], group: u64, copies: u64) {
+    let mut arm = group
+    loop {
+        let mut i = nodes[arm].first
+        while i != 0 {
+            loosen_node(mut nodes, i, copies)
+            i = nodes[i].successor
+        }
+        arm = nodes[arm].more
+        if arm == 0 {
+            return
+        }
+    }
+}
+
+fn loosen_node(mut nodes: List[regex.Node], i: u64, copies: u64) {
+    let n = nodes[i]
+    match n.kind {
+        regex.Capture | regex.Scoped | regex.Atomic => {
+            nodes[i].kind = regex.Scoped
+            loosen(mut nodes, i, copies)
+        },
+        regex.Repeat => {
+            let most = if n.b == regex.UNBOUNDED {
+                n.a
+            } else {
+                n.b
+            }
+            nodes[i].more = n.more & regex.REPEAT_LAZY
+            if n.b == 0 {
+                nodes[i].kind = regex.Empty
+            } else if most > copies {
+                let least = std.order.min(n.a, copies)
+                nodes[i].a = least
+                nodes[i].b = regex.UNBOUNDED
+                loosen_node(mut nodes, n.first, copies / std.order.max(least, 1))
+            } else {
+                loosen_node(mut nodes, n.first, copies / std.order.max(most, 1))
+            }
+        },
+        regex.Assert if n.a == TEXT_START => {
+            nodes[i].a = regex.START_TEXT
+        },
+        regex.Assert if n.a == TEXT_END => {
+            nodes[i].a = regex.END_TEXT
+        },
+        regex.Assert if n.a == LINE_START => {
+            nodes[i].a = regex.START_LINE
+            nodes[i].b = regex.MULTILINE
+        },
+        regex.Assert if n.a == LINE_END => {
+            nodes[i].a = regex.END_LINE
+            nodes[i].b = regex.MULTILINE
+        },
+        regex.Assert | regex.Look | regex.KeepStart => {
+            nodes[i].kind = regex.Empty
+        },
+        _ => {},
+    }
+}

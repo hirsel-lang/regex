@@ -635,11 +635,11 @@ pkg fn assert_kind(code: u64) -> AssertKind {
 
 pkg const START_LINE: u64 = 1
 
-const END_LINE: u64 = 2
+pkg const END_LINE: u64 = 2
 
 pkg const START_TEXT: u64 = 3
 
-const END_TEXT: u64 = 4
+pkg const END_TEXT: u64 = 4
 
 const WORD: u64 = 5
 

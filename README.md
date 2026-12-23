@@ -8,6 +8,12 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.4.1
+
+A `backtrack` search in `Pcre` syntax skips text where no match can begin, using the linear-time
+engine, unless the pattern has a back-reference. The matches are the same, and some searches that
+ended with `StepLimit` now find their answer.
+
 ## Changes in 2.4.0
 
 `capture_search` and `resume_captures` run one capture search over bytes in pieces, so a caller

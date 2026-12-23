@@ -107,6 +107,7 @@ jobs:
         hirsel.ai/regex@2/regex/re9_program_size
         hirsel.ai/regex@2/regex/re9_scratch_and_offsets
         hirsel.ai/regex@2/regex/re9_scratch_is_all_the_memory
+        hirsel.ai/regex@2/regex/re9_skipping_changes_no_answer
         hirsel.ai/regex@2/regex/re9_steps_bound_the_work
         hirsel.ai/regex@2/regex/regex_corpus_0
         hirsel.ai/regex@2/regex/regex_corpus_1
