@@ -314,3 +314,29 @@ fn huge() -> Result[regex.Regex, regex.Error] {
   regex.new("a{1000}{1000}")   // Error(TooBig(10485760))
 }
 ```
+
+### RE-9: Look-around and back-references
+
+The module `regex.backtrack` is a second engine with its own `Regex` and its own limits. RE-1 to RE-8 describe the rest of the package and do not apply to it, except where this rule says so.
+
+- **Options.** `ignore_case` and `newline` mean what they mean in `regex.Options`. `newline` lets `^` and `$` match at every line. In POSIX syntax `.` and a negated bracket then no longer match a newline. In `Pcre` syntax `.` does not depend on it: `.` matches a newline only under `(?s)`.
+- **`Pcre` syntax** is PCRE2's, in UTF mode with Unicode properties: `\w`, `\d`, `\s`, `\b` and the POSIX classes cover all of Unicode, and case folding is simple Unicode folding. The match is the first in PCRE2's order. It has look-ahead, look-behind, numbered, relative and named references, atomic groups, possessive repeats, `\K`, `\G`, `\Q..\E`, comments and the inline flags `i m s x xx n U`.
+  - A look-behind needs a greatest length, and one of varying length may reach back at most 255 characters. Otherwise the pattern is refused as `UnboundedLookBehind`. The longest reach is tried first.
+  - `Unsupported` are recursion, subroutine calls, conditionals, `(?|`, callouts, verbs and options in `(*..)`, `(?[`, `\X`, `\C`, `[[:<:]]`, collating elements, the flags `J a r`, a bare script name in `\p` (write `sc:Greek`), and groups nested more than 250 deep.
+- **`Basic` and `Extended` syntax** are read as `new_with` reads them, with `\1` to `\9` added. A reference in `Extended` is a GNU extension. It must name a group that has closed before it, and a group of an earlier alternative cannot be named in a later one; anything else is `UnknownGroup`. The match is the longest of the leftmost ones, whichever alternative comes first.
+- **References.** A reference matches what its group matched last, scalar by scalar under `ignore_case`. A reference to a group that has not taken part never matches.
+- **Repeats.** An iteration that matches nothing ends an unbounded repeat, so `(a*)*\1` finishes by itself. A counted repeat is a counter and takes no copies of its body. `new` returns `TooBig(10485760)` when the program would exceed `regex.SIZE_LIMIT`.
+- **`find(re, mut w, data, at, steps)`** finds the first match that starts at or after `at`. `data` need not be UTF-8. `at` is any offset up to the length, and one past it fails with `Bounds`. A match starts at `at` itself or at an offset outside every character. Look-behind, `\b` and `^` see the text before `at`.
+- **Steps.** One step is one instruction, one character of a run, or one byte or folded character compared by a reference. `steps` covers the whole call, over all the starts it tries. Looking for the next byte that can begin a match takes no steps. When the steps run out, `find` returns `StepLimit`. The work of one step has a bound that depends on the pattern alone.
+- **Memory.** `scratch(re, budget)` makes all the memory that searches with `re` use, in `budget` bytes, or in the least the pattern needs if that is more. A search allocates nothing. When the scratch is full, `find` returns `MemoryLimit`.
+- **`group(w, i)`** is group `i` of the last search with `w`. It is `None` when that search did not return `Found`, whatever an earlier one found, and when the group took no part in the match.
+- **A scratch of another regex** fails with `Fail` before anything is searched, as a cache does (RE-1).
+
+**Where `Pcre` differs from PCRE2.** The answers were compared with `pcre2test` 10.46 under `utf,ucp,match_invalid_utf`, without its start and possessive optimizations: with them it misses some matches, such as those of `(e?(b)?+)`.
+
+- PCRE2 decides by where the search began whether an empty match may stand beside a byte that is not UTF-8. Here every offset outside a character may hold one.
+- PCRE2 takes a newline before such a byte for the end of the text, so `^` does not match after it. Here a line starts there.
+- In a search from an offset, PCRE2 forgets the text before the reach of a look-behind, so `(?<=\b..)` matches at 4 in `abcdef`. Here it does not.
+- Some look-behinds that PCRE2 calls unlimited have a bound and are accepted, such as `(?<=(?:a+){0}b)`.
+
+**Where `Basic` and `Extended` differ from glibc.** glibc misses some matches when a reference names a group in a repeat, and lets a group that took no part match as empty. Here the first are found and the second never match.

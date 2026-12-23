@@ -36,6 +36,7 @@ jobs:
         bunzip2 "$RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2"
         ./re2-check --hirsel-dir=logs "$RUNNER_TEMP/re2-logs" -- re2-exhaustive.txt
         hirsel build posix --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
+        hirsel check pcre --frozen --package-store ../vendor
         gcc -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -o "$RUNNER_TEMP/glibc" ../tools/posix/glibc.c
         mkdir -p "$RUNNER_TEMP/posix-logs"
         "$RUNNER_TEMP/glibc" random 2 50000 > "$RUNNER_TEMP/posix-logs/random.txt"
@@ -51,6 +52,7 @@ jobs:
         for seed in 1 2 3 4; do ("$RUNNER_TEMP/diff-fuzz/target/release/diff_fuzz" bytes 5000 "$seed" > "$RUNNER_TEMP/posix-logs/crate$seed.txt" && ./posix-check --hirsel-dir=logs "$RUNNER_TEMP/posix-logs" -- "crate$seed.txt") & pids="$pids $!"; done
         for pid in $pids; do wait "$pid"; done
       required: |
+        hirsel.ai/regex@2/pcre_cases/pcre_cases_agree
         hirsel.ai/regex@2/posix_cases/posix_cases_agree
         hirsel.ai/regex@2/re2_search/re2_search_log
         hirsel.ai/regex@2/regex/delimited_nonempty_and_fallback
@@ -98,6 +100,11 @@ jobs:
         hirsel.ai/regex@2/regex/re8_literal_ninety_thousand
         hirsel.ai/regex@2/regex/re8_scratch_is_capacity
         hirsel.ai/regex@2/regex/re8_utf8_dag_state_ceiling
+        hirsel.ai/regex@2/regex/re9_longest_with_references
+        hirsel.ai/regex@2/regex/re9_program_size
+        hirsel.ai/regex@2/regex/re9_scratch_and_offsets
+        hirsel.ai/regex@2/regex/re9_scratch_is_all_the_memory
+        hirsel.ai/regex@2/regex/re9_steps_bound_the_work
         hirsel.ai/regex@2/regex/regex_corpus_0
         hirsel.ai/regex@2/regex/regex_corpus_1
         hirsel.ai/regex@2/regex/regex_corpus_10
@@ -168,7 +175,7 @@ jobs:
         hirsel.ai/regex@2/regex/upstream_utf8
         hirsel.ai/regex@2/regex/upstream_word_boundary
         hirsel.ai/regex@2/regex/upstream_word_boundary_special
-      floors: '{". --grant Tasks": 114}'
+      floors: '{". --grant Tasks": 120}'
 
   diff-fuzz:
     runs-on: ubuntu-24.04

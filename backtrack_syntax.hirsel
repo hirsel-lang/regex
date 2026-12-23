@@ -1,0 +1,1435 @@
+// The Pcre syntax. The parser writes the arena that `regex.posix_hir` gives for the POSIX
+// syntaxes, already translated: Literal, CharSet, Assert, Reference, Look, Atomic, KeepStart,
+// Repeat and the groups.
+type Tree {
+    nodes: List[regex.Node],
+    ranges: List[u32],
+    names: Map[String, u64],
+    captures: u64,
+}
+
+// Node.a of a Look.
+const AHEAD: u64 = 0
+
+const NOT_AHEAD: u64 = 1
+
+const BEHIND: u64 = 2
+
+const NOT_BEHIND: u64 = 3
+
+// Assertion codes past the ones the regex module has.
+const TEXT_START: u64 = 32
+
+const LINE_START: u64 = 33
+
+const TEXT_END: u64 = 34
+
+const FINAL_END: u64 = 35
+
+const LINE_END: u64 = 36
+
+const SEARCH_START: u64 = 37
+
+const BOUNDARY: u64 = 38
+
+const NOT_BOUNDARY: u64 = 39
+
+const POSSESSIVE: u64 = 2
+
+const NEST_LIMIT: u64 = 250
+
+const PCRE_REPEAT_LIMIT: u64 = 65535
+
+const NAME_LIMIT: u64 = 128
+
+const MAX_SCALAR: u64 = 0x10FFFF
+
+// Flags past the ones the regex module has.
+const NO_CAPTURE: u64 = 512
+
+const SPACED_CLASS: u64 = 1024
+
+const RESETTABLE: u64 = regex.INSENSITIVE
+    | regex.MULTILINE
+    | regex.DOT_ALL
+    | regex.FREE_SPACE
+    | NO_CAPTURE
+    | SPACED_CLASS
+
+// The sets of the escapes, `.` and `\N`; a set and its complement are neighbours.
+const DIGIT: u64 = 0
+
+const SPACE: u64 = 2
+
+const WORD: u64 = 4
+
+const HORIZONTAL: u64 = 6
+
+const VERTICAL: u64 = 8
+
+const NEWLINE: u64 = 10
+
+const EVERY: u64 = 12
+
+type NamedReference {
+    node: u64,
+    name: String,
+}
+
+type Reader {
+    p: regex.Parser,
+    ranges: List[u32],
+    names: Map[String, u64],
+    named: List[NamedReference],
+    // For each open group, its flags before it opened and twice, and whether it is a Look.
+    open: List[u64],
+    looks: u64,
+    flags: u64,
+    quoted: bool,
+    repeatable: bool,
+    known: Inline[u64, 13],
+}
+
+fn invalid(at: u64) -> Error {
+    Pattern(at, kind: Invalid)
+}
+
+fn unsupported(at: u64) -> Error {
+    Pattern(at, kind: Unsupported)
+}
+
+fn starts(s: String, at: u64, text: String) -> bool {
+    regex.starts(s, at, text)
+}
+
+fn put(mut r: Reader, n: regex.Node, repeatable: bool) -> Result[u64, Error] {
+    r.repeatable = repeatable
+    let i = regex.append(mut r.p, n) ?=> |_| TooBig(regex.SIZE_LIMIT)
+    Ok(i)
+}
+
+cold fn pcre(s: String, options: Options) -> Result[Tree, Error] {
+    let p = regex.parser(s) ?=> |_| TooBig(regex.SIZE_LIMIT)
+    let mut flags: u64 = 0
+    if options.ignore_case {
+        flags |= regex.INSENSITIVE
+    }
+    if options.newline {
+        flags |= regex.MULTILINE
+    }
+    let mut r = Reader(
+        p: take p,
+        ranges: list.new(),
+        names: map.new(),
+        named: list.new(),
+        open: list.new(),
+        looks: 0,
+        flags,
+        quoted: false,
+        repeatable: false,
+        known: [0; 13],
+    )
+    while r.p.at < r.p.width {
+        token(s, mut r)?
+    }
+    if r.p.scope != 0 {
+        return Error(invalid(regex.read(r.p.ast, r.p.scope).at))
+    }
+    for pending in r.named {
+        let mut n = regex.read(r.p.ast, pending.node)
+        let Some(group) = map.get(r.names, pending.name) else {
+            return Error(Pattern(at: n.at, kind: UnknownGroup))
+        }
+        n.a = group
+        regex.write(mut r.p.ast, pending.node, n)
+    }
+    for i in 0u64 .. list.len(r.p.ast) {
+        let n = regex.read(r.p.ast, i)
+        if n.kind == regex.Reference && n.a > r.p.captures {
+            return Error(Pattern(at: n.at, kind: UnknownGroup))
+        }
+    }
+    let Reader(p: take p, ranges: take ranges, names: take names, ..) = take r
+    let captures = p.captures
+    let regex.Parser(ast: take nodes, ..) = take p
+    Ok(Tree(nodes: take nodes, ranges: take ranges, names: take names, captures))
+}
+
+fn pattern_space(c: u64) -> bool {
+    c == 0x20
+        || (c >= 9 && c <= 13)
+        || c == 0x85
+        || c == 0x200E
+        || c == 0x200F
+        || c == 0x2028
+        || c == 0x2029
+}
+
+// Skips what free spacing ignores.
+fn skip_space(s: String, mut r: Reader) {
+    if (r.flags & regex.FREE_SPACE) == 0 {
+        return
+    }
+    while r.p.at < r.p.width {
+        let (c, end) = regex.scalar(s, r.p.at)
+        if pattern_space(c) {
+            r.p.at = end
+        } else if c == 0x23 {
+            while r.p.at < r.p.width && regex.byte(s, r.p.at) != b'\n' {
+                r.p.at += 1
+            }
+        } else {
+            return
+        }
+    }
+}
+
+fn token(s: String, mut r: Reader) -> Result[(), Error] {
+    if r.quoted {
+        if starts(s, r.p.at, "\\E") {
+            r.quoted = false
+            r.p.at += 2
+            return Ok(())
+        }
+        return literal(s, mut r)
+    }
+    skip_space(s, mut r)
+    if r.p.at == r.p.width {
+        return Ok(())
+    }
+    let start = r.p.at
+    match regex.byte(s, start) {
+        b'\\' => escape(s, mut r),
+        b'(' => open_group(s, mut r),
+        b')' => close_group(mut r),
+        b'|' => {
+            r.p.at += 1
+            r.repeatable = false
+            regex.next_arm(mut r.p) ?=> |_| TooBig(regex.SIZE_LIMIT)
+            Ok(())
+        },
+        b'[' => class(s, mut r),
+        b'^' => {
+            r.p.at += 1
+            assertion_node(
+                mut r,
+                start,
+                if (r.flags & regex.MULTILINE) != 0 {
+                    LINE_START
+                } else {
+                    TEXT_START
+                },
+            )
+        },
+        b'$' => {
+            r.p.at += 1
+            assertion_node(
+                mut r,
+                start,
+                if (r.flags & regex.MULTILINE) != 0 {
+                    LINE_END
+                } else {
+                    FINAL_END
+                },
+            )
+        },
+        b'.' => {
+            r.p.at += 1
+            known_set(
+                mut r,
+                start,
+                if (r.flags & regex.DOT_ALL) != 0 {
+                    EVERY
+                } else {
+                    NEWLINE + 1
+                },
+            )
+        },
+        b'*' => {
+            r.p.at += 1
+            repeat(s, mut r, start, 0, regex.UNBOUNDED)
+        },
+        b'+' => {
+            r.p.at += 1
+            repeat(s, mut r, start, 1, regex.UNBOUNDED)
+        },
+        b'?' => {
+            r.p.at += 1
+            repeat(s, mut r, start, 0, 1)
+        },
+        b'{' => {
+            let Some(q) = interval(s, start) else {
+                return literal(s, mut r)
+            }
+            if q.lo > PCRE_REPEAT_LIMIT
+                || (q.hi != regex.UNBOUNDED && q.hi > PCRE_REPEAT_LIMIT)
+                || q.hi < q.lo {
+                return Error(invalid(start))
+            }
+            r.p.at = q.end
+            repeat(s, mut r, start, q.lo, q.hi)
+        },
+        _ => literal(s, mut r),
+    }
+}
+
+fn assertion_node(mut r: Reader, start: u64, code: u64) -> Result[(), Error] {
+    let n = regex.node(regex.Assert, start, r.p.at, code, 0)
+    let _ = put(mut r, n, false)?
+    Ok(())
+}
+
+fn literal(s: String, mut r: Reader) -> Result[(), Error] {
+    let start = r.p.at
+    let (c, end) = regex.scalar(s, start)
+    r.p.at = end
+    scalar_node(mut r, start, c)
+}
+
+fn scalar_node(mut r: Reader, start: u64, c: u64) -> Result[(), Error] {
+    let lo = list.len(r.ranges) / 2
+    let mut n = regex.node(regex.Literal, start, r.p.at, c, 0)
+    if (r.flags & regex.INSENSITIVE) != 0 {
+        ucd.add_range(mut r.ranges, int.narrow(c), int.narrow(c))
+        ucd.fold_case_ranges(mut r.ranges, lo, true)
+        let hi = list.len(r.ranges) / 2
+        if hi == lo + 1 && r.ranges[2 * lo] == r.ranges[2 * lo + 1] {
+            list.truncate(mut r.ranges, 2 * lo)
+        } else {
+            n = regex.node(regex.CharSet, start, r.p.at, lo, hi)
+        }
+    }
+    let _ = put(mut r, n, true)?
+    Ok(())
+}
+
+type Interval: key {
+    lo: u64,
+    hi: u64,
+    end: u64
+}
+
+fn blanks(s: String, at: u64) -> u64 {
+    let mut i = at
+    while i < string.byte_len(s) && (regex.byte(s, i) == b' ' || regex.byte(s, i) == b'\t') {
+        i += 1
+    }
+    i
+}
+
+fn number(s: String, at: u64) -> (Option[u64], u64) {
+    let mut i = at
+    let mut n: u64 = 0
+    while i < string.byte_len(s) && int.is_ascii_digit(regex.byte(s, i)) {
+        if n < 0x100000000 {
+            n = 10 * n + int.widen(regex.byte(s, i) - b'0')
+        }
+        i += 1
+    }
+    if i == at {
+        (None, at)
+    } else {
+        (Some(n), i)
+    }
+}
+
+// Skips what may stand between a quantifier and the sign after it.
+fn skip_empty(s: String, mut r: Reader) {
+    loop {
+        skip_space(s, mut r)
+        if starts(s, r.p.at, "\\E") {
+            r.p.at += 2
+        } else if starts(s, r.p.at, "\\Q\\E") {
+            r.p.at += 4
+        } else if starts(s, r.p.at, "(?#") {
+            let Some(close) = string.find(s, r.p.at, ")") else {
+                return
+            }
+            r.p.at = close + 1
+        } else {
+            return
+        }
+    }
+}
+
+// The counted repetition at `at`, or None where the brace is a literal.
+fn interval(s: String, at: u64) -> Option[Interval] {
+    let (low, after) = number(s, blanks(s, at + 1))
+    let mut i = blanks(s, after)
+    let mut hi = option.unwrap_or(low, 0)
+    if starts(s, i, ",") {
+        let (high, end) = number(s, blanks(s, i + 1))
+        if low == None && high == None {
+            return None
+        }
+        hi = option.unwrap_or(high, regex.UNBOUNDED)
+        i = blanks(s, end)
+    } else if low == None {
+        return None
+    }
+    if !starts(s, i, "}") {
+        return None
+    }
+    Some(Interval(lo: option.unwrap_or(low, 0), hi, end: i + 1))
+}
+
+fn repeat(s: String, mut r: Reader, start: u64, lo: u64, hi: u64) -> Result[(), Error] {
+    if !r.repeatable {
+        return Error(invalid(start))
+    }
+    r.repeatable = false
+    skip_empty(s, mut r)
+    let mut mode: u64 = if (r.flags & regex.SWAP_GREED) != 0 {
+        regex.REPEAT_LAZY
+    } else {
+        0
+    }
+    if starts(s, r.p.at, "+") {
+        mode = POSSESSIVE
+        r.p.at += 1
+    } else if starts(s, r.p.at, "?") {
+        mode ^= regex.REPEAT_LAZY
+        r.p.at += 1
+    }
+    let mut low = lo
+    let mut high = hi
+    if regex.read(r.p.ast, r.p.tail).kind == regex.Look {
+        // A repeated assertion holds or not as it does once.
+        if low > 1 {
+            low = 1
+        }
+        if high > 1 {
+            high = 1
+        }
+    }
+    regex.repeat_tail(mut r.p, low, high, false) ?=> |_| TooBig(regex.SIZE_LIMIT)
+    let i = r.p.tail
+    let mut n = regex.read(r.p.ast, i)
+    n.more = mode
+    regex.write(mut r.p.ast, i, n)
+    Ok(())
+}
+
+fn open(mut r: Reader, start: u64, kind: regex.NodeKind, a: u64) -> Result[(), Error] {
+    if list.len(r.open) == NEST_LIMIT {
+        return Error(unsupported(start))
+    }
+    let look = kind == regex.Look
+    list.push(
+        mut r.open,
+        2 * r.flags
+            + if look {
+                1
+            } else {
+                0
+            },
+    )
+    if look {
+        r.looks += 1
+    }
+    let opener = regex.node(kind, start, r.p.at, a, 2 * r.p.arm)
+    let i = put(mut r, opener, false)?
+    r.p.scope = i
+    r.p.arm = i
+    r.p.tail = 0
+    Ok(())
+}
+
+fn close_group(mut r: Reader) -> Result[(), Error] {
+    let Some(saved) = list.pop(mut r.open) else {
+        return Error(invalid(r.p.at))
+    }
+    r.flags = saved / 2
+    r.looks -= saved & 1
+    r.repeatable = true
+    regex.close_group(mut r.p) ?=> |_| invalid(0)
+    Ok(())
+}
+
+fn capture(mut r: Reader, start: u64) -> Result[(), Error] {
+    let index = regex.capture_index(mut r.p, start) ?=> |_| TooBig(regex.SIZE_LIMIT)
+    open(mut r, start, regex.Capture, index)
+}
+
+fn open_group(s: String, mut r: Reader) -> Result[(), Error] {
+    let start = r.p.at
+    let inner = start + 1
+    r.p.at = inner
+    if starts(s, inner, "*") {
+        // Verbs and the spelled-out assertions; `(*)` is a quantifier with nothing to repeat.
+        return Error(
+            if inner + 1 < r.p.width
+                && (int.is_ascii_alpha(regex.byte(s, inner + 1)) || starts(s, inner + 1, ":")) {
+                unsupported(start)
+            } else {
+                invalid(inner)
+            },
+        )
+    }
+    if !starts(s, inner, "?") {
+        if (r.flags & NO_CAPTURE) != 0 {
+            return open(mut r, start, regex.Scoped, 0)
+        }
+        return capture(mut r, start)
+    }
+    let at = inner + 1
+    if at == r.p.width {
+        return Error(invalid(start))
+    }
+    r.p.at = at + 1
+    let second: u8 = if at + 1 < r.p.width {
+        regex.byte(s, at + 1)
+    } else {
+        0
+    }
+    match regex.byte(s, at) {
+        b'#' => {
+            while r.p.at < r.p.width && regex.byte(s, r.p.at) != b')' {
+                r.p.at += 1
+            }
+            if r.p.at == r.p.width {
+                return Error(invalid(start))
+            }
+            r.p.at += 1
+            Ok(())
+        },
+        b':' => open(mut r, start, regex.Scoped, 0),
+        b'>' => open(mut r, start, regex.Atomic, 0),
+        b'=' => open(mut r, start, regex.Look, AHEAD),
+        b'!' => open(mut r, start, regex.Look, NOT_AHEAD),
+        b'<' if second == b'=' || second == b'!' => {
+            r.p.at += 1
+            open(
+                mut r,
+                start,
+                regex.Look,
+                if second == b'=' {
+                    BEHIND
+                } else {
+                    NOT_BEHIND
+                },
+            )
+        },
+        b'<' if second == b'*' => Error(unsupported(start)),
+        b'<' => named_group(s, mut r, start, b'>'),
+        b'\'' => named_group(s, mut r, start, b'\''),
+        b'P' if second == b'<' => {
+            r.p.at += 1
+            named_group(s, mut r, start, b'>')
+        },
+        b'P' if second == b'=' => {
+            r.p.at += 1
+            let named = name(s, mut r, b')')?
+            named_reference(mut r, start, take named)
+        },
+        b'P' if second != b'>' => Error(invalid(start)),
+        b'P'
+            | b'|'
+            | b'('
+            | b'['
+            | b'R'
+            | b'&'
+            | b'C'
+            | b'*'
+            | b'+'
+            | b'0' ..= b'9' => Error(unsupported(start)),
+        b'-' if int.is_ascii_digit(second) => Error(unsupported(start)),
+        _ => {
+            r.p.at = at
+            set_flags(s, mut r, start)
+        },
+    }
+}
+
+// The flags of `(?flags)` and `(?flags:`.
+fn set_flags(s: String, mut r: Reader, start: u64) -> Result[(), Error] {
+    let mut flags = r.flags
+    let mut off = false
+    let mut signed = starts(s, r.p.at, "^")
+    if signed {
+        flags &= (RESETTABLE ^ 0xFFFFFFFFFFFFFFFF)
+        r.p.at += 1
+    }
+    while r.p.at < r.p.width {
+        let at = r.p.at
+        let c = regex.byte(s, at)
+        r.p.at += 1
+        let mut bits: u64 = 0
+        match c {
+            b')' => {
+                r.flags = flags
+                r.repeatable = false
+                return Ok(())
+            },
+            b':' => {
+                open(mut r, start, regex.Scoped, 0)?
+                r.flags = flags
+                return Ok(())
+            },
+            b'-' => {
+                if signed {
+                    return Error(invalid(at))
+                }
+                signed = true
+                off = true
+            },
+            b'i' => {
+                bits = regex.INSENSITIVE
+            },
+            b'm' => {
+                bits = regex.MULTILINE
+            },
+            b's' => {
+                bits = regex.DOT_ALL
+            },
+            b'n' => {
+                bits = NO_CAPTURE
+            },
+            b'U' => {
+                bits = regex.SWAP_GREED
+            },
+            b'x' => {
+                bits = regex.FREE_SPACE | SPACED_CLASS
+                if !off {
+                    if starts(s, r.p.at, "x") {
+                        r.p.at += 1
+                    } else {
+                        flags &= (SPACED_CLASS ^ 0xFFFFFFFFFFFFFFFF)
+                        bits = regex.FREE_SPACE
+                    }
+                }
+            },
+            b'J' | b'a' | b'r' => return Error(unsupported(at)),
+            _ => return Error(invalid(at)),
+        }
+        flags = if off {
+            flags & (bits ^ 0xFFFFFFFFFFFFFFFF)
+        } else {
+            flags | bits
+        }
+    }
+    Error(invalid(start))
+}
+
+// The group name from r.p.at to its closing character.
+fn name(s: String, mut r: Reader, closer: u8) -> Result[String, Error] {
+    let start = r.p.at
+    let mut length: u64 = 0
+    while r.p.at < r.p.width && regex.byte(s, r.p.at) != closer {
+        let Some((c, end)) = string.next_scalar(s, r.p.at) else {
+            break
+        }
+        let digit = char.category(c) == Nd
+        if (length == 0 && digit)
+            || !(c == '_' || digit || char.is_letter(c))
+            || length == NAME_LIMIT {
+            return Error(invalid(r.p.at))
+        }
+        length += 1
+        r.p.at = end
+    }
+    if r.p.at == r.p.width || length == 0 {
+        return Error(invalid(start))
+    }
+    let named = string.from(string.slice(s, start, r.p.at))
+    r.p.at += 1
+    Ok(take named)
+}
+
+fn named_group(s: String, mut r: Reader, start: u64, closer: u8) -> Result[(), Error] {
+    let named = name(s, mut r, closer)?
+    if map.contains(r.names, named) {
+        return Error(invalid(start))
+    }
+    capture(mut r, start)?
+    map.insert(mut r.names, take named, r.p.captures)
+    Ok(())
+}
+
+fn named_reference(mut r: Reader, start: u64, take named: String) -> Result[(), Error] {
+    let i = reference(mut r, start, 1)?
+    list.push(mut r.named, NamedReference(node: i, name: take named))
+    Ok(())
+}
+
+fn reference(mut r: Reader, start: u64, group: u64) -> Result[u64, Error] {
+    let n = regex.node(regex.Reference, start, r.p.at, group, r.flags & regex.INSENSITIVE)
+    put(mut r, n, true)
+}
+
+fn escape(s: String, mut r: Reader) -> Result[(), Error] {
+    let start = r.p.at
+    if start + 1 == r.p.width {
+        return Error(invalid(start))
+    }
+    let c = regex.byte(s, start + 1)
+    r.p.at += 2
+    match c {
+        b'E' => Ok(()),
+        b'Q' => {
+            r.quoted = true
+            Ok(())
+        },
+        b'1' ..= b'9' => {
+            let (n, end) = number(s, start + 1)
+            let group = option.unwrap_or(n, 0)
+            if group < 10 || c >= b'8' || group <= r.p.captures {
+                r.p.at = end
+                let _ = reference(mut r, start, group)?
+                return Ok(())
+            }
+            let value = character(s, mut r, start)?
+            scalar_node(mut r, start, value)
+        },
+        b'g' => group_reference(s, mut r, start),
+        b'k' => {
+            let closer: u8 = if starts(s, r.p.at, "<") {
+                b'>'
+            } else if starts(s, r.p.at, "'") {
+                b'\''
+            } else if starts(s, r.p.at, "{") {
+                b'}'
+            } else {
+                return Error(invalid(start))
+            }
+            r.p.at += 1
+            let named = if closer == b'}' {
+                braced_name(s, mut r)?
+            } else {
+                name(s, mut r, closer)?
+            }
+            named_reference(mut r, start, take named)
+        },
+        b'b' => assertion_node(mut r, start, BOUNDARY),
+        b'B' => assertion_node(mut r, start, NOT_BOUNDARY),
+        b'A' => assertion_node(mut r, start, TEXT_START),
+        b'z' => assertion_node(mut r, start, TEXT_END),
+        b'Z' => assertion_node(mut r, start, FINAL_END),
+        b'G' => assertion_node(mut r, start, SEARCH_START),
+        b'K' => {
+            if r.looks != 0 {
+                return Error(invalid(start))
+            }
+            let n = regex.node(regex.KeepStart, start, r.p.at, 0, 0)
+            let _ = put(mut r, n, false)?
+            Ok(())
+        },
+        b'R' => line_break(mut r, start),
+        b'X' | b'C' => Error(unsupported(start)),
+        b'N' if starts(s, r.p.at, "{U+") => {
+            let value = character(s, mut r, start)?
+            scalar_node(mut r, start, value)
+        },
+        b'N' if starts(s, r.p.at, "{") && interval(s, r.p.at) == None => Error(unsupported(start)),
+        b'N' => known_set(mut r, start, NEWLINE + 1),
+        _ => {
+            if let Some(set) = escape_set(c) {
+                return known_set(mut r, start, set)
+            }
+            if c == b'p' || c == b'P' {
+                let lo = list.len(r.ranges) / 2
+                property(s, mut r, start)?
+                return set_node(mut r, start, lo)
+            }
+            let value = character(s, mut r, start)?
+            scalar_node(mut r, start, value)
+        },
+    }
+}
+
+fn escape_set(c: u8) -> Option[u64] {
+    match c {
+        b'd' => Some(DIGIT),
+        b'D' => Some(DIGIT + 1),
+        b's' => Some(SPACE),
+        b'S' => Some(SPACE + 1),
+        b'w' => Some(WORD),
+        b'W' => Some(WORD + 1),
+        b'h' => Some(HORIZONTAL),
+        b'H' => Some(HORIZONTAL + 1),
+        b'v' => Some(VERTICAL),
+        b'V' => Some(VERTICAL + 1),
+        _ => None,
+    }
+}
+
+// A name between braces, which blanks may pad.
+fn braced_name(s: String, mut r: Reader) -> Result[String, Error] {
+    let start = blanks(s, r.p.at)
+    r.p.at = start
+    let mut end = start
+    while end < r.p.width && regex.byte(s, end) != b'}' && blanks(s, end) == end {
+        end += 1
+    }
+    let closer = blanks(s, end)
+    if !starts(s, closer, "}") {
+        return Error(invalid(start))
+    }
+    let named = name(s, mut r, regex.byte(s, end))?
+    r.p.at = closer + 1
+    Ok(take named)
+}
+
+fn group_reference(s: String, mut r: Reader, start: u64) -> Result[(), Error] {
+    if starts(s, r.p.at, "<") || starts(s, r.p.at, "'") {
+        return Error(unsupported(start))
+    }
+    let braced = starts(s, r.p.at, "{")
+    let mut at = r.p.at
+    if braced {
+        at = blanks(s, at + 1)
+    }
+    let relative = starts(s, at, "+") || starts(s, at, "-")
+    let back = starts(s, at, "-")
+    let (n, end) = number(
+        s,
+        at
+            + if relative {
+                1
+            } else {
+                0
+            },
+    )
+    let Some(given) = n else {
+        if !braced || relative {
+            return Error(invalid(start))
+        }
+        r.p.at = at
+        let named = braced_name(s, mut r)?
+        return named_reference(mut r, start, take named)
+    }
+    r.p.at = end
+    if braced {
+        r.p.at = blanks(s, end)
+        if !starts(s, r.p.at, "}") {
+            return Error(invalid(start))
+        }
+        r.p.at += 1
+    }
+    let known = r.p.captures
+    if given == 0 || (back && given > known) {
+        return Error(Pattern(at: start, kind: UnknownGroup))
+    }
+    let group = if back {
+        known + 1 - given
+    } else if relative {
+        known + given
+    } else {
+        given
+    }
+    let _ = reference(mut r, start, group)?
+    Ok(())
+}
+
+// `\R`: atomic, and CR LF before CR.
+fn line_break(mut r: Reader, start: u64) -> Result[(), Error] {
+    let flags = r.flags
+    r.flags = 0
+    open(mut r, start, regex.Atomic, 0)?
+    scalar_node(mut r, start, 13)?
+    scalar_node(mut r, start, 10)?
+    regex.next_arm(mut r.p) ?=> |_| TooBig(regex.SIZE_LIMIT)
+    known_set(mut r, start, VERTICAL)?
+    let end = r.p.at
+    close_group(mut r)?
+    r.p.at = end
+    r.flags = flags
+    Ok(())
+}
+
+fn hex_digit(c: u8) -> Option[u64] {
+    if int.is_ascii_digit(c) {
+        return Some(int.widen(c - b'0'))
+    }
+    let lower = c | 32
+    if lower >= b'a' && lower <= b'f' {
+        Some(int.widen(lower - b'a') + 10)
+    } else {
+        None
+    }
+}
+
+// Digits of `base` between braces, which blanks may pad.
+fn braced_number(s: String, mut r: Reader, start: u64, base: u64) -> Result[u64, Error] {
+    let from = blanks(s, r.p.at)
+    let mut at = from
+    let mut n: u64 = 0
+    while at < r.p.width {
+        let Some(digit) = hex_digit(regex.byte(s, at)) else {
+            break
+        }
+        if digit >= base {
+            break
+        }
+        n = base * n + digit
+        if n > MAX_SCALAR {
+            return Error(invalid(start))
+        }
+        at += 1
+    }
+    let end = blanks(s, at)
+    if at == from || !starts(s, end, "}") {
+        return Error(invalid(start))
+    }
+    r.p.at = end + 1
+    checked_scalar(n, start)
+}
+
+fn checked_scalar(n: u64, start: u64) -> Result[u64, Error] {
+    if n > MAX_SCALAR || (n >= 0xD800 && n <= 0xDFFF) {
+        return Error(invalid(start))
+    }
+    Ok(n)
+}
+
+// The scalar an escape at start names, inside a class and out. r.p.at is after its letter.
+fn character(s: String, mut r: Reader, start: u64) -> Result[u64, Error] {
+    let (c, end) = regex.scalar(s, start + 1)
+    r.p.at = end
+    if c >= 128 {
+        return Ok(c)
+    }
+    let b: u8 = int.narrow(c)
+    match b {
+        b'a' => Ok(7),
+        b'e' => Ok(27),
+        b'f' => Ok(12),
+        b'n' => Ok(10),
+        b'r' => Ok(13),
+        b't' => Ok(9),
+        b'0' ..= b'7' => {
+            let mut n: u64 = int.widen(b - b'0')
+            while r.p.at < start + 4 && r.p.at < r.p.width {
+                let d = regex.byte(s, r.p.at)
+                if d < b'0' || d > b'7' {
+                    break
+                }
+                n = 8 * n + int.widen(d - b'0')
+                r.p.at += 1
+            }
+            Ok(n)
+        },
+        b'c' => {
+            if end == r.p.width {
+                return Error(invalid(start))
+            }
+            let mut control = regex.byte(s, end)
+            if control < b' ' || control > b'~' {
+                return Error(invalid(start))
+            }
+            if control >= b'a' && control <= b'z' {
+                control -= 32
+            }
+            r.p.at = end + 1
+            Ok(int.widen(control ^ 64))
+        },
+        b'o' => {
+            if !starts(s, end, "{") {
+                return Error(invalid(start))
+            }
+            r.p.at = end + 1
+            braced_number(s, mut r, start, 8)
+        },
+        b'x' => {
+            if starts(s, end, "{") {
+                r.p.at = end + 1
+                return braced_number(s, mut r, start, 16)
+            }
+            let mut n: u64 = 0
+            while r.p.at < end + 2 && r.p.at < r.p.width {
+                let Some(digit) = hex_digit(regex.byte(s, r.p.at)) else {
+                    break
+                }
+                n = 16 * n + digit
+                r.p.at += 1
+            }
+            if r.p.at == end {
+                return Error(invalid(start))
+            }
+            Ok(n)
+        },
+        b'N' if starts(s, end, "{U+") => {
+            r.p.at = end + 3
+            braced_number(s, mut r, start, 16)
+        },
+        _ => {
+            if int.is_ascii_alpha(b) {
+                return Error(invalid(start))
+            }
+            Ok(c)
+        },
+    }
+}
+
+fn category(mut pool: List[u32], value: String) {
+    if let Ok(found) = ucd.property_value(alias("gc"), alias(value)) {
+        ucd.append_property_ranges(mut pool, found)
+    }
+}
+
+fn letter_in_case(mut pool: List[u32]) {
+    for value in ["lu", "ll", "lt"] {
+        category(mut pool, value)
+    }
+}
+
+// Appends the ranges of a set the escapes name, canonical from pair lo on.
+fn append_set(mut pool: List[u32], set: u64) {
+    let lo = list.len(pool) / 2
+    let kind = set & 14
+    if kind == DIGIT {
+        category(mut pool, "nd")
+    } else if kind == SPACE {
+        append_set(mut pool, HORIZONTAL)
+        append_set(mut pool, VERTICAL)
+    } else if kind == WORD {
+        for value in ["l", "n", "mn", "pc"] {
+            category(mut pool, value)
+        }
+    } else if kind == HORIZONTAL {
+        category(mut pool, "zs")
+        ucd.add_range(mut pool, 9, 9)
+        ucd.add_range(mut pool, 0x180E, 0x180E)
+    } else if kind == VERTICAL {
+        ucd.add_range(mut pool, 10, 13)
+        ucd.add_range(mut pool, 0x85, 0x85)
+        ucd.add_range(mut pool, 0x2028, 0x2029)
+    } else if kind == NEWLINE {
+        ucd.add_range(mut pool, 10, 10)
+    } else {
+        ucd.add_range(mut pool, 0, 0x10FFFF)
+    }
+    ucd.canonical(mut pool, lo)
+    if (set & 1) != 0 {
+        ucd.negate(mut pool, lo, true)
+    }
+}
+
+// The node of one of the sets the escapes name; every use shares its ranges.
+fn known_set(mut r: Reader, start: u64, set: u64) -> Result[(), Error] {
+    if r.known[set] == 0 {
+        let lo = list.len(r.ranges) / 2
+        append_set(mut r.ranges, set)
+        r.known[set] = (lo << 32) | (list.len(r.ranges) / 2)
+    }
+    let lo = r.known[set] >> 32
+    let hi = r.known[set] & 0xFFFFFFFF
+    let n = regex.node(regex.CharSet, start, r.p.at, lo, hi)
+    let _ = put(mut r, n, true)?
+    Ok(())
+}
+
+fn set_node(mut r: Reader, start: u64, lo: u64) -> Result[(), Error] {
+    if 4 * list.len(r.ranges) > regex.SIZE_LIMIT {
+        return Error(TooBig(regex.SIZE_LIMIT))
+    }
+    let n = regex.node(regex.CharSet, start, r.p.at, lo, list.len(r.ranges) / 2)
+    let _ = put(mut r, n, true)?
+    Ok(())
+}
+
+fn alias(name: String) -> ucd.PropertyAlias {
+    let mut out = ucd.PropertyAlias(letters: [0; 64], len: 0)
+    for c in string.as_bytes(name) {
+        if c == b' ' || c == b'_' || c == b'-' || c == b'\t' {
+            continue
+        }
+        if out.len == 64 {
+            out.len = 65
+            return out
+        }
+        out.letters[out.len] = if c >= b'A' && c <= b'Z' {
+            c + 32
+        } else {
+            c
+        }
+        out.len += 1
+    }
+    out
+}
+
+fn alias_is(a: ucd.PropertyAlias, name: String) -> bool {
+    if a.len != string.byte_len(name) {
+        return false
+    }
+    for i in 0u64 .. a.len {
+        if a.letters[i] != regex.byte(name, i) {
+            return false
+        }
+    }
+    true
+}
+
+// `\p` or `\P` with r.p.at after the letter: appends the property's ranges.
+fn property(s: String, mut r: Reader, start: u64) -> Result[(), Error] {
+    let mut negated = regex.byte(s, start + 1) == b'P'
+    if r.p.at == r.p.width {
+        return Error(invalid(start))
+    }
+    let mut from = r.p.at
+    let mut end = from + 1
+    if starts(s, from, "{") {
+        from = blanks(s, end)
+        if starts(s, from, "^") {
+            negated = !negated
+            from += 1
+        }
+        end = from
+        while end < r.p.width && regex.byte(s, end) != b'}' {
+            end += 1
+        }
+        if end == r.p.width {
+            return Error(invalid(start))
+        }
+        r.p.at = end + 1
+    } else {
+        if !int.is_ascii_alpha(regex.byte(s, from)) {
+            return Error(invalid(start))
+        }
+        r.p.at = end
+    }
+    let mut mark = from
+    while mark < end && regex.byte(s, mark) != b':' && regex.byte(s, mark) != b'=' {
+        mark += 1
+    }
+    let lo = list.len(r.ranges) / 2
+    let named = alias(string.slice(s, from, mark))
+    if mark != end {
+        let value = alias(string.slice(s, mark + 1, end))
+        if alias_is(named, "sc") || alias_is(named, "script") {
+            let Ok(found) = ucd.property_value(alias("sc"), value) else {
+                return Error(invalid(start))
+            }
+            ucd.append_property_ranges(mut r.ranges, found)
+        } else if alias_is(named, "scx")
+            || alias_is(named, "scriptextensions")
+            || alias_is(named, "bc")
+            || alias_is(named, "bidiclass") {
+            return Error(unsupported(start))
+        } else {
+            return Error(invalid(start))
+        }
+    } else {
+        bare_property(mut r, named, start)?
+    }
+    ucd.canonical(mut r.ranges, lo)
+    if negated {
+        ucd.negate(mut r.ranges, lo, true)
+    }
+    Ok(())
+}
+
+fn bare_property(mut r: Reader, named: ucd.PropertyAlias, start: u64) -> Result[(), Error] {
+    let cased = alias_is(named, "lu") || alias_is(named, "ll") || alias_is(named, "lt")
+    if alias_is(named, "l&")
+        || alias_is(named, "lc")
+        || (cased && (r.flags & regex.INSENSITIVE) != 0) {
+        letter_in_case(mut r.ranges)
+        return Ok(())
+    }
+    if alias_is(named, "any") {
+        append_set(mut r.ranges, EVERY)
+        return Ok(())
+    }
+    if alias_is(named, "xan") {
+        category(mut r.ranges, "l")
+        category(mut r.ranges, "n")
+        return Ok(())
+    }
+    if alias_is(named, "xps") || alias_is(named, "xsp") {
+        append_set(mut r.ranges, SPACE)
+        return Ok(())
+    }
+    if alias_is(named, "xwd") {
+        append_set(mut r.ranges, WORD)
+        return Ok(())
+    }
+    if let Ok(found) = ucd.property_value(alias("gc"), named) {
+        if named.len > 2 {
+            return Error(invalid(start))
+        }
+        ucd.append_property_ranges(mut r.ranges, found)
+        return Ok(())
+    }
+    // A bare script name means Script_Extensions, which the tables do not have.
+    if let Ok(_) = ucd.property_value(alias("sc"), named) {
+        return Error(unsupported(start))
+    }
+    let Some(found) = ucd.property(named) else {
+        return Error(unsupported(start))
+    }
+    ucd.append_property_ranges(mut r.ranges, found)
+    Ok(())
+}
+
+// Where the `[:name:]` that opens at `at` ends, or None where its bracket is a literal.
+fn posix_end(s: String, at: u64) -> Option[u64] {
+    let mark = regex.byte(s, at + 1)
+    let mut i = at + 2
+    while i + 1 < string.byte_len(s) {
+        let c = regex.byte(s, i)
+        let following = regex.byte(s, i + 1)
+        if c == b'\\' && (following == b']' || following == b'\\') {
+            i += 2
+        } else if (c == b'[' && following == mark) || c == b']' {
+            return None
+        } else if c == mark && following == b']' {
+            return Some(i)
+        } else {
+            i += 1
+        }
+    }
+    None
+}
+
+// The ranges of a POSIX class under Unicode properties.
+fn posix_class(mut pool: List[u32], named: String) -> bool {
+    match named {
+        "alpha" => category(mut pool, "l"),
+        "lower" => category(mut pool, "ll"),
+        "upper" => category(mut pool, "lu"),
+        "alnum" => {
+            category(mut pool, "l")
+            category(mut pool, "n")
+        },
+        "ascii" => ucd.add_range(mut pool, 0, 127),
+        "blank" => append_set(mut pool, HORIZONTAL),
+        "cntrl" => category(mut pool, "cc"),
+        "digit" => append_set(mut pool, DIGIT),
+        "space" => append_set(mut pool, SPACE),
+        "word" => append_set(mut pool, WORD),
+        "xdigit" => {
+            ucd.add_range(mut pool, 0x30, 0x39)
+            ucd.add_range(mut pool, 0x41, 0x46)
+            ucd.add_range(mut pool, 0x61, 0x66)
+            ucd.add_range(mut pool, 0xFF10, 0xFF19)
+            ucd.add_range(mut pool, 0xFF21, 0xFF26)
+            ucd.add_range(mut pool, 0xFF41, 0xFF46)
+        },
+        "graph" | "print" => {
+            let lo = list.len(pool) / 2
+            for value in ["l", "m", "n", "p", "s", "cf"] {
+                category(mut pool, value)
+            }
+            ucd.canonical(mut pool, lo)
+            let mid = list.len(pool) / 2
+            ucd.add_range(mut pool, 0x61C, 0x61C)
+            ucd.add_range(mut pool, 0x180E, 0x180E)
+            ucd.add_range(mut pool, 0x2066, 0x2069)
+            ucd.canonical(mut pool, mid)
+            ucd.combine(mut pool, lo, mid, ucd.Difference)
+            if named == "print" {
+                category(mut pool, "zs")
+            }
+        },
+        "punct" => {
+            let lo = list.len(pool) / 2
+            category(mut pool, "s")
+            ucd.canonical(mut pool, lo)
+            let mid = list.len(pool) / 2
+            ucd.add_range(mut pool, 0, 127)
+            ucd.combine(mut pool, lo, mid, ucd.Intersection)
+            category(mut pool, "p")
+        },
+        _ => return false,
+    }
+    true
+}
+
+type ClassToken: key = Char(u64) | Hyphen | Set | Close | Nothing
+
+fn class(s: String, mut r: Reader) -> Result[(), Error] {
+    let start = r.p.at
+    if starts(s, start, "[[:<:]]") || starts(s, start, "[[:>:]]") {
+        return Error(unsupported(start))
+    }
+    r.p.at += 1
+    // A named class or a collating element without the brackets around it.
+    let named = starts(s, r.p.at, ":")
+    if (named || starts(s, r.p.at, ".") || starts(s, r.p.at, "=")) && posix_end(s, start) != None {
+        return Error(
+            if named {
+                invalid(start)
+            } else {
+                unsupported(start)
+            },
+        )
+    }
+    let negated = starts(s, r.p.at, "^")
+    if negated {
+        r.p.at += 1
+    }
+    let lo = list.len(r.ranges) / 2
+    let mut quoted = false
+    let mut first = true
+    let mut before: Option[u64] = None
+    let mut ranging = false
+    let mut after_set = false
+    loop {
+        let at = r.p.at
+        let seen = class_token(s, mut r, start, mut quoted, first)?
+        let mut c: u64 = 0x2D
+        match seen {
+            Nothing => continue,
+            Close => break,
+            Set => {
+                if ranging {
+                    return Error(invalid(at))
+                }
+                if let Some(single) = before {
+                    class_range(mut r, single, single)
+                }
+                before = None
+                after_set = true
+                first = false
+                continue
+            },
+            Hyphen => {
+                if !ranging && (before != None || after_set) && !closes(s, r, quoted) {
+                    if after_set {
+                        return Error(invalid(at))
+                    }
+                    ranging = true
+                    continue
+                }
+            },
+            Char(value) => {
+                c = value
+            },
+        }
+        first = false
+        after_set = false
+        if let Some(low) = before {
+            if !ranging {
+                class_range(mut r, low, low)
+                before = Some(c)
+            } else {
+                if low > c {
+                    return Error(invalid(at))
+                }
+                class_range(mut r, low, c)
+                before = None
+                ranging = false
+            }
+        } else {
+            before = Some(c)
+        }
+    }
+    if let Some(single) = before {
+        class_range(mut r, single, single)
+    }
+    if ranging {
+        class_range(mut r, 0x2D, 0x2D)
+    }
+    ucd.canonical(mut r.ranges, lo)
+    if negated {
+        ucd.negate(mut r.ranges, lo, true)
+    }
+    set_node(mut r, start, lo)
+}
+
+fn class_range(mut r: Reader, low: u64, high: u64) {
+    let mid = list.len(r.ranges) / 2
+    ucd.add_range(mut r.ranges, int.narrow(low), int.narrow(high))
+    if (r.flags & regex.INSENSITIVE) != 0 {
+        ucd.fold_case_ranges(mut r.ranges, mid, true)
+    }
+}
+
+// Whether the class ends at r.p.at, past `\E` and ignored blanks.
+fn closes(s: String, r: Reader, quoted: bool) -> bool {
+    let mut at = r.p.at
+    let mut inside = quoted
+    loop {
+        if starts(s, at, "\\E") {
+            inside = false
+            at += 2
+        } else if !inside && (r.flags & SPACED_CLASS) != 0 && blanks(s, at) != at {
+            at = blanks(s, at)
+        } else {
+            return !inside && starts(s, at, "]")
+        }
+    }
+}
+
+// Reads one token of a class; a set's ranges are appended.
+fn class_token(
+    s: String,
+    mut r: Reader,
+    opening: u64,
+    mut quoted: bool,
+    first: bool,
+) -> Result[ClassToken, Error] {
+    let start = r.p.at
+    if start == r.p.width {
+        return Error(invalid(opening))
+    }
+    if starts(s, start, "\\E") {
+        quoted = false
+        r.p.at += 2
+        return Ok(Nothing)
+    }
+    let (c, end) = regex.scalar(s, start)
+    r.p.at = end
+    if quoted || c >= 128 {
+        return Ok(Char(c))
+    }
+    let b: u8 = int.narrow(c)
+    if (r.flags & SPACED_CLASS) != 0 && (b == b' ' || b == b'\t') {
+        return Ok(Nothing)
+    }
+    match b {
+        b']' if !first => Ok(Close),
+        b'-' => Ok(Hyphen),
+        b'[' if starts(s, end, ":") || starts(s, end, ".") || starts(s, end, "=") => {
+            let Some(closing) = posix_end(s, start) else {
+                return Ok(Char(c))
+            }
+            if !starts(s, end, ":") {
+                return Error(unsupported(start))
+            }
+            let mut from = end + 1
+            let negated = starts(s, from, "^")
+            if negated {
+                from += 1
+            }
+            let lo = list.len(r.ranges) / 2
+            if !posix_class(mut r.ranges, string.slice(s, from, closing)) {
+                return Error(invalid(start))
+            }
+            if negated {
+                ucd.canonical(mut r.ranges, lo)
+                ucd.negate(mut r.ranges, lo, true)
+            }
+            r.p.at = closing + 2
+            Ok(Set)
+        },
+        b'\\' => {
+            if end == r.p.width {
+                return Error(invalid(opening))
+            }
+            let escaped = regex.byte(s, end)
+            r.p.at = end + 1
+            if escaped == b'Q' {
+                quoted = true
+                return Ok(Nothing)
+            }
+            if escaped == b'b' {
+                return Ok(Char(8))
+            }
+            if escaped == b'g' || escaped == b'k' {
+                return Ok(Char(int.widen(escaped)))
+            }
+            if escaped == b'p' || escaped == b'P' {
+                property(s, mut r, start)?
+                return Ok(Set)
+            }
+            if let Some(set) = escape_set(escaped) {
+                append_set(mut r.ranges, set)
+                return Ok(Set)
+            }
+            Ok(Char(character(s, mut r, start)?))
+        },
+        _ => Ok(Char(c)),
+    }
+}

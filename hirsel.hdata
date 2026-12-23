@@ -1,11 +1,11 @@
 pkg_v1.Package(
     name: "hirsel.ai/regex",
-    version: "2.2.0",
+    version: "2.3.0",
     min_hirsel: "0.6.0",
     description: Some(
-        "Regular expressions over strings and bytes with the syntax and leftmost-first semantics of Rust's regex crate, or POSIX basic and extended syntax and leftmost-longest matching, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges.",
+        "Regular expressions over strings and bytes with the syntax and leftmost-first semantics of Rust's regex crate, or POSIX basic and extended syntax and leftmost-longest matching, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges. A separate step-limited engine adds look-around and back-references in PCRE2 or POSIX syntax.",
     ),
-    topics: Some(["regex", "pattern-matching", "text", "unicode", "dfa"]),
+    topics: Some(["regex", "pattern-matching", "text", "unicode", "dfa", "backreferences"]),
     charge: ChargeV1,
     sources: [
         ("syntax.hirsel", "regex"),
@@ -17,6 +17,9 @@ pkg_v1.Package(
         ("dfa.hirsel", "regex"),
         ("pike.hirsel", "regex"),
         ("regex.hirsel", "regex"),
+        ("backtrack_syntax.hirsel", "backtrack"),
+        ("backtrack_program.hirsel", "backtrack"),
+        ("backtrack.hirsel", "backtrack"),
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
@@ -45,8 +48,11 @@ pkg_v1.Package(
             ("go_testdata.hirsel", "regex"),
             ("re2_log.hirsel", "re2_log"),
             ("posix_log.hirsel", "posix_log"),
+            ("pcre_log.hirsel", "pcre_log"),
             ("re2_search.hirsel", "re2_search"),
             ("posix_cases.hirsel", "posix_cases"),
+            ("pcre_cases.hirsel", "pcre_cases"),
+            ("backtrack_laws.hirsel", "regex"),
         ],
         root_limit: Some(67108864),
         grants: [Tasks],

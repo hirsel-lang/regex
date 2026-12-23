@@ -1,0 +1,400 @@
+// pcre2test's answers for patterns, as it prints them for the input tools/pcre writes: a line
+// `~pattern~modifiers`, then either its refusal or each text with the groups of its first
+// match, and a blank line. `\xHH` in a text is a byte.
+pub type Report {
+    patterns: u64,
+    searches: u64,
+    refused: u64,
+    unsupported: u64,
+    // Searches this package gave up on, which PCRE2 may count in other steps.
+    limited: u64,
+    // Look-behinds PCRE2 finds too long and this package can bound, searches PCRE2 gave up on,
+    // and answers that hang on a stray byte. PCRE2 tries an empty match beside one or not by
+    // where the search began, and takes a newline before one for the last of the text.
+    // In a search from an offset it forgets what stands before the reach of a look-behind.
+    skipped: u64,
+    failures: List[String],
+}
+
+const KEPT_FAILURES: u64 = 40
+
+const STEPS: u64 = regex.backtrack.DEFAULT_STEPS
+
+// Said before the first 15 groups when a pattern has more.
+const MANY: String = "Matched, but too many substrings"
+
+fn hex_value(b: u8) -> u8 {
+    if b >= b'a' {
+        b - b'a' + 10
+    } else {
+        b - b'0'
+    }
+}
+
+fn decoded(line: String, end: u64) -> Bytes {
+    let b = string.as_bytes(line)
+    let mut out: Bytes = list.new()
+    let mut at: u64 = 0
+    while at < end {
+        if b[at] == b'\\' {
+            list.push(mut out, 16 * hex_value(b[at + 2]) + hex_value(b[at + 3]))
+            at += 4
+        } else {
+            list.push(mut out, b[at])
+            at += 1
+        }
+    }
+    out
+}
+
+fn push_hex(mut out: String, value: u32) {
+    let digits = string.as_bytes("0123456789abcdef")
+    let mut shift: u32 = 4
+    while shift < 28 && value >> (shift + 4) != 0 {
+        shift += 4
+    }
+    string.push(mut out, "\\x{")
+    loop {
+        string.push_char(
+            mut out,
+            option.unwrap(char.from_u32(int.widen(digits[int.widen((value >> shift) & 15)]))),
+        )
+        if shift == 0 {
+            break
+        }
+        shift -= 4
+    }
+    string.push(mut out, "}")
+}
+
+fn scalar(text: Bytes, at: u64) -> Option[(char, u64)] {
+    let end = at + string.utf8_head(text[at])?.width
+    if end > list.len(text) {
+        return None
+    }
+    let mut one: Bytes = list.new()
+    for i in at .. end {
+        list.push(mut one, text[i])
+    }
+    let Ok(s) = string.from_utf8(take one) else {
+        return None
+    }
+    let (c, _) = string.next_scalar(s, 0)?
+    Some((c, end))
+}
+
+fn push_shown(mut out: String, text: Bytes, start: u64, end: u64) {
+    let mut at = start
+    while at < end {
+        match scalar(text, at) {
+            Some((c, following)) => {
+                let x = char.to_u32(c)
+                if x >= 32 && x < 127 {
+                    string.push_char(mut out, c)
+                } else {
+                    push_hex(mut out, x)
+                }
+                at = following
+            },
+            None => {
+                push_hex(mut out, int.widen(text[at]))
+                at += 1
+            },
+        }
+    }
+}
+
+fn push_group(mut out: String, i: u64, mark: String, text: Bytes, start: u64, end: u64) {
+    if i < 10 {
+        string.push(mut out, " ")
+    }
+    string.push(mut out, "\(i)\(mark) ")
+    push_shown(mut out, text, start, end)
+    string.push(mut out, "\n")
+}
+
+/// What pcre2test prints for the answer this package gives.
+fn answer(
+    re: regex.backtrack.Regex,
+    mut w: regex.backtrack.Scratch,
+    text: Bytes,
+    at: u64,
+) -> String {
+    let mut out = string.new()
+    match regex.backtrack.find(re, mut w, text, at, STEPS) {
+        Found(_) => {},
+        NotFound => return string.from("No match\n"),
+        StepLimit => return string.from("StepLimit\n"),
+        MemoryLimit => return string.from("MemoryLimit\n"),
+    }
+    for i in 0u64 .. regex.backtrack.group_len(re) {
+        match regex.backtrack.group(w, i) {
+            Some(m) => {
+                push_group(mut out, i, ":", text, m.start, m.end)
+                push_group(mut out, i, "+", text, m.end, list.len(text))
+            },
+            None => {
+                if i < 10 {
+                    string.push(mut out, " ")
+                }
+                string.push(mut out, "\(i): <unset>\n")
+            },
+        }
+    }
+    out
+}
+
+fn beside_stray(
+    re: regex.backtrack.Regex,
+    mut w: regex.backtrack.Scratch,
+    text: Bytes,
+    from: u64,
+) -> bool {
+    let Found(m) = regex.backtrack.find(re, mut w, text, from, STEPS) else {
+        return false
+    }
+    let mut at: u64 = 0
+    while m.start == m.end && at < list.len(text) {
+        match scalar(text, at) {
+            Some((_, end)) => {
+                at = end
+            },
+            None => {
+                if m.start == at || m.start == at + 1 {
+                    return true
+                }
+                at += 1
+            },
+        }
+    }
+    false
+}
+
+fn looks_past_reach(pattern: String) -> bool {
+    let Some(at) = string.find(pattern, 0, "(?<") else {
+        return false
+    }
+    string.contains(pattern, "\\b")
+        || string.contains(pattern, "\\B")
+        || string.find(pattern, at + 3, "(?<") != None
+}
+
+fn line_starts_stray(text: Bytes) -> bool {
+    for i in 1u64 .. list.len(text) {
+        if text[i - 1] == b'\n' && scalar(text, i) == None {
+            return true
+        }
+    }
+    false
+}
+
+fn next_offset(line: String, from: u64) -> u64 {
+    let Some(at) = string.find(line, from, "offset=") else {
+        return 0
+    }
+    let b = string.as_bytes(line)
+    let mut n: u64 = 0
+    let mut i = at + 7
+    while i < list.len(b) && b[i] >= b'0' && b[i] <= b'9' {
+        n = 10 * n + int.widen(b[i] - b'0')
+        i += 1
+    }
+    n
+}
+
+fn is_result(line: String) -> bool {
+    let b = string.as_bytes(line)
+    let n = list.len(b)
+    if string.starts_with(line, "No match")
+        || string.starts_with(line, "Failed: ")
+        || string.starts_with(line, MANY) {
+        return true
+    }
+    n >= 4
+        && (b[0] == b' ' || (b[0] >= b'1' && b[0] <= b'9'))
+        && (b[2] == b':' || b[2] == b'+')
+        && b[3] == b' '
+}
+
+/// Compares the longest match in Extended syntax with the first part of the text that
+/// pcre2test finds to match as a whole. Returns where the block ends.
+fn check_longest(log: String, from: u64, pattern: String, fold: bool, mut report: Report) -> u64 {
+    let re = match regex.backtrack.new(
+        pattern,
+        regex.backtrack.Options(
+            syntax: regex.backtrack.Extended,
+            ignore_case: fold,
+            newline: false,
+        ),
+    ) {
+        Ok(take re) => Some(re),
+        Error(_) => {
+            list.push(mut report.failures, "\(pattern): refused in extended syntax")
+            None
+        },
+    }
+    let mut at = from
+    let mut text: Option[Bytes] = None
+    let mut want: Option[String] = None
+    let mut gave_up = false
+    while let Some((line, following)) = string.next_line(log, at) {
+        if line == "" {
+            break
+        }
+        at = following
+        if let Some(end) = string.find(line, 0, "\\=") {
+            if text == None {
+                text = Some(decoded(line, end))
+            }
+            let (result, _) = option.unwrap(string.next_line(log, at))
+            if string.starts_with(result, "Failed") {
+                gave_up = true
+            } else if (string.starts_with(result, " 0:") || string.starts_with(result, MANY))
+                && want == None {
+                want = Some("\(next_offset(line, end))-\(end)")
+            }
+        }
+    }
+    let (Some(re), Some(text)) = (re, text) else {
+        return at
+    }
+    if gave_up {
+        report.skipped += 1
+        return at
+    }
+    report.searches += 1
+    let mut w = regex.backtrack.scratch(re, 1048576)
+    let have = match regex.backtrack.find(re, mut w, text, 0, STEPS) {
+        Found(m) => Some("\(m.start)-\(m.end)"),
+        NotFound => None,
+        StepLimit => Some(string.from("StepLimit")),
+        MemoryLimit => Some(string.from("MemoryLimit")),
+    }
+    if have != want {
+        let mut shown = string.new()
+        push_shown(mut shown, text, 0, list.len(text))
+        list.push(
+            mut report
+                .failures, "\(pattern) on \(shown): longest \(option.unwrap_or(have, "-")), wanted \(option.unwrap_or(want, "-"))",
+        )
+    }
+    at
+}
+
+pub fn check(log: String) -> Report {
+    let mut report = Report(
+        patterns: 0,
+        searches: 0,
+        refused: 0,
+        unsupported: 0,
+        limited: 0,
+        skipped: 0,
+        failures: list.new(),
+    )
+    let mut at: u64 = 0
+    while let Some((line, following)) = string.next_line(log, at) {
+        at = following
+        if list.len(report.failures) >= KEPT_FAILURES {
+            break
+        }
+        if !string.starts_with(line, "~") {
+            continue
+        }
+        let mut close: u64 = 1
+        while let Some(i) = string.find(line, close, "~") {
+            close = i + 1
+        }
+        let pattern = string.from(string.slice(line, 1, close - 1))
+        let flags = string.from(string.slice(line, close, string.byte_len(line)))
+        let options = regex.backtrack.Options(
+            syntax: regex.backtrack.Pcre,
+            ignore_case: string.contains(flags, "caseless"),
+            newline: string.contains(flags, "multiline"),
+        )
+        report.patterns += 1
+        if let Some((next, _)) = string.next_line(log, at) {
+            if string.contains(next, "endanchored") {
+                at = check_longest(log, at, pattern, string.contains(flags, "caseless"), mut report)
+                continue
+            }
+        }
+        let got = regex.backtrack.new(pattern, options)
+        let (refusal, unbounded) = match string.next_line(log, at) {
+            Some((next, _)) => {
+                (
+                    string.starts_with(next, "Failed: "),
+                    string.starts_with(next, "Failed: error 125 "),
+                )
+            },
+            None => (false, false),
+        }
+        match got {
+            Ok(_) if !refusal => {},
+            Ok(_) if unbounded => {
+                report.skipped += 1
+            },
+            Ok(_) => list.push(mut report.failures, "\(line): accepted"),
+            Error(_) if refusal => {
+                report.refused += 1
+            },
+            Error(regex.backtrack.Pattern(kind: regex.backtrack.Unsupported, ..)) => {
+                report.unsupported += 1
+            },
+            Error(regex.backtrack.Pattern(at: place, ..)) => {
+                list.push(mut report.failures, "\(line): refused at \(place)")
+            },
+            Error(_) => list.push(mut report.failures, "\(line): too big"),
+        }
+        let Ok(take re) = take got else {
+            continue
+        }
+        if refusal {
+            continue
+        }
+        let mut w = regex.backtrack.scratch(re, 65536)
+        while let Some((text_line, after)) = string.next_line(log, at) {
+            if text_line == "" {
+                break
+            }
+            at = after
+            let mut want = string.new()
+            let mut many = false
+            while let Some((result, next)) = string.next_line(log, at) {
+                if !is_result(result) {
+                    break
+                }
+                at = next
+                if string.starts_with(result, MANY) {
+                    many = true
+                    continue
+                }
+                string.push(mut want, result)
+                string.push(mut want, "\n")
+            }
+            let end = option.unwrap(string.find(text_line, 0, "\\="))
+            let text = decoded(text_line, end)
+            if string.starts_with(want, "Failed: ") {
+                report.skipped += 1
+                continue
+            }
+            report.searches += 1
+            let have = answer(re, mut w, text, next_offset(text_line, end))
+            if have == want || (many && string.starts_with(have, want)) {
+                continue
+            }
+            if have == "StepLimit\n" || have == "MemoryLimit\n" {
+                report.limited += 1
+                continue
+            }
+            let from = next_offset(text_line, end)
+            if (options.newline && line_starts_stray(text))
+                || beside_stray(re, mut w, text, from)
+                || (from != 0 && looks_past_reach(pattern)) {
+                report.skipped += 1
+            } else {
+                list.push(mut report.failures, "\(line)\n\(text_line)\n\(have)wanted\n\(want)")
+            }
+        }
+    }
+    report
+}

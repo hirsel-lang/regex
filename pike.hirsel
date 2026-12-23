@@ -1,4 +1,4 @@
-const ABSENT: u64 = 0xFFFFFFFFFFFFFFFF
+pkg const ABSENT: u64 = 0xFFFFFFFFFFFFFFFF
 
 fn ascii_word(c: u8) -> bool {
     int.is_ascii_alpha(c) || int.is_ascii_digit(c) || c == b'_'
@@ -6,7 +6,7 @@ fn ascii_word(c: u8) -> bool {
 
 // The scalar that starts at at and the offset after it, or None where the bytes are not
 // UTF-8.
-fn scalar_at(data: Bytes, at: u64) -> Option[(char, u64)] {
+pkg fn scalar_at(data: Bytes, at: u64) -> Option[(char, u64)] {
     if at >= list.len(data) {
         return None
     }
@@ -32,12 +32,12 @@ fn scalar_at(data: Bytes, at: u64) -> Option[(char, u64)] {
     Some((char.from_u32(value)?, end))
 }
 
-fn continues(data: Bytes, at: u64) -> bool {
+pkg fn continues(data: Bytes, at: u64) -> bool {
     at < list.len(data) && (data[at] & 0xC0) == 0x80
 }
 
 // The scalar that holds the byte before at, and the offset after that scalar.
-fn scalar_before(data: Bytes, at: u64) -> Option[(char, u64)] {
+pkg fn scalar_before(data: Bytes, at: u64) -> Option[(char, u64)] {
     if at == 0 {
         return None
     }
@@ -50,7 +50,7 @@ fn scalar_before(data: Bytes, at: u64) -> Option[(char, u64)] {
 
 // Whether at falls inside a scalar. A continuation byte that belongs to no scalar stands
 // alone.
-fn inside_scalar(data: Bytes, at: u64) -> bool {
+pkg fn inside_scalar(data: Bytes, at: u64) -> bool {
     if !continues(data, at) {
         return false
     }
@@ -100,7 +100,7 @@ fn word_assertion(kind: AssertKind, left: bool, right: bool) -> bool {
 // Whether an assertion holds at byte offset at of data. Unicode word assertions decode the
 // scalars on both sides. One that a missing word scalar satisfies fails beside bytes that are
 // not UTF-8, so it never holds inside a scalar.
-fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
+pkg fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
     let width = list.len(data)
     match kind {
         StartText => return at == 0,

@@ -16,6 +16,9 @@ typedef struct {
 
 static uint64_t state;
 
+// The groups the pattern has so far.
+static uint32_t groups;
+
 static uint32_t below(uint32_t n) {
     state ^= state << 13;
     state ^= state >> 7;
@@ -55,7 +58,10 @@ static void atom(Text *p, int extended, int depth, int assertions) {
     static const char *const ESCAPES[] = {"\\w", "\\W", "\\s", "\\S", "\\.", "\\*", "\\[", "\\\\"};
     static const char *const ASSERTIONS[] = {"^", "$", "^", "$", "\\b", "\\B", "\\<", "\\>", "\\`", "\\'"};
     uint32_t k = below(20);
-    if (k < 10) {
+    if (groups && k < 10 && !below(6)) {
+        char text[3] = {'\\', (char)('1' + below(groups < 9 ? groups : 9)), 0};
+        add(p, text);
+    } else if (k < 10) {
         add(p, PICK(LETTERS));
     } else if (k < 12) {
         add(p, ".");
@@ -66,6 +72,7 @@ static void atom(Text *p, int extended, int depth, int assertions) {
     } else if (k < 16) {
         add(p, assertions ? PICK(ASSERTIONS) : "a");
     } else if (depth > 0) {
+        groups++;
         add(p, extended ? "(" : "\\(");
         branches(p, extended, depth - 1, assertions);
         add(p, extended ? ")" : "\\)");
@@ -126,13 +133,21 @@ static int contains(const Text *p, const char *s) {
 
 // Patterns whose answer is a limit of the C library; SPEC RE-2 states what the package does.
 static int skipped(const char *flags, const Text *p) {
+    int references = 0, choices = 0;
     for (size_t i = 0; i + 1 < p->len; i++) {
         if (p->at[i] == '\\') {
             char c = p->at[++i];
-            if (c >= '1' && c <= '9') return 1;
+            if (c >= '1' && c <= '9') references = 1;
+            if (c == ')' && i + 1 < p->len && strchr("*\\", p->at[i + 1])) choices = 1;
+            if (c == '|') choices = 1;
             if (strchr(flags, 'i') && strchr("ac", c)) return 1;
+        } else if (p->at[i] == '|' || (p->at[i] == ')' && strchr("*+?{", p->at[i + 1]))) {
+            choices = 1;
         }
     }
+    // The C library misses matches that refer to a repeated group, and takes an unset one for
+    // empty. tools/pcre compares such patterns.
+    if (references && choices) return 1;
     return contains(p, "-\xc3");
 }
 
@@ -200,6 +215,7 @@ static void generated(uint64_t seed, long count) {
     while (count > 0) {
         const char *flags = PICK(FLAGS);
         Text p = {.len = 0};
+        groups = 0;
         if (below(5)) branches(&p, flags[0] == 'E', 2, 1);
         else soup(&p);
         if (skipped(flags, &p)) continue;

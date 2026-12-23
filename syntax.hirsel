@@ -52,7 +52,7 @@ pub type Error = Syntax(SyntaxError) | TooBig(u64)
 
 // One AST node kind per source token. Translation rewrites atoms in place to
 // Literal, CharSet or Empty, so the HIR shares the arena and its indices.
-type NodeKind: key =
+pkg type NodeKind: key =
     Root
     | Arm
     | Capture
@@ -71,34 +71,38 @@ type NodeKind: key =
     | Ascii
     | Empty
     | CharSet
+    | Reference
+    | Look
+    | Atomic
+    | KeepStart
 
-const INSENSITIVE: u64 = 1
+pkg const INSENSITIVE: u64 = 1
 
-const MULTILINE: u64 = 2
+pkg const MULTILINE: u64 = 2
 
-const DOT_ALL: u64 = 4
+pkg const DOT_ALL: u64 = 4
 
-const SWAP_GREED: u64 = 8
+pkg const SWAP_GREED: u64 = 8
 
 const UNICODE: u64 = 16
 
 const CRLF: u64 = 32
 
-const FREE_SPACE: u64 = 64
+pkg const FREE_SPACE: u64 = 64
 
 const FLAG_BITS: u64 = 127
 
 // Set through a POSIX pattern: its classes, `.` and word assertions are the C library's.
 const POSIX: u64 = 128
 
-const UNBOUNDED: u64 = 4294967296
+pkg const UNBOUNDED: u64 = 4294967296
 
 // first/successor link the contents of one arm; more links arms of a group or
 // the operands of a bracket class. While parsing, b links back to the open
 // enclosing arm. An open capture keeps its name offset in successor. Closing
 // the capture moves that offset to b and frees successor for the next atom.
 // For a repetition, first links to the preceding atom.
-type Node: key {
+pkg type Node: key {
     kind: NodeKind,
     at: u64,
     end: u64,
@@ -125,7 +129,7 @@ pub type Options: key {
     newline: bool
 }
 
-type Parser {
+pkg type Parser {
     ast: List[Node],
     names: List[u32],
     name_set: Map[String, ()],
@@ -138,7 +142,7 @@ type Parser {
     tail: u64
 }
 
-fn node(kind: NodeKind, at: u64, end: u64, a: u64, b: u64) -> Node {
+pkg fn node(kind: NodeKind, at: u64, end: u64, a: u64, b: u64) -> Node {
     Node(kind, at, end, first: 0, successor: 0, a, b, more: 0)
 }
 
@@ -146,11 +150,11 @@ fn syntax(at: u64, kind: SyntaxKind) -> Error {
     Syntax(SyntaxError(at, kind))
 }
 
-cold fn read(xs: List[Node], i: u64) -> Node {
+pkg cold fn read(xs: List[Node], i: u64) -> Node {
     xs[i]
 }
 
-cold fn write(mut xs: List[Node], i: u64, n: Node) {
+pkg cold fn write(mut xs: List[Node], i: u64, n: Node) {
     xs[i] = n
 }
 
@@ -160,7 +164,7 @@ cold fn insert(mut xs: List[Node], n: Node) -> Result[u64, Error] {
     Ok(i)
 }
 
-fn append(mut p: Parser, n: Node) -> Result[u64, Error] {
+pkg fn append(mut p: Parser, n: Node) -> Result[u64, Error] {
     let i = insert(mut p.ast, n)?
     if p.tail == 0 {
         p.ast[p.arm].first = i
@@ -171,15 +175,15 @@ fn append(mut p: Parser, n: Node) -> Result[u64, Error] {
     Ok(i)
 }
 
-fn byte(s: String, at: u64) -> u8 {
+pkg fn byte(s: String, at: u64) -> u8 {
     string.as_bytes(s)[at]
 }
 
-fn starts(s: String, at: u64, text: String) -> bool {
+pkg fn starts(s: String, at: u64, text: String) -> bool {
     list.starts_with_at(string.as_bytes(s), at, string.as_bytes(text))
 }
 
-fn scalar(s: String, at: u64) -> (u64, u64) {
+pkg fn scalar(s: String, at: u64) -> (u64, u64) {
     match string.next_scalar(s, at) {
         Some((c, successor)) => (int.widen(char.to_u32(c)), successor),
         None => (0, at),
@@ -214,7 +218,7 @@ fn skip(s: String, mut p: Parser) {
     p.at = advance_space(s, p.at, p.free_space)
 }
 
-cold fn parser(s: String) -> Result[Parser, Error] {
+pkg cold fn parser(s: String) -> Result[Parser, Error] {
     let width = string.byte_len(s)
     let mut arena: List[Node] = list.with_capacity(width + 1)
     let _ = insert(mut arena, node(Root, 0, 0, 0, 0))?
@@ -232,7 +236,7 @@ cold fn parser(s: String) -> Result[Parser, Error] {
     ))
 }
 
-fn next_arm(mut p: Parser) -> Result[(), Error] {
+pkg fn next_arm(mut p: Parser) -> Result[(), Error] {
     let arm = insert(mut p.ast, node(Arm, p.at, p.at, p.scope, 0))?
     p.ast[p.arm].more = arm
     p.arm = arm
@@ -347,7 +351,7 @@ fn open_group(s: String, mut p: Parser) -> Result[(), Error] {
     Ok(())
 }
 
-fn close_group(mut p: Parser) -> Result[(), Error] {
+pkg fn close_group(mut p: Parser) -> Result[(), Error] {
     if p.scope == 0 {
         return Error(syntax(p.at, GroupUnopened))
     }
@@ -372,7 +376,7 @@ fn close_group(mut p: Parser) -> Result[(), Error] {
     Ok(())
 }
 
-fn capture_index(mut p: Parser, at: u64) -> Result[u64, Error] {
+pkg fn capture_index(mut p: Parser, at: u64) -> Result[u64, Error] {
     if p.captures == 4294967295 {
         return Error(syntax(at, CaptureLimitExceeded))
     }
@@ -587,7 +591,7 @@ fn repetition(s: String, mut p: Parser) -> Result[(), Error] {
 }
 
 // Puts a repetition in the place of the last atom, up to p.at.
-fn repeat_tail(mut p: Parser, lo: u64, hi: u64, lazy: bool) -> Result[(), Error] {
+pkg fn repeat_tail(mut p: Parser, lo: u64, hi: u64, lazy: bool) -> Result[(), Error] {
     let child = read(p.ast, p.tail)
     let i = insert(mut p.ast, child)?
     let mut repeat = node(Repeat, child.at, p.at, lo, hi)
@@ -602,7 +606,7 @@ fn repeat_tail(mut p: Parser, lo: u64, hi: u64, lazy: bool) -> Result[(), Error]
 }
 
 // A look-around assertion. An Assert node and an AssertOp state hold its code.
-type AssertKind: key =
+pkg type AssertKind: key =
     StartLine
     | EndLine
     | StartText
@@ -614,7 +618,7 @@ type AssertKind: key =
     | WordStartHalf
     | WordEndHalf
 
-fn assert_kind(code: u64) -> AssertKind {
+pkg fn assert_kind(code: u64) -> AssertKind {
     match code {
         1 => StartLine,
         2 => EndLine,
@@ -629,11 +633,11 @@ fn assert_kind(code: u64) -> AssertKind {
     }
 }
 
-const START_LINE: u64 = 1
+pkg const START_LINE: u64 = 1
 
 const END_LINE: u64 = 2
 
-const START_TEXT: u64 = 3
+pkg const START_TEXT: u64 = 3
 
 const END_TEXT: u64 = 4
 

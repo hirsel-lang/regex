@@ -304,3 +304,34 @@ hirsel build posix --frozen --release --package-store ../vendor --set build.root
 
 The random patterns leave out what SPEC.md lists as different (RE-2). One difference is too
 rare to leave out: `a*\B`, about once in 800,000 patterns.
+
+Patterns with back-references go to the `backtrack` module, and all other rows to both
+engines. The random patterns leave out references beside alternatives or repeated groups,
+where glibc misses matches. `pcre longest` covers those.
+
+## pcre: PCRE2's answers
+
+`tools/pcre` writes random patterns in the format of `pcre2test` and compares the output with
+the `backtrack` module. `pcre_log.hirsel` reads the output. The answers come from running
+PCRE2 10.46; nothing here is taken from its source or tests. An older PCRE2 has no
+look-behind of varying length.
+
+```sh
+# In .stage, after `hirsel lock`:
+hirsel build pcre --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o pcre-check
+mkdir -p /tmp/pcre-logs
+./pcre-check --hirsel-dir=logs /tmp/pcre-logs -- random 1 6000 > /tmp/pcre-logs/random.in
+pcre2test -q /tmp/pcre-logs/random.in /tmp/pcre-logs/random.txt
+./pcre-check --hirsel-dir=logs /tmp/pcre-logs -- check random.txt
+```
+
+`random SEED COUNT` covers `Pcre`. `longest SEED COUNT` asks `pcre2test` whether each part of
+a text matches as a whole, which gives the longest match that `Extended` must find. The last
+line counts the searches that were `limited` or `skipped`; `pcre_log.hirsel` says which those are.
+
+`pcre_cases.hirsel` holds the output for `tools/pcre/cases.txt`. After changing the cases,
+replace the lines of its table with:
+
+```sh
+pcre2test -q tools/pcre/cases.txt | sed 's/[\\"]/\\&/g; s/.*/        "&",/'
+```

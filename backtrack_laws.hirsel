@@ -1,0 +1,189 @@
+fn backtracker(pattern: String, syntax: backtrack.Syntax, ignore_case: bool) -> backtrack.Regex {
+    result.unwrap(backtrack.new(pattern, backtrack.Options(syntax, ignore_case, newline: false)))
+}
+
+/// RE-9. A search that would take exponential time ends with StepLimit after work in proportion
+/// to its steps, and shows no group.
+@test
+fn re9_steps_bound_the_work() -> Result[(), String] {
+    let steps: u64 = 100000
+    let p = backtrack.Pcre
+    let e = backtrack.Extended
+    let rows: List[
+        (backtrack.Syntax, bool, String, String, u64),
+    ] = [
+        (p, false, "(a+)+$", "a", 40),
+        (p, false, "(a|aa)+$", "a", 60),
+        (p, false, "(\\w+\\s?)+$", "word ", 30),
+        (p, false, "(.*)*\\1x", "ab", 30),
+        (p, false, "(x+x+)+y", "x", 40),
+        (p, false, "(?=(a+))(a*b?)*\\1c", "a", 40),
+        (p, true, "(é+)+\\1$", "éÉ", 30),
+        (p, true, "(é*)\\1c", "éÉ", 1000),
+        (p, false, "(?:(?<=a{1,200})a|b)+c", "a", 1000),
+        (p, false, "(?:a?){60}a{60}", "a", 59),
+        (p, false, "(?:(?>a+?)|b)*?c", "ab", 40000),
+        (e, false, "(a*)(a*)(a*)(\\1|\\2|\\3)*c", "a", 200),
+        (e, true, "(é*)*\\1c", "éÉ", 1000),
+    ]
+    for (syntax, fold, pattern, unit, count) in rows {
+        let re = backtracker(pattern, syntax, fold)
+        let mut text = string.new()
+        string.push_repeat(mut text, unit, count)
+        string.push(mut text, "!")
+        let w = backtrack.scratch(re, backtrack.DEFAULT_BYTES)
+        let run = bound steps 1000 * steps {
+            let mut inside = take w
+            let _ = backtrack.find(re, mut inside, string.as_bytes("a"), 0, steps)
+            let got = backtrack.find(re, mut inside, string.as_bytes(text), 0, steps)
+            (got, backtrack.group(inside, 0) == None && backtrack.group(inside, 1) == None)
+        }
+        match run {
+            Ok((StepLimit, true)) => {},
+            Ok((StepLimit, false)) => return Error("\(pattern): a group after StepLimit"),
+            Ok(_) => return Error("\(pattern): not StepLimit"),
+            Error(_) => return Error("\(pattern): out of steps"),
+        }
+    }
+    Ok(())
+}
+
+/// RE-9. A search uses no memory beyond its Scratch, and ends with MemoryLimit when that is full.
+@test
+fn re9_scratch_is_all_the_memory() -> Result[(), String] {
+    let mut text = string.new()
+    string.push_repeat(mut text, "aBéÉ", 2500)
+    let rows: List[
+        (String, u64, bool),
+    ] = [
+        ("(a|b|é)*c", 0, true),
+        ("(a|b|é)*c", 65536, true),
+        ("(a|b|é)*c", 4194304, false),
+        ("(\\w*)\\1c", 65536, false),
+    ]
+    for (pattern, budget, full) in rows {
+        let re = backtracker(pattern, backtrack.Pcre, true)
+        let run = bound bytes budget + 16384 {
+            let mut w = backtrack.scratch(re, budget)
+            let _ = backtrack.find(re, mut w, string.as_bytes("abc"), 0, 1000)
+            let got = backtrack.find(re, mut w, string.as_bytes(text), 0, 1000000)
+            (got, backtrack.group(w, 1) == None)
+        }
+        let want = if full {
+            backtrack.MemoryLimit
+        } else {
+            backtrack.StepLimit
+        }
+        match run {
+            Ok((got, true)) if got == want => {},
+            Ok(_) => return Error("\(pattern) in \(budget) bytes: wrong outcome or a group"),
+            Error(_) => return Error("\(pattern) in \(budget) bytes: more memory"),
+        }
+    }
+    Ok(())
+}
+
+/// RE-9. A group answers for the last search alone, and a Scratch of another Regex or an offset
+/// past the text fails.
+@test
+fn re9_scratch_and_offsets() -> Result[(), String] {
+    let re = backtracker("(?<x>a)|b", backtrack.Pcre, false)
+    let mut w = backtrack.scratch(re, 0)
+    let first = backtrack.find(re, mut w, string.as_bytes("ab"), 0, 100)
+    if first != Found(Match(start: 0, end: 1))
+        || backtrack.group(w, 1) != Some(Match(start: 0, end: 1))
+        || backtrack.group(w, 2) != None {
+        return Error("first match")
+    }
+    if backtrack.group_len(re) != 2 || backtrack.group_index(re, "x") != Some(1) {
+        return Error("group names")
+    }
+    let second = backtrack.find(re, mut w, string.as_bytes("ab"), 1, 100)
+    if second != Found(Match(start: 1, end: 2)) || backtrack.group(w, 1) != None {
+        return Error("the second match kept a group")
+    }
+    let last = backtrack.find(re, mut w, string.as_bytes("ab"), 2, 100)
+    if last != NotFound || backtrack.group(w, 0) != None {
+        return Error("a group after NotFound")
+    }
+    let past = raised(
+        isolate(
+            fn() -> bool {
+                let re = backtracker("a", backtrack.Pcre, false)
+                let mut w = backtrack.scratch(re, 0)
+                backtrack.find(re, mut w, string.as_bytes("ab"), 3, 100) == NotFound
+            },
+        ),
+        RAISED_BOUNDS,
+    )
+    let other = raised(
+        isolate(
+            fn() -> bool {
+                let re = backtracker("a", backtrack.Pcre, false)
+                let mut w = backtrack.scratch(backtracker("a", backtrack.Pcre, false), 0)
+                backtrack.find(re, mut w, string.as_bytes("a"), 0, 100) == NotFound
+            },
+        ),
+        RAISED_FAIL,
+    )
+    if !past || !other {
+        return Error("past the end: \(past), another regex: \(other)")
+    }
+    Ok(())
+}
+
+/// RE-9. Counted repeats take no copies, and a program past the size limit is TooBig.
+@test
+fn re9_program_size() -> Result[(), String] {
+    let small = bound bytes 65536 {
+        let re = backtracker(
+            "((a{1,65535}b?){0,65535}c?){1,65535}(\\w{3}){65535}",
+            backtrack.Pcre,
+            false,
+        )
+        backtrack.group_len(re)
+    }
+    let Ok(4) = small else {
+        return Error("counted repeats")
+    }
+    let mut long = string.new()
+    string.push_repeat(mut long, "\\pL", 2500)
+    let options = backtrack.Options(syntax: backtrack.Pcre, ignore_case: false, newline: false)
+    match backtrack.new(long, options) {
+        Error(backtrack.TooBig(_)) => Ok(()),
+        Error(_) => Error("a long pattern: another error"),
+        Ok(_) => Error("a long pattern: accepted"),
+    }
+}
+
+/// RE-9. Basic and Extended give the longest of the leftmost matches with a back-reference too,
+/// whichever alternative or count comes first. An unset group matches nothing.
+@test
+fn re9_longest_with_references() -> Result[(), String] {
+    let rows: List[
+        (String, String, Option[(u64, u64)]),
+    ] = [
+        ("(a|aa)\\1", "aaaa", Some((0, 4))),
+        ("(a*)\\1", "aaaaa", Some((0, 4))),
+        ("(a|ab|abc)(bc|c)?\\1", "xabcab", Some((1, 6))),
+        ("(a|ab)(bcd|c)\\1", "abcdab", Some((0, 5))),
+        ("(a*)*\\1", "aaab", Some((0, 3))),
+        ("(a*)+\\1b", "aaab", Some((0, 4))),
+        ("((a|b)\\2)*", "aabbab", Some((0, 4))),
+        ("((a)|b)\\2", "b", None),
+        ("^(.)(.?).?\\2\\1$", "abcba", Some((0, 5))),
+    ]
+    for (pattern, text, want) in rows {
+        let re = backtracker(pattern, backtrack.Extended, false)
+        let mut w = backtrack.scratch(re, 0)
+        let got = backtrack.find(re, mut w, string.as_bytes(text), 0, 10000)
+        let expected = match want {
+            Some((start, end)) => backtrack.Found(Match(start, end)),
+            None => backtrack.NotFound,
+        }
+        if got != expected {
+            return Error("\(pattern) on \(text)")
+        }
+    }
+    Ok(())
+}

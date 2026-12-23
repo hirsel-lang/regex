@@ -4,9 +4,11 @@
 // The most a POSIX repetition count may be.
 const POSIX_REPEAT_LIMIT: u64 = 32767
 
-fn posix_ast(s: String, options: Options) -> Result[Parser, Error] {
+// With references on, `\1` to `\9` name an earlier group instead of being refused.
+fn posix_ast(s: String, options: Options, references: bool) -> Result[Parser, Error] {
     let basic = options.syntax == Basic
     let mut p = parser(s)?
+    let mut openings: Inline[u64, 10] = [0; 10]
     while p.at < p.width {
         let start = p.at
         let mut c = byte(s, start)
@@ -25,6 +27,9 @@ fn posix_ast(s: String, options: Options) -> Result[Parser, Error] {
             b'(' if operator => {
                 p.at += 1
                 posix_open(mut p, start)?
+                if p.captures < 10 {
+                    openings[p.captures] = start
+                }
             },
             b')' if operator && (basic || p.scope != 0) => {
                 if p.scope == 0 {
@@ -42,6 +47,16 @@ fn posix_ast(s: String, options: Options) -> Result[Parser, Error] {
             b'{' if operator => posix_repeat(s, mut p, basic, start)?,
             b'[' if !escaped => posix_bracket(s, mut p, options.ignore_case)?,
             _ => {
+                if references && escaped && c >= b'1' && c <= b'9' {
+                    let group: u64 = int.widen(c - b'0')
+                    p.at += 1
+                    if group > p.captures || !referable(p, openings[group]) {
+                        return Error(syntax(start, UnsupportedBackreference))
+                    }
+                    let reference = node(Reference, start, p.at, group, 0)
+                    let _ = append(mut p, reference)?
+                    continue
+                }
                 let atom = posix_atom(s, mut p, basic, start, escaped)?
                 let _ = append(mut p, atom)?
             },
@@ -51,6 +66,38 @@ fn posix_ast(s: String, options: Options) -> Result[Parser, Error] {
         return Error(syntax(read(p.ast, p.scope).at, GroupUnclosed))
     }
     Ok(take p)
+}
+
+// Whether the group that opens at `opening` has closed in the open arm or in one around it. As
+// in the C library, a group of an earlier alternative cannot be named in a later one.
+fn referable(p: Parser, opening: u64) -> bool {
+    let mut arm = p.arm
+    let mut scope = p.scope
+    loop {
+        let from = read(p.ast, arm)
+        let start = if from.kind == Arm {
+            from.at
+        } else {
+            from.end
+        }
+        if opening >= start {
+            return true
+        }
+        if scope == 0 {
+            return false
+        }
+        let opener = read(p.ast, scope)
+        if opening >= opener.at {
+            return false
+        }
+        arm = opener.b / 2
+        let parent = read(p.ast, arm)
+        scope = if parent.kind == Arm {
+            parent.a
+        } else {
+            arm
+        }
+    }
 }
 
 fn posix_open(mut p: Parser, start: u64) -> Result[(), Error] {

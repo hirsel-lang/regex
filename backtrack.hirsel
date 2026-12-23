@@ -1,0 +1,897 @@
+/// The pattern syntax `new` reads: PCRE2's, or POSIX basic or extended with the escapes the
+/// GNU tools add. The POSIX syntaxes find the longest of the leftmost matches.
+pub type Syntax: key = Pcre | Basic | Extended
+
+/// How `new` reads a pattern. The names mean what they mean in `regex.Options`.
+pub type Options: key {
+    syntax: Syntax,
+    /// Match letters without regard to case.
+    ignore_case: bool,
+    /// Let `^` and `$` match at every line. In POSIX syntax, `.` and a negated bracket
+    /// then no longer match a newline. In Pcre syntax `.` never depends on this: it matches
+    /// a newline only under `(?s)`.
+    newline: bool
+}
+
+pub type ErrorKind: key =
+    Invalid
+    /// PCRE2 or a POSIX library may accept it, and this package does not.
+    | Unsupported
+    /// A back-reference to a group the pattern does not have, or in POSIX syntax to one that
+    /// has not closed before it.
+    | UnknownGroup
+    /// A look-behind without a greatest length, or one that varies up to more than 255.
+    | UnboundedLookBehind
+
+pub type Error: key = Pattern(at: u64, kind: ErrorKind) | TooBig(u64)
+
+pub type Outcome: key =
+    Found(regex.Match)
+    /// The text has no match.
+    | NotFound
+    /// The search used its steps first, so whether there is a match is not known.
+    | StepLimit
+    /// The search filled its Scratch first, so whether there is a match is not known.
+    | MemoryLimit
+
+/// The `steps` most callers should give `find`.
+pub const DEFAULT_STEPS: u64 = 10000000
+
+/// The `budget` most callers should give `scratch`.
+pub const DEFAULT_BYTES: u64 = 16777216
+
+pub opaque type Regex: shareable + send {
+    owner: Unique,
+    program: Program,
+    names: Map[String, u64],
+    captures: u64,
+    longest: bool,
+}
+
+pub opaque type Scratch: send {
+    owner: Unique,
+    registers: List[u64],
+    // The spans of the last match, two words a group.
+    spans: List[u64],
+    found: bool,
+    stack: List[u64],
+    // The most words the stack may hold. It has the room from the start.
+    room: u64,
+    // States the longest search has been in, under the number of the search that saw them.
+    seen: List[u64],
+    mask: u64,
+    search: u64,
+    // The least letter of a letter's case class, at the letter's low bits with the letter above.
+    letters: List[u64],
+    folded: List[u32],
+    budget: u64,
+}
+
+const UNSET: u64 = regex.ABSENT
+
+const FRAME: u64 = 3
+
+const LEAST_FRAMES: u64 = 64
+
+const LEAST_SEEN: u64 = 16
+
+const LETTERS: u64 = 1024
+
+// A frame's first word is its kind, 29 bits of program counter and a count.
+const BRANCH: u64 = 0
+
+const UNDO: u64 = 1
+
+const RUN: u64 = 2
+
+const LAZY_RUN: u64 = 3
+
+const REACH: u64 = 4
+
+/// Reads and compiles a pattern.
+pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
+    if options.syntax == Pcre {
+        let Tree(
+            nodes: take nodes,
+            ranges: take ranges,
+            names: take names,
+            captures,
+        ) = pcre(pattern, options)?
+        let program = build(take nodes, take ranges, captures, false)?
+        return Ok(Regex(
+            owner: unique.new(),
+            program: take program,
+            names: take names,
+            captures,
+            longest: false,
+        ))
+    }
+    let shared = regex.Options(
+        syntax: if options.syntax == Basic {
+            regex.Basic
+        } else {
+            regex.Extended
+        },
+        longest: true,
+        ignore_case: options.ignore_case,
+        newline: options.newline,
+    )
+    let regex.Hir(
+        nodes: take nodes,
+        ranges: take ranges,
+        ..,
+    ) = match regex.posix_hir(pattern, shared) {
+        Ok(take h) => h,
+        Error(regex.TooBig(n)) => return Error(TooBig(n)),
+        Error(regex.Syntax(e)) => {
+            let kind = match e.kind {
+                regex.UnsupportedBackreference => UnknownGroup,
+                regex.UnsupportedCollation | regex.NestLimitExceeded => Unsupported,
+                _ => Invalid,
+            }
+            return Error(Pattern(at: e.at, kind))
+        },
+    }
+    let mut captures: u64 = 0
+    for n in nodes {
+        if n.kind == regex.Capture {
+            captures = std.order.max(captures, n.a)
+        }
+    }
+    let program = build(take nodes, take ranges, captures, true)?
+    Ok(Regex(owner: unique.new(), program: take program, names: map.new(), captures, longest: true))
+}
+
+fn seen_width(re: Regex) -> u64 {
+    2 + list.len(re.program.keys)
+}
+
+/// Makes the scratch for searches with `re`: all the memory they use, in `budget` bytes or
+/// in the least the pattern needs if that is more.
+pub fn scratch(re: Regex, budget: u64) -> Scratch {
+    let registers = re.program.registers
+    let spans = 2 * (re.captures + 1)
+    let mut letters: u64 = 0
+    for inst in re.program.code {
+        if inst.op == SameFolded {
+            letters = LETTERS
+        }
+    }
+    let fixed = registers + spans + letters
+    let room = int.saturating_sub(budget / 8, fixed)
+    let mut entries: u64 = 0
+    if re.longest {
+        entries = LEAST_SEEN
+        while 4 * entries * seen_width(re) <= room {
+            entries *= 2
+        }
+    }
+    let frames = std.order.max(
+        int.saturating_sub(room, entries * seen_width(re)) / FRAME,
+        LEAST_FRAMES,
+    )
+    let mut w = Scratch(
+        owner: re.owner,
+        registers: list.with_capacity(registers),
+        spans: list.with_capacity(spans),
+        found: false,
+        stack: list.with_capacity(FRAME * frames),
+        room: FRAME * frames,
+        seen: list.with_capacity(entries * seen_width(re)),
+        mask: int.saturating_sub(entries, 1),
+        search: 0,
+        letters: list.with_capacity(letters),
+        folded: list.with_capacity(64),
+        budget: 0,
+    )
+    list.fill(mut w.registers, registers, UNSET)
+    list.fill(mut w.spans, spans, UNSET)
+    list.fill(mut w.seen, entries * seen_width(re), 0)
+    list.fill(mut w.letters, letters, UNSET)
+    w
+}
+
+/// The number of groups, with group 0 for the whole match.
+pub fn group_len(re: Regex) -> u64 {
+    re.captures + 1
+}
+
+/// The number of the group with this name.
+pub fn group_index(re: Regex, name: String) -> Option[u64] {
+    let i = map.get(re.names, name)?
+    Some(i)
+}
+
+/// What group `i` matched in the last search with this Scratch. None unless that search gave
+/// Found and the group took part in the match.
+pub fn group(w: Scratch, i: u64) -> Option[regex.Match] {
+    if !w.found || i >= list.len(w.spans) / 2 || w.spans[2 * i] == UNSET {
+        return None
+    }
+    Some(regex.Match(start: w.spans[2 * i], end: w.spans[2 * i + 1]))
+}
+
+/// Finds the first match that starts at or after `at`, in at most `steps` steps. `at` may be
+/// any offset up to the length; one past it fails with `Bounds`. The text may hold bytes that
+/// are not UTF-8: `.` and every set match whole scalars, so nothing matches such a byte.
+///
+/// A step is one instruction, one character of a run, or one byte or folded character compared
+/// by a back-reference, over all the starts the call tries. Looking for the next place a match
+/// can begin takes none. Fails if `w` was made for another Regex.
+pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outcome {
+    if re.owner != w.owner {
+        fail("regex: scratch belongs to another regex")
+    }
+    w.found = false
+    let width = list.len(data)
+    if at > width {
+        let _ = data[width]
+    }
+    w.budget = steps
+    list.fill_slice(mut w.registers, 0, re.program.registers, UNSET)
+    if re.longest {
+        w.search += 1
+        if w.search >> 32 != 0 {
+            list.fill_slice(mut w.seen, 0, list.len(w.seen), 0)
+            w.search = 1
+        }
+    }
+    let start = re.program.start
+    let mut from = at
+    loop {
+        if !start.any {
+            let Some(candidate) = next_start(start, data, from) else {
+                return NotFound
+            }
+            from = candidate
+        }
+        if from == at || !regex.inside_scalar(data, from) {
+            match attempt(re, mut w, data, at, from) {
+                Matched => {
+                    w.found = true
+                    return Found(regex.Match(start: w.spans[0], end: w.spans[1]))
+                },
+                OutOfSteps => return StepLimit,
+                OutOfMemory => return MemoryLimit,
+                Failed => {},
+            }
+            if start.run != 0 {
+                let set = re.program.sets[start.run - 1]
+                loop {
+                    let n = member(re.program, set, data, from)
+                    if n == 0 {
+                        break
+                    }
+                    from += n
+                }
+            }
+        }
+        if start.anchored || from >= width {
+            return NotFound
+        }
+        from += 1
+    }
+}
+
+fn next_start(start: Start, data: Bytes, from: u64) -> Option[u64] {
+    let width = list.len(data)
+    if start.few {
+        return list.find_byte3(data, from, width, start.bytes[0], start.bytes[1], start.bytes[2])
+    }
+    for i in from .. width {
+        let c: u64 = int.widen(data[i])
+        if (start.first[c / 64] >> int.narrow(c % 64)) & 1 != 0 {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// The width of the scalar at `at` if the set has it, else 0.
+fn member(p: Program, set: Set, data: Bytes, at: u64) -> u64 {
+    if at >= list.len(data) {
+        return 0
+    }
+    let lead = data[at]
+    if lead < 128 {
+        let word = if lead < 64 {
+            set.low >> int.widen(lead)
+        } else {
+            set.high >> int.widen(lead - 64)
+        }
+        return word & 1
+    }
+    let Some((c, end)) = regex.scalar_at(data, at) else {
+        return 0
+    }
+    let x = char.to_u32(c)
+    let mut lo = set.lo
+    let mut hi = set.hi
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if x > p.ranges[2 * mid + 1] {
+            lo = mid + 1
+        } else if x < p.ranges[2 * mid] {
+            hi = mid
+        } else {
+            return end - at
+        }
+    }
+    0
+}
+
+type End: key = Matched | Failed | OutOfSteps | OutOfMemory
+
+fn push(mut w: Scratch, mut top: u64, head: u64, a: u64, b: u64) -> bool {
+    if top == list.len(w.stack) {
+        if top == w.room {
+            return false
+        }
+        list.push(mut w.stack, head)
+        list.push(mut w.stack, a)
+        list.push(mut w.stack, b)
+        top += FRAME
+        return true
+    }
+    w.stack[top] = head
+    w.stack[top + 1] = a
+    w.stack[top + 2] = b
+    top += FRAME
+    true
+}
+
+// Sets a register so that going back restores it.
+fn put_register(mut w: Scratch, mut top: u64, r: u64, value: u64) -> bool {
+    let old = w.registers[r]
+    if old == value {
+        return true
+    }
+    w.registers[r] = value
+    push(mut w, mut top, UNDO, r, old)
+}
+
+fn frame(kind: u64, pc: u64, count: u64) -> u64 {
+    kind | (pc << 3) | (count << 32)
+}
+
+// Takes the frames from `bottom` on off the stack, but keeps those that restore registers.
+fn cut(mut w: Scratch, bottom: u64, top: u64) -> u64 {
+    let mut kept = bottom
+    let mut i = bottom
+    while i < top {
+        if w.stack[i] == UNDO {
+            if kept != i {
+                w.stack[kept] = UNDO
+                w.stack[kept + 1] = w.stack[i + 1]
+                w.stack[kept + 2] = w.stack[i + 2]
+            }
+            kept += FRAME
+        }
+        i += FRAME
+    }
+    kept
+}
+
+// Whether the longest search has been in this state before; if not, it has now. A state it has
+// left without a match, or whose matches it has weighed, needs no second look.
+fn revisits(re: Regex, mut w: Scratch, pc: u64, pos: u64) -> bool {
+    let id = (w.search << 32) | pc
+    let mut hash = int.wrapping_mul(
+        id ^ int.wrapping_mul(pos, 0x9E3779B97F4A7C15),
+        0xD6E8FEB86659FD93,
+    )
+    for r in re.program.keys {
+        hash = int.wrapping_mul(
+            (hash ^ (hash >> 32)) ^ w.registers[int.widen(r)],
+            0x9E3779B97F4A7C15,
+        )
+    }
+    let entry = ((hash ^ (hash >> 32)) & w.mask) * seen_width(re)
+    let mut same = w.seen[entry] == id && w.seen[entry + 1] == pos
+    w.seen[entry] = id
+    w.seen[entry + 1] = pos
+    let mut i = entry + 2
+    for r in re.program.keys {
+        let value = w.registers[int.widen(r)]
+        same = same && w.seen[i] == value
+        w.seen[i] = value
+        i += 1
+    }
+    same
+}
+
+fn record(re: Regex, mut w: Scratch, begin: u64, pos: u64) {
+    w.spans[0] = if w.registers[0] == UNSET {
+        begin
+    } else {
+        w.registers[0]
+    }
+    w.spans[1] = pos
+    for g in 1u64 ..= re.captures {
+        w.spans[2 * g] = w.registers[GROUP_WORDS * g]
+        w.spans[2 * g + 1] = w.registers[GROUP_WORDS * g + 1]
+    }
+}
+
+fn pcre_word(c: char) -> bool {
+    match char.category(c) {
+        Lu | Ll | Lt | Lm | Lo | Mn | Nd | Nl | No | Pc => true,
+        _ => false,
+    }
+}
+
+fn holds(code: u64, data: Bytes, at: u64, pos: u64) -> bool {
+    let width = list.len(data)
+    if code == TEXT_START {
+        return pos == 0
+    }
+    if code == LINE_START {
+        return pos == 0 || (pos != width && data[pos - 1] == b'\n')
+    }
+    if code == TEXT_END {
+        return pos == width
+    }
+    if code == FINAL_END {
+        return pos == width || (pos + 1 == width && data[pos] == b'\n')
+    }
+    if code == LINE_END {
+        return pos == width || data[pos] == b'\n'
+    }
+    if code == SEARCH_START {
+        return pos == at
+    }
+    let before = match regex.scalar_before(data, pos) {
+        Some((c, end)) => end == pos && pcre_word(c),
+        None => false,
+    }
+    let after = match regex.scalar_at(data, pos) {
+        Some((c, _)) => pcre_word(c),
+        None => false,
+    }
+    (before != after) == (code == BOUNDARY)
+}
+
+fn least_letter(mut w: Scratch, c: char) -> u64 {
+    let x = char.to_u32(c)
+    let wide: u64 = int.widen(x)
+    let held = w.letters[wide % LETTERS]
+    if held >> 32 == wide {
+        return held & 0xFFFFFFFF
+    }
+    list.truncate(mut w.folded, 0)
+    ucd.add_range(mut w.folded, x, x)
+    ucd.fold_case_ranges(mut w.folded, 0, true)
+    let least: u64 = int.widen(w.folded[0])
+    w.letters[wide % LETTERS] = (wide << 32) | least
+    least
+}
+
+fn same_letter(mut w: Scratch, a: char, b: char) -> bool {
+    if a == b {
+        return true
+    }
+    if char.to_u32(a) < 128 && char.to_u32(b) < 128 {
+        return char.to_ascii_lower(a) == char.to_ascii_lower(b)
+    }
+    least_letter(mut w, a) == least_letter(mut w, b)
+}
+
+// Runs the program at one start. Every state left to try is a frame on the stack, so going
+// back is taking frames off until one can go on.
+fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64) -> End {
+    let width = list.len(data)
+    let mut budget = w.budget
+    let mut pc: u64 = 0
+    let mut pos = begin
+    let mut top: u64 = 0
+    let mut best: Option[u64] = None
+    loop {
+        if budget == 0 {
+            return OutOfSteps
+        }
+        budget -= 1
+        let inst = re.program.code[pc]
+        let a: u64 = int.widen(inst.a)
+        let b: u64 = int.widen(inst.b)
+        // Whether this way fails, and whether the stack had room.
+        let mut stuck = false
+        let mut room = true
+        match inst.op {
+            Char => {
+                if pos + b > width {
+                    stuck = true
+                } else {
+                    let mut text = a
+                    let end = pos + b
+                    while pos < end && int.widen::[u8, u64](data[pos]) == text & 0xFF {
+                        text >>= 8
+                        pos += 1
+                    }
+                    stuck = pos != end
+                }
+                pc += 1
+            },
+            OneOf => {
+                let n = member(re.program, re.program.sets[a], data, pos)
+                stuck = n == 0
+                pos += n
+                pc += 1
+            },
+            RunGreedy | RunLazy | RunAll => {
+                let set = re.program.sets[a]
+                let most: u64 = if inst.op == RunLazy {
+                    b
+                } else if inst.c == NO_LIMIT {
+                    0xFFFFFFFFFFFFFFFF
+                } else {
+                    int.widen(inst.c)
+                }
+                let mut count: u64 = 0
+                let mut least = pos
+                while count < most {
+                    let n = member(re.program, set, data, pos)
+                    if n == 0 {
+                        break
+                    }
+                    if budget == 0 {
+                        return OutOfSteps
+                    }
+                    budget -= 1
+                    pos += n
+                    count += 1
+                    if count == b {
+                        least = pos
+                    }
+                }
+                if count < b {
+                    stuck = true
+                } else if inst.op == RunLazy {
+                    room = push(mut w, mut top, frame(LAZY_RUN, pc, 0), pos, count)
+                } else if inst.op == RunGreedy && pos != least {
+                    room = push(mut w, mut top, frame(RUN, pc, 0), least, pos)
+                }
+                pc += 1
+            },
+            Split => {
+                if inst.peek != 0
+                    && (pos == width || int.widen::[u8, u32](data[pos]) != inst.peek & 0xFF) {
+                    pc = b
+                } else {
+                    room = push(mut w, mut top, frame(BRANCH, b, 0), pos, 0)
+                    pc = a
+                }
+            },
+            Jump => {
+                pc = a
+            },
+            GroupStart => {
+                room = put_register(mut w, mut top, a + 2, pos)
+                pc += 1
+            },
+            GroupEnd => {
+                let opened = w.registers[a + 2]
+                room = put_register(mut w, mut top, a, opened)
+                    && put_register(mut w, mut top, a + 1, pos)
+                if re.longest {
+                    room = room && put_register(mut w, mut top, a + 2, UNSET)
+                }
+                pc += 1
+            },
+            Check => {
+                stuck = !holds(a, data, at, pos)
+                pc += 1
+            },
+            PosixCheck => {
+                stuck = !regex.assertion(regex.assert_kind(a), b, data, pos)
+                pc += 1
+            },
+            Same => {
+                let mut i = w.registers[a]
+                let end = w.registers[a + 1]
+                if i == UNSET || end - i > width - pos {
+                    stuck = true
+                } else {
+                    while i < end && data[i] == data[pos] {
+                        if budget == 0 {
+                            return OutOfSteps
+                        }
+                        budget -= 1
+                        i += 1
+                        pos += 1
+                    }
+                    stuck = i != end
+                }
+                pc += 1
+            },
+            SameFolded => {
+                let mut i = w.registers[a]
+                let end = w.registers[a + 1]
+                stuck = i == UNSET
+                while !stuck && i < end {
+                    if budget == 0 {
+                        return OutOfSteps
+                    }
+                    budget -= 1
+                    let Some((x, after_x)) = regex.scalar_at(data, i) else {
+                        stuck = true
+                        break
+                    }
+                    let Some((y, after_y)) = regex.scalar_at(data, pos) else {
+                        stuck = true
+                        break
+                    }
+                    if !same_letter(mut w, x, y) {
+                        stuck = true
+                        break
+                    }
+                    i = after_x
+                    pos = after_y
+                }
+                pc += 1
+            },
+            LookStart => {
+                room = put_register(mut w, mut top, a + 1, pos)
+                    && push(mut w, mut top, UNDO, a, w.registers[a])
+                w.registers[a] = top
+                if b == NOT_AHEAD || b == NOT_BEHIND {
+                    room = room && push(mut w, mut top, frame(BRANCH, int.widen(inst.c), 0), pos, 0)
+                }
+                pc += 1
+            },
+            LookEnd => {
+                let bottom = w.registers[a]
+                if b >= BEHIND && pos != w.registers[a + 1] {
+                    stuck = true
+                } else {
+                    let frames = (top - bottom) / FRAME
+                    if budget < frames {
+                        return OutOfSteps
+                    }
+                    budget -= frames
+                    if b == AHEAD || b == BEHIND {
+                        pos = w.registers[a + 1]
+                        top = cut(mut w, bottom, top)
+                        pc += 1
+                    } else {
+                        while top > bottom {
+                            top -= FRAME
+                            if w.stack[top] == UNDO {
+                                w.registers[w.stack[top + 1]] = w.stack[top + 2]
+                            }
+                        }
+                        stuck = true
+                    }
+                }
+            },
+            AtomicStart => {
+                room = push(mut w, mut top, UNDO, a, w.registers[a])
+                w.registers[a] = top
+                pc += 1
+            },
+            AtomicEnd => {
+                let bottom = w.registers[a]
+                let frames = (top - bottom) / FRAME
+                if budget < frames {
+                    return OutOfSteps
+                }
+                budget -= frames
+                top = cut(mut w, bottom, top)
+                pc += 1
+            },
+            StepBack => {
+                let mut back: u64 = 0
+                while back < b {
+                    let Some((_, end)) = regex.scalar_before(data, pos) else {
+                        break
+                    }
+                    if end != pos {
+                        break
+                    }
+                    if budget == 0 {
+                        return OutOfSteps
+                    }
+                    budget -= 1
+                    pos -= 1
+                    while regex.continues(data, pos) {
+                        pos -= 1
+                    }
+                    back += 1
+                }
+                if back < a {
+                    stuck = true
+                } else if back > a {
+                    room = push(mut w, mut top, frame(REACH, pc, back - a), pos, 0)
+                }
+                pc += 1
+            },
+            Zero => {
+                if budget < b {
+                    return OutOfSteps
+                }
+                budget -= b
+                for i in a .. a + b {
+                    room = room && put_register(mut w, mut top, i, UNSET)
+                }
+                pc += 1
+            },
+            Count => {
+                let l = re.program.loops[a]
+                let raw = w.registers[l.register]
+                let count = if raw == UNSET {
+                    0
+                } else {
+                    raw
+                }
+                if count < l.lo {
+                    pc += 1
+                } else if (l.hi != regex.UNBOUNDED && count >= l.hi)
+                    || (l.stops && count != 0 && w.registers[l.register + 1] == pos) {
+                    pc = b
+                } else if l.lazy {
+                    room = push(mut w, mut top, frame(BRANCH, pc + 1, 0), pos, 0)
+                    pc = b
+                } else {
+                    room = push(mut w, mut top, frame(BRANCH, b, 0), pos, 0)
+                    pc += 1
+                }
+            },
+            Enter => {
+                let raw = w.registers[a]
+                room = put_register(
+                    mut w,
+                    mut top,
+                    a,
+                    if raw == UNSET {
+                        1
+                    } else {
+                        raw + 1
+                    },
+                )
+                    && put_register(mut w, mut top, a + 1, pos)
+                pc += 1
+            },
+            Mark => {
+                room = put_register(mut w, mut top, a, pos)
+                pc += 1
+            },
+            Again => {
+                pc = if w.registers[b] == pos {
+                    pc + 1
+                } else {
+                    a
+                }
+            },
+            Leave => {
+                pc = if w.registers[b] == pos {
+                    a
+                } else {
+                    pc + 1
+                }
+            },
+            Keep => {
+                room = put_register(mut w, mut top, 0, pos)
+                pc += 1
+            },
+            Visit => {
+                stuck = revisits(re, mut w, pc, pos)
+                pc += 1
+            },
+            Accept => {
+                if !re.longest {
+                    record(re, mut w, begin, pos)
+                    w.budget = budget
+                    return Matched
+                }
+                let better = match best {
+                    Some(end) => pos > end,
+                    None => true,
+                }
+                if better {
+                    record(re, mut w, begin, pos)
+                    best = Some(pos)
+                    if pos == width {
+                        w.budget = budget
+                        return Matched
+                    }
+                }
+                stuck = true
+            },
+        }
+        if !room {
+            return OutOfMemory
+        }
+        while stuck {
+            if top == 0 {
+                w.budget = budget
+                return if best == None {
+                    Failed
+                } else {
+                    Matched
+                }
+            }
+            top -= FRAME
+            let head = w.stack[top]
+            if head == UNDO {
+                w.registers[w.stack[top + 1]] = w.stack[top + 2]
+                continue
+            }
+            if budget == 0 {
+                return OutOfSteps
+            }
+            budget -= 1
+            pc = (head >> 3) & 0x1FFFFFFF
+            pos = w.stack[top + 1]
+            let kind = head & 7
+            if kind == BRANCH {
+                stuck = false
+            } else if kind == RUN {
+                let least = pos
+                pos = w.stack[top + 2]
+                let peek = re.program.code[pc].peek
+                loop {
+                    pos -= 1
+                    while regex.continues(data, pos) {
+                        pos -= 1
+                    }
+                    if pos == least || peek == 0 || int.widen::[u8, u32](data[pos]) == peek & 0xFF {
+                        break
+                    }
+                    if budget == 0 {
+                        return OutOfSteps
+                    }
+                    budget -= 1
+                }
+                if pos != least {
+                    w.stack[top + 2] = pos
+                    top += FRAME
+                }
+                pc += 1
+                stuck = false
+            } else if kind == LAZY_RUN {
+                let inst = re.program.code[pc]
+                let set = re.program.sets[int.widen(inst.a)]
+                let mut count = w.stack[top + 2]
+                loop {
+                    let n = if inst.c != NO_LIMIT && count >= int.widen(inst.c) {
+                        0
+                    } else {
+                        member(re.program, set, data, pos)
+                    }
+                    if n == 0 {
+                        break
+                    }
+                    pos += n
+                    count += 1
+                    if inst.peek == 0
+                        || (pos != width && int.widen::[u8, u32](data[pos]) == inst.peek & 0xFF) {
+                        stuck = false
+                        break
+                    }
+                    if budget == 0 {
+                        return OutOfSteps
+                    }
+                    budget -= 1
+                }
+                if !stuck {
+                    w.stack[top + 1] = pos
+                    w.stack[top + 2] = count
+                    top += FRAME
+                    pc += 1
+                }
+            } else {
+                let left = (head >> 32) - 1
+                // A stray byte may follow the place the look-behind began.
+                if let Some((_, end)) = regex.scalar_at(data, pos) {
+                    pos = end
+                }
+                if left != 0 {
+                    w.stack[top] = frame(REACH, pc, left)
+                    w.stack[top + 1] = pos
+                    top += FRAME
+                }
+                pc += 1
+                stuck = false
+            }
+        }
+    }
+}

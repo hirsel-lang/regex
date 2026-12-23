@@ -2,10 +2,16 @@
 
 Regular expressions over strings and bytes for Hirsel, with the syntax and leftmost-first
 semantics of Rust's `regex` crate, or with POSIX basic and extended syntax and
-leftmost-longest matching. The package is `hirsel.ai/regex@2`: pure Hirsel,
+leftmost-longest matching. Its `backtrack` module adds look-around and back-references, for
+patterns in PCRE2 or POSIX syntax. The package is `hirsel.ai/regex@2`: pure Hirsel,
 with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
+
+## Changes in 2.3.0
+
+The new module `backtrack` matches what a linear-time engine cannot: look-around,
+back-references, atomic groups and possessive repeats. The rest of the package is unchanged.
 
 ## Changes in 2.2.0
 
@@ -90,7 +96,7 @@ let hit = regex.find_bytes(re, mut cache, line, 0)
 `Basic` is the other POSIX syntax and `Perl` the one `new` reads. `longest` picks the longest
 of the leftmost matches, as POSIX asks. `newline` lets `^` and `$` match at every line. The
 options work with every search. Back-references and collating elements of several characters
-are refused by name.
+are refused by name; the `backtrack` module matches the first.
 
 `find_bytes` searches bytes that need not be UTF-8, at the cost of `find`, with the answers
 of the crate's `regex::bytes`. A byte that belongs to no scalar matches nothing. The start is
@@ -98,9 +104,37 @@ any offset up to the length, and an empty match may stand at any offset, inside 
 too: to step past one, search again from the next byte, or from the next character if your
 caller must not split them.
 
+## Look-around and back-references
+
+`regex.backtrack` tries one way after another, as PCRE2 does, so a pattern can take
+exponential time. Every search therefore has a step limit and a fixed amount of memory:
+
+```hirsel
+let options = regex.backtrack.Options(syntax: Pcre, ignore_case: false, newline: true)
+let re = regex.backtrack.new("(?<!un)(\\w+) \\1(?=\\W)", options)?
+let mut scratch = regex.backtrack.scratch(re, regex.backtrack.DEFAULT_BYTES)
+match regex.backtrack.find(re, mut scratch, line, 0, regex.backtrack.DEFAULT_STEPS) {
+    Found(m) => use(m, regex.backtrack.group(scratch, 1)),
+    NotFound => {},
+    StepLimit | MemoryLimit => give_up(),
+}
+```
+
+- **`Pcre`** gives PCRE2's first match in UTF mode with Unicode properties. Recursion,
+  conditionals and verbs are refused as `Unsupported`.
+- **`Basic`** and **`Extended`** give the longest of the leftmost matches, with `\1` to `\9`.
+- **Limits.** `StepLimit` and `MemoryLimit` mean that the answer is not known, never that there
+  is no match. Start with `DEFAULT_STEPS` (10,000,000) and `DEFAULT_BYTES` (16 MiB). A search
+  that used all those steps took 0.04 to 0.6 seconds for 14 catastrophic patterns, on one core
+  of a busy EPYC 7401P from 2017. In that much memory `(a|b)*c` can cross about 150 KB of text.
+- **`Scratch`** holds all the memory of a search. Make one for each task and reuse it.
+
+Prefer the rest of the package for a pattern it accepts: it is faster and always finishes.
+[SPEC.md](SPEC.md) has the full contract (RE-9).
+
 ## Limits to know
 
-One search takes time linear in the text for any pattern, and so does a whole pass over it:
+Outside `backtrack`, one search takes time linear in the text for any pattern, and so does a whole pass over it:
 `count`, `replace`, `split`, or a cursor stepped by `next` to the end. That holds even when a
 pattern keeps looking far past each match, as `a+z|a` does on a run of `a`, where the Rust
 crate, RE2 and Go take quadratic time. The factor grows with the square of the pattern's
@@ -116,7 +150,7 @@ which Perl constructs are refused or mean something else (RE-2).
 cache, so a caller can admit it ahead.
 Compilation scratch is charged to the caller's limit and refuses with `Capacity`. Every
 call and loop inside the package takes a step, and a warm cache saves steps. See
-[SPEC.md](SPEC.md) for the full contract, rules RE-1 to RE-8.
+[SPEC.md](SPEC.md) for the full contract, rules RE-1 to RE-9.
 
 ## Example
 
@@ -147,6 +181,8 @@ that the Unicode classes from `hirsel.ai/unicode` agree with `std.char` on every
 patterns and haystacks, and `find_bytes` with `regex::bytes` from every offset of random
 bytes. `posix_cases.hirsel` holds the GNU C library's answers for POSIX
 patterns, and [`tools/posix`](tools/README.md) compares random ones.
+`pcre_cases.hirsel` holds `pcre2test`'s answers for `backtrack`, and [`tools/pcre`](tools/README.md)
+compares random patterns with look-around, references and nested groups.
 [`bench/`](bench/README.md) times eight workloads.
 
 ## License

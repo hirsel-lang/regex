@@ -1,0 +1,534 @@
+// Compares the backtracking engine with PCRE2. `pcre random SEED COUNT` writes COUNT generated
+// patterns with texts as input for pcre2test, `pcre longest SEED COUNT` COUNT patterns in the
+// syntax POSIX extended expressions share, with every part of their texts, and `pcre check LOG`
+// compares pcre2test's output, a file in the directory granted as `logs`.
+type Random {
+    state: u64,
+    // The groups the pattern has so far.
+    groups: u64,
+}
+
+fn below(mut r: Random, n: u64) -> u64 {
+    r.state ^= int.wrapping_shl(r.state, 13)
+    r.state ^= r.state >> 7
+    r.state ^= int.wrapping_shl(r.state, 17)
+    (r.state >> 20) % n
+}
+
+fn add(mut out: String, mut r: Random, choices: List[String]) {
+    string.push(mut out, choices[below(mut r, list.len(choices))])
+}
+
+fn letter(mut out: String, mut r: Random) {
+    add(
+        mut out,
+        mut r,
+        [
+            "a",
+            "a",
+            "a",
+            "a",
+            "b",
+            "b",
+            "b",
+            "c",
+            "c",
+            "A",
+            "B",
+            "é",
+            "É",
+            "k",
+            "\u{212a}",
+            "s",
+            "ſ",
+            "ß",
+            "ẞ",
+            "1",
+            "_",
+            "-",
+        ],
+    )
+}
+
+fn class(mut out: String, mut r: Random) {
+    add(mut out, mut r, ["[", "[", "[^"])
+    if below(mut r, 14) == 0 {
+        string.push(mut out, "]")
+    }
+    for _ in 0u64 .. 1 + below(mut r, 3) {
+        add(
+            mut out,
+            mut r,
+            [
+                "a",
+                "b",
+                "c",
+                "é",
+                "a-c",
+                "A-Z",
+                "à-ÿ",
+                "0-9",
+                "\\w",
+                "\\W",
+                "\\d",
+                "\\D",
+                "\\s",
+                "\\S",
+                "\\h",
+                "\\v",
+                "\\n",
+                "[:alpha:]",
+                "[:^alpha:]",
+                "[:upper:]",
+                "[:lower:]",
+                "[:punct:]",
+                "[:space:]",
+                "[:word:]",
+                "\\p{L}",
+                "\\P{L}",
+                "\\p{Lu}",
+                "\\p{Ll}",
+                ".",
+                "*",
+                "\\]",
+                "[",
+                "^",
+                "k",
+                "ſ",
+                "\\x{212a}",
+            ],
+        )
+    }
+    if below(mut r, 10) == 0 {
+        string.push(mut out, "-")
+    }
+    string.push(mut out, "]")
+}
+
+fn group(mut out: String, mut r: Random, depth: u64) {
+    let kind = below(mut r, 40)
+    if kind < 18 {
+        r.groups += 1
+    }
+    if kind < 16 {
+        string.push(mut out, "(")
+    } else if kind < 18 {
+        string.push(mut out, "(?<n\(below(mut r, 100000))>")
+    } else {
+        add(
+            mut out,
+            mut r,
+            [
+                "(?:",
+                "(?:",
+                "(?:",
+                "(?=",
+                "(?=",
+                "(?!",
+                "(?!",
+                "(?<=",
+                "(?<=",
+                "(?<!",
+                "(?>",
+                "(?>",
+                "(?i:",
+                "(?-i:",
+                "(?s:",
+                "(?m:",
+                "(?-m:",
+            ],
+        )
+    }
+    arms(mut out, mut r, depth)
+    string.push(mut out, ")")
+}
+
+fn reference(mut out: String, mut r: Random) {
+    if r.groups == 0 {
+        string.push(mut out, "b")
+    } else if below(mut r, 30) == 0 {
+        add(mut out, mut r, ["\\g{+1}", "\\9"])
+    } else {
+        string.push(mut out, "\\\(1 + below(mut r, std.order.min(r.groups, 9)))")
+    }
+}
+
+fn atom(mut out: String, mut r: Random, depth: u64) -> bool {
+    let kind = below(mut r, 40)
+    if kind < 14 {
+        letter(mut out, mut r)
+    } else if kind < 17 {
+        string.push(mut out, ".")
+    } else if kind < 20 {
+        class(mut out, mut r)
+    } else if kind < 22 {
+        add(
+            mut out,
+            mut r,
+            [
+                "\\w",
+                "\\W",
+                "\\d",
+                "\\D",
+                "\\s",
+                "\\S",
+                "\\h",
+                "\\H",
+                "\\v",
+                "\\V",
+                "\\N",
+                "\\R",
+                "\\n",
+                "\\p{Lu}",
+                "\\P{Lu}",
+                "\\p{L}",
+                "\\x{e9}",
+                "\\xe9",
+                "\\101",
+            ],
+        )
+    } else if kind < 24 {
+        add(
+            mut out,
+            mut r,
+            [
+                "^",
+                "$",
+                "^",
+                "$",
+                "\\A",
+                "\\z",
+                "\\Z",
+                "\\b",
+                "\\B",
+                "\\G",
+                "\\b",
+                "(?i)",
+                "(?-i)",
+                "(?s)",
+                "(?m)",
+            ],
+        )
+        return false
+    } else if kind < 28 {
+        reference(mut out, mut r)
+    } else if depth > 0 {
+        group(mut out, mut r, depth - 1)
+    } else {
+        string.push(mut out, "b")
+    }
+    true
+}
+
+fn arms(mut out: String, mut r: Random, depth: u64) {
+    let several = if below(mut r, 4) == 0 {
+        1 + below(mut r, 2)
+    } else {
+        0
+    }
+    for i in 0u64 ..= several {
+        if i != 0 {
+            string.push(mut out, "|")
+        }
+        if below(mut r, 10) == 0 {
+            continue
+        }
+        for _ in 0u64 .. 1 + below(mut r, 3) {
+            if atom(mut out, mut r, depth) && below(mut r, 5) < 2 {
+                add(
+                    mut out,
+                    mut r,
+                    [
+                        "*",
+                        "*",
+                        "+",
+                        "+",
+                        "?",
+                        "?",
+                        "{2}",
+                        "{0,2}",
+                        "{1,}",
+                        "{,2}",
+                        "{2,3}",
+                        "{0}",
+                        "{1,2}",
+                        "{2,}",
+                    ],
+                )
+                add(mut out, mut r, ["", "", "", "", "?", "?", "+"])
+            }
+        }
+    }
+}
+
+fn soup(mut out: String, mut r: Random) {
+    for _ in 0u64 .. 1 + below(mut r, 7) {
+        add(
+            mut out,
+            mut r,
+            [
+                "a",
+                "b",
+                "é",
+                "*",
+                "+",
+                "?",
+                "{",
+                "}",
+                "(",
+                ")",
+                "|",
+                "^",
+                "$",
+                ".",
+                "[",
+                "]",
+                "-",
+                ",",
+                "1",
+                "2",
+                "8",
+                "(?",
+                "(?:",
+                "(?<",
+                ">",
+                "(?P<n>",
+                "(?P=n)",
+                "(?=",
+                "(?<!",
+                "\\k{n}",
+                "\\g{",
+                "\\g1",
+                "[a",
+                "[^",
+                "[:",
+                ":]",
+                "[:alpha:]",
+                "[:^",
+                "\\w",
+                "\\b",
+                "\\Q",
+                "\\E",
+                "\\x",
+                "\\x{",
+                "\\0",
+                "\\o{",
+                "\\p{",
+                "\\pL",
+                "L",
+                "i",
+                "\\c",
+                "\\8",
+                "\\12",
+                "\\K",
+                "\\N",
+                "\\R",
+                "(?i)",
+                "(?x)",
+                " ",
+                "#",
+                "(?#",
+                "{2}",
+                "{1,",
+                "\\N{U+",
+                "n",
+                ":",
+                "=",
+                "!",
+                "\\_",
+                "\\e",
+            ],
+        )
+    }
+}
+
+fn subject(mut out: String, mut r: Random) -> u64 {
+    let mut starts: List[u64] = [0]
+    let mut width: u64 = 0
+    let broken = below(mut r, 6) == 0
+    for _ in 0u64 .. below(mut r, 10) {
+        let before = string.byte_len(out)
+        if broken && below(mut r, 3) == 0 {
+            add(mut out, mut r, ["\\xff", "\\xc3", "\\xa9", "\\xe2\\x82"])
+            // What follows must not complete the character.
+            string.push(mut out, "a")
+        } else if below(mut r, 8) == 0 {
+            add(mut out, mut r, ["\\x0a", "\\x0a", "\\x20", ".", "\\x0d\\x0a", "٣"])
+        } else {
+            letter(mut out, mut r)
+        }
+        let mut at = before
+        let b = string.as_bytes(out)
+        while at < list.len(b) {
+            at += if b[at] == b'\\' {
+                4
+            } else {
+                1
+            }
+            width += 1
+        }
+        list.push(mut starts, width)
+    }
+    starts[below(mut r, list.len(starts))]
+}
+
+fn random(seed: u64, count: u64, out: Stdout) waits {
+    let mut r = Random(state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1, groups: 0)
+    let mut text = string.new()
+    for _ in 0u64 .. count {
+        string.push(mut text, "~")
+        r.groups = 0
+        let odd = below(mut r, 5) == 0
+        if odd {
+            soup(mut text, mut r)
+            // The delimiter must not be escaped.
+            string.push(mut text, "a")
+        } else {
+            arms(mut text, mut r, 3)
+        }
+        string.push(mut text, "~utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess")
+        add(mut text, mut r, ["", "", ",caseless", ",caseless,multiline", ",multiline"])
+        string.push(mut text, "\n")
+        for i in 0u64 .. 6 {
+            let from = subject(mut text, mut r)
+            string.push(mut text, "\\=allaftertext,allcaptures")
+            if i % 3 == 2 && from != 0 {
+                string.push(mut text, ",offset=\(from)")
+            }
+            string.push(mut text, "\n")
+        }
+        string.push(mut text, "\n")
+        if string.byte_len(text) > 65536 {
+            let _ = stdout.write(out, text)
+            string.truncate(mut text, 0)
+        }
+    }
+    let _ = stdout.write(out, text)
+}
+
+// The constructs POSIX extended syntax and PCRE2 read alike; an open group is not referred to.
+fn extended(mut out: String, mut r: Random, mut closed: List[u64], depth: u64) {
+    let before = list.len(closed)
+    let mut inside: List[u64] = list.new()
+    for i in 0u64 ..= below(mut r, 5) / 4 + below(mut r, 5) / 4 {
+        if i != 0 {
+            string.push(mut out, "|")
+        }
+        for _ in 0u64 .. below(mut r, 4) {
+            let kind = below(mut r, 20)
+            if kind < 5 && list.len(closed) != 0 {
+                string.push(mut out, "\\\(closed[below(mut r, list.len(closed))])")
+            } else if kind < 12 || depth == 0 {
+                add(mut out, mut r, ["a", "a", "b", "b", "a", ".", "[ab]", "[^a]", "é", "A"])
+            } else {
+                r.groups += 1
+                let index = r.groups
+                string.push(mut out, "(")
+                extended(mut out, mut r, mut closed, depth - 1)
+                string.push(mut out, ")")
+                if index < 10 {
+                    list.push(mut closed, index)
+                }
+            }
+            if below(mut r, 5) < 2 {
+                add(mut out, mut r, ["*", "+", "?", "{2}", "{0,2}", "{1,}", "{1,3}", "{2,}"])
+            }
+        }
+        // A branch cannot refer to a group of the one before it, but what follows both can.
+        for k in before .. list.len(closed) {
+            list.push(mut inside, closed[k])
+        }
+        list.truncate(mut closed, before)
+    }
+    for index in inside {
+        list.push(mut closed, index)
+    }
+}
+
+// Asks whether each part of a text matches as a whole, the leftmost and then the longest first.
+fn longest(seed: u64, count: u64, out: Stdout) waits {
+    let mut r = Random(state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1, groups: 0)
+    let mut text = string.new()
+    for _ in 0u64 .. count {
+        let mut pattern = string.from("~")
+        r.groups = 0
+        let mut closed: List[u64] = list.new()
+        extended(mut pattern, mut r, mut closed, 3)
+        string.push(mut pattern, "~utf,ucp,no_start_optimize,no_auto_possess")
+        add(mut pattern, mut r, ["", "", ",caseless"])
+        for _ in 0u64 .. 3 {
+            let mut ends: List[u64] = [0]
+            let mut subject = string.new()
+            for _ in 0u64 .. below(mut r, 7) {
+                add(mut subject, mut r, ["a", "a", "a", "b", "b", "é", "A", "É"])
+                list.push(mut ends, string.byte_len(subject))
+            }
+            string.push(mut text, "\(pattern)\n")
+            let n = list.len(ends)
+            for i in 0u64 .. n {
+                for k in i .. n {
+                    let end = ends[n - 1 - (k - i)]
+                    string.push(mut text, string.slice(subject, 0, end))
+                    string.push(mut text, "\\=anchored,endanchored,offset=\(ends[i])\n")
+                }
+            }
+            string.push(mut text, "\n")
+        }
+        if string.byte_len(text) > 65536 {
+            let _ = stdout.write(out, text)
+            string.truncate(mut text, 0)
+        }
+    }
+    let _ = stdout.write(out, text)
+}
+
+fn check(logs: Dir, name: String, out: Stdout, err: Stderr) -> Result[(), Exit] waits {
+    let mut raw: Bytes = list.new()
+    if let Error(_) = std.file.read(logs, mut raw, name) {
+        let _ = stderr.write_line(err, "cannot read \(name)")
+        return Error(Exit(status: 1))
+    }
+    let Ok(log) = string.from_utf8(take raw) else {
+        let _ = stderr.write_line(err, "\(name) is not UTF-8")
+        return Error(Exit(status: 1))
+    }
+    let report = pcre_log.check(log)
+    for failure in report.failures {
+        let _ = stderr.write_line(err, failure)
+    }
+    let _ = stdout.write(
+        out, "\(report.patterns) patterns, \(report.searches) searches, \(report.refused) refused, \(report.unsupported) unsupported, \(report.limited) limited, \(report.skipped) skipped\n",
+    )
+    if list.len(report.failures) != 0 || report.searches == 0 {
+        return Error(Exit(status: 1))
+    }
+    Ok(())
+}
+
+pub fn main(argv: Args, out: Stdout, err: Stderr, logs: Dir) -> Result[(), Exit] waits {
+    if args.len(argv) == 3 {
+        let seed = int.parse::[u64](option.unwrap(args.get(argv, 1)))
+        let count = int.parse::[u64](option.unwrap(args.get(argv, 2)))
+        if let (Ok(seed), Ok(count)) = (seed, count) {
+            match option.unwrap(args.get(argv, 0)) {
+                "random" => {
+                    random(seed, count, out)
+                    return Ok(())
+                },
+                "longest" => {
+                    longest(seed, count, out)
+                    return Ok(())
+                },
+                _ => {},
+            }
+        }
+    }
+    if args.len(argv) == 2 && option.unwrap(args.get(argv, 0)) == "check" {
+        return check(logs, option.unwrap(args.get(argv, 1)), out, err)
+    }
+    let _ = stderr.write_line(
+        err,
+        "usage: pcre random SEED COUNT | pcre longest SEED COUNT | pcre check LOG",
+    )
+    Error(Exit(status: 2))
+}

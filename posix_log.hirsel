@@ -112,6 +112,21 @@ fn differs(re: regex.Regex, mut c: regex.Cache, text: Bytes, want: String) -> Op
     None
 }
 
+/// Compares the backtracking engine with the C library's span.
+fn backtrack_differs(re: regex.backtrack.Regex, text: Bytes, want: String) -> Option[String] {
+    let mut w = regex.backtrack.scratch(re, 65536)
+    let got = match regex.backtrack.find(re, mut w, text, 0, 2000000) {
+        Found(m) => shown(Some(m)),
+        NotFound => string.from("-"),
+        StepLimit => string.from("StepLimit"),
+        MemoryLimit => string.from("MemoryLimit"),
+    }
+    if got != want {
+        return Some("backtrack \(got)")
+    }
+    None
+}
+
 fn check_row(line: String, mut report: Report) {
     let fields = split(line, "\t")
     let flags = fields[0]
@@ -134,7 +149,34 @@ fn check_row(line: String, mut report: Report) {
     )
     report.patterns += 1
     let got = regex.new_with(pattern, options)
+    let references = match got {
+        Error(regex.Syntax(e)) => e.kind == regex.UnsupportedBackreference,
+        _ => false,
+    }
+    let backtracks = regex.backtrack.new(
+        pattern,
+        regex.backtrack.Options(
+            syntax: if options.syntax == regex.Extended {
+                regex.backtrack.Extended
+            } else {
+                regex.backtrack.Basic
+            },
+            ignore_case: options.ignore_case,
+            newline: options.newline,
+        ),
+    )
     if list.len(fields) == 3 {
+        let kind = match backtracks {
+            Error(regex.backtrack.Pattern(kind, ..)) => Some(kind),
+            _ => None,
+        }
+        if kind == None
+            || (
+                fields[2] != "!"
+                    && (fields[2] == "!6") != (kind == Some(regex.backtrack.UnknownGroup))
+            ) {
+            list.push(mut report.failures, "\(line): wrong refusal by backtrack")
+        }
         report.refused += 1
         let refusal = match got {
             Error(regex.Syntax(e)) => "!\(code(e.kind))",
@@ -161,6 +203,35 @@ fn check_row(line: String, mut report: Report) {
                 mut report
                     .failures, "\(flags) \(fields[1]): \(refusal), the C library \(fields[2])",
             )
+        }
+        return
+    }
+    let mut other: Option[regex.backtrack.Regex] = None
+    if !perl {
+        match backtracks {
+            Ok(take b) => {
+                other = Some(take b)
+            },
+            Error(_) => {
+                list.push(mut report.failures, "\(line): refused by backtrack")
+                return
+            },
+        }
+    }
+    if references {
+        let Some(b) = other else {
+            return
+        }
+        let mut i: u64 = 2
+        while i + 1 < list.len(fields) {
+            report.searches += 1
+            if let Some(why) = backtrack_differs(b, decoded(fields[i]), fields[i + 1]) {
+                list.push(
+                    mut report
+                        .failures, "\(flags) \(fields[1]) on \(fields[i]): \(why), wanted \(fields[i + 1])",
+                )
+            }
+            i += 2
         }
         return
     }
@@ -192,6 +263,11 @@ fn check_row(line: String, mut report: Report) {
             }
         } else {
             found = differs(re, mut c, text, fields[i + 1])
+            if found == None {
+                if let Some(b) = other {
+                    found = backtrack_differs(b, text, fields[i + 1])
+                }
+            }
         }
         if let Some(why) = found {
             list.push(

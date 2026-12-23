@@ -1,11 +1,11 @@
-type Hir {
+pkg type Hir {
     nodes: List[Node],
     ranges: List[u32],
     names: List[u32]
 }
 
 // Flags in HIR Repeat.more. The count pass records them before emission.
-const REPEAT_LAZY: u64 = 1
+pkg const REPEAT_LAZY: u64 = 1
 
 const REPEAT_NULLABLE: u64 = 2
 
@@ -26,6 +26,21 @@ const EXIT_REPEAT: u64 = 2
 const ENTER_ARM: u64 = 0
 
 cold fn compile_hir(s: String, options: Options) -> Result[Hir, Error] {
+    let parsed = if options.syntax == Perl {
+        ast(s)?
+    } else {
+        posix_ast(s, options, false)?
+    }
+    lower(s, take parsed, options)
+}
+
+/// Translates a POSIX pattern whose back-references stay in the arena as Reference nodes.
+pkg cold fn posix_hir(s: String, options: Options) -> Result[Hir, Error] {
+    let parsed = posix_ast(s, options, true)?
+    lower(s, take parsed, options)
+}
+
+cold fn lower(s: String, take parsed: Parser, options: Options) -> Result[Hir, Error] {
     let mut active = UNICODE
     if options.ignore_case {
         active |= INSENSITIVE
@@ -35,11 +50,6 @@ cold fn compile_hir(s: String, options: Options) -> Result[Hir, Error] {
     }
     if options.syntax != Perl {
         active |= POSIX
-    }
-    let parsed = if options.syntax == Perl {
-        ast(s)?
-    } else {
-        posix_ast(s, options)?
     }
     check_depth(parsed.ast)?
     let mut nodes: List[Node] = list.with_capacity(parsed.width + 1)
@@ -144,6 +154,10 @@ cold fn translate_atom(
     let lo = list.len(ranges) / 2
     if n.kind == Assert {
         result.b = active & (MULTILINE | CRLF | UNICODE | POSIX)
+        return Ok(result)
+    }
+    if n.kind == Reference {
+        result.b = active & INSENSITIVE
         return Ok(result)
     }
     if n.kind == Dot {

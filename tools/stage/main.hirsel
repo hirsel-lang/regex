@@ -1,10 +1,10 @@
 // Stage a workspace in DEST with the regex package (this checkout, or PACKAGE) as member
-// `regex` beside `examples`, `bench`, `re2` and `posix`, because a Path dependency must name a
+// `regex` beside `examples`, `bench`, `re2`, `posix` and `pcre`, because a Path dependency must name a
 // workspace member. Paths are relative to the repository root. Run from this directory:
 // hirsel run . --frozen -- DEST [PACKAGE]
 
 const WORKSPACE: String =
-    "pkg_v1.Workspace(members: [\"regex\", \"examples\", \"bench\", \"re2\", \"posix\"])\n"
+    "pkg_v1.Workspace(members: [\"regex\", \"examples\", \"bench\", \"re2\", \"posix\", \"pcre\"])\n"
 
 /// Copy the manifest and the top-level .hirsel files of `from` into DEST/`to`.
 fn stage(root: Dir, from: String, dest: String, to: String) -> Result[u64, String] waits {
@@ -36,7 +36,7 @@ fn run(root: Dir, dest: String, package: String) -> Result[(), String] waits {
     stage(root, package, dest, "regex")?
     stage(root, "examples", dest, "examples")?
     stage(root, "bench", dest, "bench")?
-    for name in ["re2", "posix"] {
+    for name in ["re2", "posix", "pcre"] {
         stage(root, "tools/\(name)", dest, name)?
         let mut log: Bytes = list.new()
         std.file.read(root, mut log, "\(name)_log.hirsel") ?=> |_| "cannot read \(name)_log.hirsel"
