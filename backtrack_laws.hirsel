@@ -15,15 +15,15 @@ fn re9_steps_bound_the_work() -> Result[(), String] {
         (p, false, "(a+)+$", "a", 40),
         (p, false, "(a|aa)+$", "a", 60),
         (p, false, "(\\w+\\s?)+$", "word ", 30),
-        (p, false, "(.*)*\\1x", "ab", 30),
-        (p, false, "(x+x+)+y", "x", 40),
+        (p, false, "(.*)*\\1[xy]", "ab", 30),
+        (p, false, "(x+x+)+[yz]", "x", 40),
         (p, false, "(?=(a+))(a*b?)*\\1c", "a", 40),
         (p, true, "(é+)+\\1$", "éÉ", 30),
         (p, true, "(é*)\\1c", "éÉ", 1000),
         (p, false, "(?:(?<=a{1,200})a|b)+c", "a", 1000),
         (p, false, "(?:a?){60}a{60}", "a", 59),
         (p, false, "(?:(?>a+?)|b)*?c", "ab", 40000),
-        (e, false, "(a*)(a*)(a*)(\\1|\\2|\\3)*c", "a", 200),
+        (e, false, "(a*)(a*)(a*)(\\1|\\2|\\3)*[cd]", "a", 200),
         (e, true, "(é*)*\\1c", "éÉ", 1000),
     ]
     for (syntax, fold, pattern, unit, count) in rows {
@@ -163,6 +163,7 @@ fn re9_longest_with_references() -> Result[(), String] {
         ("(a|ab|abc)(bc|c)?\\1", "xabcab", Some((1, 6))),
         ("(a|ab)(bcd|c)\\1", "abcdab", Some((0, 5))),
         ("(a*)*\\1", "aaab", Some((0, 3))),
+        ("(.*)\\1b", "xaabaabbx b", Some((1, 8))),
         ("(a*)+\\1b", "aaab", Some((0, 4))),
         ("((a|b)\\2)*", "aabbab", Some((0, 4))),
         ("((a)|b)\\2", "b", None),
@@ -203,6 +204,10 @@ fn re9_skipping_changes_no_answer() -> Result[(), String] {
         "(?:f?o{17,}|b){2,3}_",
         "\\W_|\\d\\D_",
         "(?s)o.f.*x",
+        "(\\w*)o?\\1_",
+        "f.*(b|o).*\\1_",
+        "(?s)(.*).\\1x",
+        "(\\W?).*\\1\u{e9}",
     ]
     let texts: List[
         Bytes,

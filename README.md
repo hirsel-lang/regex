@@ -8,6 +8,13 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.4.3
+
+- A `backtrack` search is a cancellation point every 65,536 steps or so, so cancelling its task stops
+  it soon. Before, it went on until its steps ran out.
+- Where a pattern without look-around and atomic groups ends in a literal, as `(.*)(.*)\2\1x` does, a
+  greedy repeat stops at the last place that literal stands. Such searches take far fewer steps.
+
 ## Changes in 2.4.2
 
 Two answers beside a byte that is not UTF-8 are now those of the engines they stand for:

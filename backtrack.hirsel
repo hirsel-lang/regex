@@ -66,6 +66,8 @@ pub opaque type Scratch: send {
     letters: List[u64],
     folded: List[u32],
     budget: u64,
+    // What is left of the budget when the search next looks whether the task is cancelled.
+    due: u64,
     scan: Option[regex.Cache],
 }
 
@@ -85,6 +87,12 @@ const PATIENCE: u64 = 4
 // The scan's starts that may fail before a search goes on without it. Each can cost a look at
 // the whole text.
 const TRUST: u64 = 16
+
+// The bytes at the end of the text to look through for the literal that ends every match.
+const TAIL: u64 = 256
+
+// The steps between two looks at whether the task is cancelled.
+const CHECK_STEPS: u64 = 65536
 
 // A frame's first word is its kind, 29 bits of program counter and a count.
 const BRANCH: u64 = 0
@@ -209,6 +217,7 @@ pub fn scratch(re: Regex, budget: u64) -> Scratch {
         letters: list.with_capacity(letters),
         folded: list.with_capacity(64),
         budget: 0,
+        due: 0,
         scan: take cache,
     )
     list.fill(mut w.registers, registers, UNSET)
@@ -244,7 +253,8 @@ pub fn group(w: Scratch, i: u64) -> Option[regex.Match] {
 ///
 /// A step is one instruction, one character of a run, or one byte or folded character compared
 /// by a back-reference, over all the starts the call tries. Looking for the next place a match
-/// can begin takes none. Fails if `w` was made for another Regex.
+/// can begin takes none. Fails if `w` was made for another Regex. A long search is a
+/// cancellation point every 65,536 steps or so.
 pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outcome {
     if re.owner != w.owner {
         fail("regex: scratch belongs to another regex")
@@ -255,12 +265,27 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
         let _ = data[width]
     }
     w.budget = steps
+    w.due = int.saturating_sub(steps, CHECK_STEPS)
     list.fill_slice(mut w.registers, 0, re.program.registers, UNSET)
     if re.longest {
         w.search += 1
         if w.search >> 32 != 0 {
             list.fill_slice(mut w.seen, 0, list.len(w.seen), 0)
             w.search = 1
+        }
+    }
+    let mut stop = width
+    if re.program.last != 0 {
+        let floor = std.order.max(at, int.saturating_sub(width, TAIL))
+        while stop > floor && int.widen::[u8, u32](data[stop - 1]) != re.program.last & 0xFF {
+            stop -= 1
+        }
+        if stop != floor {
+            stop -= 1
+        } else if floor == at {
+            return NotFound
+        } else {
+            stop = width
         }
     }
     let start = re.program.start
@@ -293,7 +318,7 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
         if between {
             failed += 1
         } else {
-            match attempt(re, mut w, data, at, from) {
+            match attempt(re, mut w, data, at, from, stop) {
                 Matched => {
                     w.found = true
                     return Found(regex.Match(start: w.spans[0], end: w.spans[1]))
@@ -535,16 +560,23 @@ fn same_letter(mut w: Scratch, a: char, b: char) -> bool {
 
 // Runs the program at one start. Every state left to try is a frame on the stack, so going
 // back is taking frames off until one can go on.
-fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64) -> End {
+// No match goes on from a place after `stop`.
+fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u64) -> End {
     let width = list.len(data)
     let mut budget = w.budget
+    let mut due = w.due
     let mut pc: u64 = 0
     let mut pos = begin
     let mut top: u64 = 0
     let mut best: Option[u64] = None
     loop {
-        if budget == 0 {
-            return OutOfSteps
+        if budget <= due {
+            if budget == 0 {
+                return OutOfSteps
+            }
+            task.check_cancel()
+            due = int.saturating_sub(budget, CHECK_STEPS)
+            w.due = due
         }
         budget -= 1
         let inst = re.program.code[pc]
@@ -583,9 +615,14 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64) -> End {
                 } else {
                     int.widen(inst.c)
                 }
+                let end = if inst.op == RunGreedy {
+                    stop
+                } else {
+                    width
+                }
                 let mut count: u64 = 0
                 let mut least = pos
-                while count < most {
+                while count < most && pos < end {
                     let n = member(re.program, set, data, pos)
                     if n == 0 {
                         break

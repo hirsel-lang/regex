@@ -76,6 +76,9 @@ type Program: shareable + send {
     keys: List[u32],
     registers: u64,
     start: Start,
+    // 256 plus the first byte of the literal that ends every match, where no way that fails can
+    // make another one hold, or 0.
+    last: u32,
 }
 
 type Width: key {
@@ -178,6 +181,7 @@ cold fn build(
             b.code[i].peek = peek(b, i + 1)
         }
     }
+    let last = last_byte(b)
     let Compiler(
         code: take code,
         sets: take sets,
@@ -195,7 +199,28 @@ cold fn build(
         keys: take keys,
         registers,
         start,
+        last,
     ))
+}
+
+fn last_byte(b: Compiler) -> u32 {
+    for inst in b.code {
+        if inst.op == LookStart || inst.op == AtomicStart {
+            return 0
+        }
+    }
+    let root = b.nodes[0]
+    let mut i = root.first
+    if root.more != 0 || i == 0 {
+        return 0
+    }
+    while b.nodes[i].successor != 0 {
+        i = b.nodes[i].successor
+    }
+    if b.nodes[i].kind != regex.Literal {
+        return 0
+    }
+    256 | int.narrow(encoded(int.narrow(b.nodes[i].a)).0 & 0xFF)
 }
 
 fn emit(mut b: Compiler, op: Op, a: u64, second: u64, third: u64) {
