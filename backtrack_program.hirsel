@@ -30,7 +30,8 @@ type Op: key =
     | Accept
 
 // peek is 256 plus the first byte of the text that must follow, where that is known: after a
-// Split's preferred branch or a run. A RunAll has one where the run cannot match that byte.
+// Split's preferred branch or a run. A RunAll has one where the run cannot match that byte. A
+// RunGreedy before a back-reference has COPY plus the first register of its group.
 type Inst: key {
     op: Op,
     a: u32,
@@ -72,7 +73,14 @@ type Start: key {
     fence: u64,
     bar: u8,
     // The run may be empty.
-    loose: bool
+    loose: bool,
+    // Every match begins with a group and then holds it again. With a fence the group is the
+    // leading run; without one it is `twin` single scalars, or there is no such group when 0.
+    twin: u64,
+    // The bytes between the group and its copy.
+    gap: u64,
+    // Whether the group is the run before the fence.
+    echo: bool
 }
 
 // Text that every match holds, or that stands right before it: its first bytes, from `back` bytes
@@ -84,6 +92,14 @@ type Lead: key {
     far: u64,
     // Nothing but this text and conditions on its place makes a match.
     whole: bool
+}
+
+// A condition of a pattern that is one literal otherwise: `at` bytes from the start of the match,
+// and seen after `cost` steps.
+type Condition: key {
+    inst: Inst,
+    at: u64,
+    cost: u64
 }
 
 type Program: shareable + send {
@@ -104,6 +120,9 @@ type Program: shareable + send {
     literal: Bytes,
     rare_a: u64,
     rare_b: u64,
+    // The steps of a match where nothing but the literal and `conditions` makes one, or 0.
+    plain: u64,
+    conditions: List[Condition],
 }
 
 type Width: key {
@@ -137,6 +156,11 @@ const LOOK_BEHIND_LIMIT: u64 = 255
 const GROUP_WORDS: u64 = 3
 
 const NO_LIMIT: u32 = 0xFFFFFFFF
+
+const COPY: u32 = 0x80000000
+
+// The most scalars of a leading group whose copy a search looks for.
+const TWIN_REACH: u64 = 8
 
 cold fn build(
     take nodes: List[regex.Node],
@@ -197,6 +221,9 @@ cold fn build(
         fence: 0,
         bar: 0,
         loose: false,
+        twin: 0,
+        gap: 0,
+        echo: false,
     )
     start.any = first_of_arms(b, 0, mut start.first)
     gather(mut start)
@@ -214,10 +241,13 @@ cold fn build(
                 && next < 256 + 128
                 && !holds_ascii(b.sets[int.widen(inst.a)], int.widen(next & 0xFF)) {
                 b.code[i].op = RunAll
+            } else if next == 0 && inst.op == RunGreedy {
+                b.code[i].peek = copied(b, i + 1)
             }
         }
     }
     raise_fence(b, mut start)
+    find_twin(b, mut start)
     let last = last_byte(b)
     let solo = !longest
         && (b.code[0].op == RunGreedy || b.code[0].op == RunAll)
@@ -226,6 +256,12 @@ cold fn build(
     let size = regex.needle_width(lead.text)
     if start.anchored || (size == 1 && start.few) {
         lead = no_lead()
+    }
+    let mut conditions: List[Condition] = list.new()
+    let plain = if lead.whole && captures == 0 {
+        plain_steps(b, lead.back, mut conditions)
+    } else {
+        0
     }
     let mut literal: Bytes = list.new()
     for i in 0u64 .. regex.needle_width(lead.text) {
@@ -259,6 +295,8 @@ cold fn build(
         literal: take literal,
         rare_a,
         rare_b,
+        plain,
+        conditions: take conditions,
     ))
 }
 
@@ -345,6 +383,104 @@ fn raise_fence(b: Compiler, mut start: Start) {
             _ => return,
         }
     }
+}
+
+// The mark of the back-reference that comes next, or 0.
+fn copied(b: Compiler, from: u64) -> u32 {
+    let mut pc = from
+    loop {
+        let inst = b.code[pc]
+        match inst.op {
+            Check | PosixCheck | Visit => {
+                pc += 1
+            },
+            Same => return COPY | inst.a,
+            _ => return 0,
+        }
+    }
+}
+
+// Finds a group that begins every match and must stand again right after known text.
+fn find_twin(b: Compiler, mut start: Start) {
+    let mut group: Option[u32] = None
+    let mut open = false
+    let mut run = false
+    let mut size: u64 = 0
+    let mut gap: u64 = 0
+    for inst in b.code {
+        match inst.op {
+            Check | PosixCheck | Visit => {},
+            GroupStart if group == None => {
+                group = Some(inst.a)
+                open = true
+            },
+            GroupEnd if open && group == Some(inst.a) => {
+                open = false
+            },
+            RunAll if open && size == 0 && !run && start.fence != 0 && !start.loose => {
+                run = true
+            },
+            OneOf if open && !run => {
+                size += 1
+            },
+            Char if open && !run && inst.b == 1 => {
+                size += 1
+            },
+            Char if group != None && !open => {
+                gap += int.widen(inst.b)
+            },
+            Same if !open && group == Some(inst.a) && (run || size != 0) => {
+                if run || (!start.any && start.fence == 0 && size <= TWIN_REACH) {
+                    start.twin = size
+                    start.gap = gap
+                    start.echo = run
+                }
+                return
+            },
+            _ => return,
+        }
+    }
+}
+
+// The steps of a match of a program that is the literal and conditions on its place, which begins
+// `back` bytes after the literal does. 0 for any other program.
+fn plain_steps(b: Compiler, back: u64, mut conditions: List[Condition]) -> u64 {
+    let mut cost: u64 = 0
+    let mut at: u64 = 0
+    let mut behind = false
+    for inst in b.code {
+        cost += 1
+        match inst.op {
+            Char if !behind => {
+                at += int.widen(inst.b)
+            },
+            Char => {},
+            OneOf if !behind => {
+                let set = b.sets[int.widen(inst.a)]
+                at += if set.low != 0 || set.high != 0 {
+                    1
+                } else {
+                    encoded(b.ranges[2 * set.lo]).1
+                }
+            },
+            OneOf => {},
+            Check | PosixCheck if !behind => {
+                list.push(mut conditions, Condition(inst, at, cost))
+            },
+            LookStart if int.widen::[u32, u64](inst.b) == BEHIND && cost == 1 && back != 0 => {
+                behind = true
+            },
+            StepBack if behind && inst.a == inst.b => {
+                cost += int.widen(inst.b)
+            },
+            LookEnd if behind => {
+                behind = false
+            },
+            Accept => return cost,
+            _ => return 0,
+        }
+    }
+    0
 }
 
 // Nothing is known beyond an AtomicEnd: the first way through the group stands even where what

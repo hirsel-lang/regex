@@ -144,6 +144,11 @@ fn re9_steps_left() -> Result[(), String] {
         (p, "\\w{3,5}", "ab, abc\u{e9}ef"),
         (p, "[^,]{9,}", "ab, abc"),
         (e, "(a*)(b|ab)\\2", "aababab"),
+        (p, "\\bfoo\\b", "xfoo foo_ \u{e9}foo foo"),
+        (p, "\\bfoo\\b", "xfoo foo_ \u{e9}foo"),
+        (p, "(?<=fo)o", "foxo foo"),
+        (p, "(\\w)\\w*\\1x", "abcab abax"),
+        (p, "\\w+", ", \u{e9}ab ab"),
     ]
     for (syntax, pattern, text) in rows {
         let re = backtracker(pattern, syntax, false)
@@ -262,6 +267,22 @@ fn re9_skipping_changes_no_answer() -> Result[(), String] {
         "\\b\\w*(?=\\x20f)",
         "[^\\x20]*\\x20[xz]",
         "f*+o(?<=(.))\\1",
+        "(.)\\1\\1",
+        "(..)\\1_",
+        "(o\\x20)\\1f",
+        "\\b(\\w+) \\1\\b",
+        "(\\w)\\w*\\1_",
+        "(\\w+)_?\\1",
+        "\\bfoo\\b",
+        "\\Bfoo\\b",
+        "(?<=f)o",
+        "(?<=\\x20)b\\b",
+        "(?m)^foo$",
+        "\\b_\\b|(?!)",
+        "\\b\u{e9}",
+        "\\w+",
+        "b?",
+        "o{,2}",
     ]
     let texts: List[
         Bytes,
@@ -273,6 +294,8 @@ fn re9_skipping_changes_no_answer() -> Result[(), String] {
         b"f o f o ooooooooooooooooooooooofoooooooooooooooooob_ b_ x",
         b"bbbbbbbb_\nx_\n\n_\n",
         b"o o o o o o o o o o o o o o o o o o o o o f 1a_\n",
+        b"foo foo\nfoofoo_ \xC3\xA9foo foo\xC3\xA9 foo\xFF foo",
+        b"\xC3\xA9\xC3\xA9\xC3\xA9 \xC3\xA9\xC3\xA8\xC3\xA9\xC3\xA8_ \xA9\xA9\xA9 ooo_o",
     ]
     for pattern in patterns {
         let quick = backtracker(pattern, backtrack.Pcre, false)

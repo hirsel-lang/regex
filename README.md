@@ -8,6 +8,13 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.5.2
+
+- `backtrack` searches take less time for a pattern that is a literal with word, line or look-behind
+  conditions (`\bfoo\b`, `(?<=a)b`) and for one greedy run (`\w+`), in as many steps.
+- A search for a repeated group (`(\w+) \1`, `(.)\1`) passes over places where the copy cannot
+  begin as the group does. It takes fewer steps too.
+
 ## Changes in 2.5.1
 
 - A `Pcre` search without references asks its linear-time pattern where to go on as
