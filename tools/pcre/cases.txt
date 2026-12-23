@@ -96,6 +96,9 @@ abc\=allaftertext,allcaptures
 ~(?>(a)|b)*\1~
 aba\=allaftertext,allcaptures
 
+~(?>.B??|)a~
+acBa\=allaftertext,allcaptures
+
 ~a++b~
 aab\=allaftertext,allcaptures
 

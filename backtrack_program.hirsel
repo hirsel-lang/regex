@@ -30,7 +30,7 @@ type Op: key =
     | Accept
 
 // peek is 256 plus the first byte of the text that must follow, where that is known: after a
-// Split's preferred branch or a run.
+// Split's preferred branch or a run. A RunAll has one where the run cannot match that byte.
 type Inst: key {
     op: Op,
     a: u32,
@@ -63,8 +63,27 @@ type Start: key {
     bytes: Inline[u8, 3],
     first: Inline[u64, 4],
     anchored: bool,
+    // Every match begins at the start of a line.
+    lines: bool,
     // One more than the set of the unbounded run every match begins with.
-    run: u64
+    run: u64,
+    // One more than the set of the unbounded run every match begins with, and the byte outside
+    // that set which must follow the run. Where it does not, no match begins in the run.
+    fence: u64,
+    bar: u8,
+    // The run may be empty.
+    loose: bool
+}
+
+// Text that every match holds, or that stands right before it: its first bytes, from `back` bytes
+// before the match, or from `near` to `far` bytes after its start.
+type Lead: key {
+    text: regex.Needle,
+    back: u64,
+    near: u64,
+    far: u64,
+    // Nothing but this text and conditions on its place makes a match.
+    whole: bool
 }
 
 type Program: shareable + send {
@@ -79,6 +98,12 @@ type Program: shareable + send {
     // 256 plus the first byte of the literal that ends every match, where no way that fails can
     // make another one hold, or 0.
     last: u32,
+    // One greedy run is the whole pattern.
+    solo: bool,
+    lead: Lead,
+    literal: Bytes,
+    rare_a: u64,
+    rare_b: u64,
 }
 
 type Width: key {
@@ -118,6 +143,7 @@ cold fn build(
     take ranges: List[u32],
     captures: u64,
     longest: bool,
+    lead: Lead,
 ) -> Result[Program, Error] {
     let n = list.len(nodes)
     let mut groups: List[u64] = list.with_capacity(captures + 1)
@@ -165,8 +191,12 @@ cold fn build(
         few: false,
         bytes: [0; 3],
         first: [0; 4],
-        anchored: anchored(b, 0),
+        anchored: anchored(b, 0, false),
+        lines: anchored(b, 0, true),
         run: 0,
+        fence: 0,
+        bar: 0,
+        loose: false,
     )
     start.any = first_of_arms(b, 0, mut start.first)
     gather(mut start)
@@ -178,10 +208,34 @@ cold fn build(
         if inst.op == Split {
             b.code[i].peek = peek(b, int.widen(inst.a))
         } else if inst.op == RunGreedy || inst.op == RunLazy {
-            b.code[i].peek = peek(b, i + 1)
+            let next = peek(b, i + 1)
+            b.code[i].peek = next
+            if next != 0
+                && next < 256 + 128
+                && !holds_ascii(b.sets[int.widen(inst.a)], int.widen(next & 0xFF)) {
+                b.code[i].op = RunAll
+            }
         }
     }
+    raise_fence(b, mut start)
     let last = last_byte(b)
+    let solo = !longest
+        && (b.code[0].op == RunGreedy || b.code[0].op == RunAll)
+        && b.code[1].op == Accept
+    let mut lead = lead
+    let size = regex.needle_width(lead.text)
+    if start.anchored || (size == 1 && start.few) {
+        lead = no_lead()
+    }
+    let mut literal: Bytes = list.new()
+    for i in 0u64 .. regex.needle_width(lead.text) {
+        list.push(mut literal, lead.text.items[i])
+    }
+    let (rare_a, rare_b) = if list.len(literal) > 1 {
+        regex.rare_pair(lead.text)
+    } else {
+        (0, 0)
+    }
     let Compiler(
         code: take code,
         sets: take sets,
@@ -200,6 +254,11 @@ cold fn build(
         registers,
         start,
         last,
+        solo,
+        lead,
+        literal: take literal,
+        rare_a,
+        rare_b,
     ))
 }
 
@@ -257,14 +316,63 @@ fn meet(mut b: Compiler) {
     }
 }
 
+fn holds_ascii(set: Set, c: u64) -> bool {
+    let word = if c < 64 {
+        set.low >> c
+    } else {
+        set.high >> (c - 64)
+    }
+    word & 1 != 0
+}
+
+fn raise_fence(b: Compiler, mut start: Start) {
+    let mut pc: u64 = 0
+    loop {
+        let inst = b.code[pc]
+        match inst.op {
+            GroupStart | AtomicStart | Check | PosixCheck | Keep | Visit => {
+                pc += 1
+            },
+            LookStart => {
+                pc = int.widen(inst.c)
+            },
+            RunAll if inst.peek != 0 && inst.c == NO_LIMIT => {
+                start.fence = 1 + int.widen::[u32, u64](inst.a)
+                start.bar = int.narrow(inst.peek & 0xFF)
+                start.loose = inst.b == 0
+                return
+            },
+            _ => return,
+        }
+    }
+}
+
+// Nothing is known beyond an AtomicEnd: the first way through the group stands even where what
+// follows it fails, so a way must not fail for that reason inside the group.
 fn peek(b: Compiler, from: u64) -> u32 {
     let mut pc = from
     loop {
         let inst = b.code[pc]
         match inst.op {
             Char => return 256 | (inst.a & 0xFF),
-            GroupStart | GroupEnd | Mark | Zero | Enter | Visit | AtomicStart => {
+            GroupStart
+                | GroupEnd
+                | Mark
+                | Zero
+                | Enter
+                | Visit
+                | AtomicStart
+                | Check
+                | PosixCheck
+                | Keep => {
                 pc += 1
+            },
+            LookStart => {
+                pc = if int.widen(inst.b) == AHEAD {
+                    pc + 1
+                } else {
+                    int.widen(inst.c)
+                }
             },
             Jump => {
                 pc = int.widen(inst.a)
@@ -736,8 +844,9 @@ fn gather(mut start: Start) {
     }
 }
 
-// Whether every match begins at the start of the text or of the search.
-fn anchored(b: Compiler, i: u64) -> bool {
+// Whether every match begins at the start of the text or of the search, or else, with `lines`, at
+// the start of a line.
+fn anchored(b: Compiler, i: u64, lines: bool) -> bool {
     let mut arm = i
     loop {
         let first = b.nodes[arm].first
@@ -746,11 +855,15 @@ fn anchored(b: Compiler, i: u64) -> bool {
         }
         let n = b.nodes[first]
         let holds = match n.kind {
+            regex.Assert if lines => n.a == TEXT_START
+                || n.a == LINE_START
+                || n.a == regex.START_TEXT
+                || n.a == regex.START_LINE,
             regex.Assert => n.a == TEXT_START
                 || n.a == SEARCH_START
                 || n.a == regex.START_TEXT
                 || (n.a == regex.START_LINE && (n.b & regex.MULTILINE) == 0),
-            regex.Capture | regex.Scoped | regex.Atomic => anchored(b, first),
+            regex.Capture | regex.Scoped | regex.Atomic => anchored(b, first, lines),
             _ => false,
         }
         if !holds {
@@ -784,6 +897,122 @@ fn leading_run(b: Compiler) -> Option[u64] {
         }
         group = g.first
     }
+}
+
+// How far after the start of a match its lead may begin, in bytes.
+const LEAD_REACH: u64 = 32
+
+// The parts of a pattern walked so far: the best lead, the one that may still grow, and how many
+// bytes the parts take.
+type LeadWalk: key {
+    best: Lead,
+    now: Lead,
+    near: u64,
+    far: u64
+}
+
+fn no_lead() -> Lead {
+    Lead(text: regex.blank_needle(), back: 0, near: 0, far: 0, whole: false)
+}
+
+cold fn lead_of(nodes: List[regex.Node], ranges: List[u32]) -> Lead {
+    let mut walk = LeadWalk(best: no_lead(), now: no_lead(), near: 0, far: 0)
+    let ended = walk_lead(nodes, ranges, 0, mut walk)
+    let size = regex.needle_width(walk.now.text)
+    walk.now.whole = ended && size != 0 && walk.now.text.exact && walk.far + walk.now.back == size
+    end_lead(mut walk)
+    walk.best
+}
+
+fn end_lead(mut walk: LeadWalk) {
+    if regex.needle_width(walk.now.text) > regex.needle_width(walk.best.text) {
+        walk.best = walk.now
+    }
+    walk.now = no_lead()
+}
+
+fn grow_lead(mut walk: LeadWalk, c: u64) {
+    if regex.needle_width(walk.now.text) == 0 {
+        walk.now.near = walk.near
+        walk.now.far = walk.far
+    }
+    regex.append_scalar(mut walk.now.text, c)
+}
+
+// The one scalar a node matches.
+fn only_scalar(ranges: List[u32], n: regex.Node) -> Option[u64] {
+    if n.kind == regex.Literal {
+        return Some(n.a)
+    }
+    if n.kind == regex.CharSet && n.b == n.a + 1 && ranges[2 * n.a] == ranges[2 * n.a + 1] {
+        return Some(int.widen(ranges[2 * n.a]))
+    }
+    None
+}
+
+// Whether what follows the group is still at a known distance.
+fn walk_lead(nodes: List[regex.Node], ranges: List[u32], group: u64, mut walk: LeadWalk) -> bool {
+    if nodes[group].more != 0 {
+        return false
+    }
+    let mut i = nodes[group].first
+    while i != 0 {
+        let n = nodes[i]
+        match n.kind {
+            regex.Literal | regex.CharSet => {
+                if let Some(c) = only_scalar(ranges, n) {
+                    grow_lead(mut walk, c)
+                    let (_, width) = encoded(int.narrow(c))
+                    walk.near += width
+                    walk.far += width
+                } else if n.a == n.b {
+                    return false
+                } else {
+                    end_lead(mut walk)
+                    let (_, least) = encoded(ranges[2 * n.a])
+                    let (_, most) = encoded(ranges[2 * n.b - 1])
+                    walk.near += least
+                    walk.far += most
+                }
+            },
+            regex.Assert | regex.KeepStart | regex.Empty => {},
+            regex.Look => {
+                if n.a == BEHIND && walk.far == 0 && regex.needle_width(walk.now.text) == 0 {
+                    lead_behind(nodes, ranges, i, mut walk)
+                }
+            },
+            regex.Capture | regex.Scoped | regex.Atomic => {
+                if !walk_lead(nodes, ranges, i, mut walk) {
+                    return false
+                }
+            },
+            _ => return false,
+        }
+        if walk.far > LEAD_REACH {
+            return false
+        }
+        i = n.successor
+    }
+    true
+}
+
+// Begins the lead with the text of a look-behind that is one literal.
+fn lead_behind(nodes: List[regex.Node], ranges: List[u32], look: u64, mut walk: LeadWalk) {
+    if nodes[look].more != 0 {
+        return
+    }
+    let mut lead = no_lead()
+    let mut i = nodes[look].first
+    while i != 0 {
+        let Some(c) = only_scalar(ranges, nodes[i]) else {
+            return
+        }
+        regex.append_scalar(mut lead.text, c)
+        let (_, width) = encoded(int.narrow(c))
+        lead.back += width
+        i = nodes[i].successor
+    }
+    walk.now = lead
 }
 
 // The most copies of a node that the scan's pattern may hold.

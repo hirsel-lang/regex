@@ -8,6 +8,14 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.5.0
+
+- `backtrack.steps_left` says how many of its steps the last search did not take, so one budget can
+  cover many searches.
+- `backtrack` searches pass over places that cannot begin a match much faster, by a literal at a
+  bounded distance from the start (`\w.st`, `(?<=a)b`), by the byte that must follow a leading run
+  (`(\w+) \1`), or by line starts. They take fewer steps too.
+
 ## Changes in 2.4.3
 
 - A `backtrack` search is a cancellation point every 65,536 steps or so, so cancelling its task stops

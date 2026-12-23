@@ -127,6 +127,44 @@ fn re9_scratch_and_offsets() -> Result[(), String] {
     Ok(())
 }
 
+/// RE-9. A search with exactly the steps that an earlier one took ends the same way with none
+/// left, and with one step less it ends with StepLimit.
+@test
+fn re9_steps_left() -> Result[(), String] {
+    let p = backtrack.Pcre
+    let e = backtrack.Extended
+    let rows: List[
+        (backtrack.Syntax, String, String),
+    ] = [
+        (p, "(a|ab)(c|bcd)(d*)$", "xabcd"),
+        (p, "(\\w+)\\s\\1x", "the the thy thyx"),
+        (p, "(?<=(a|b)c)d*(?!e)", "acddde bcdd"),
+        (p, "(?>a+)b|a+c", "aaaaac"),
+        (p, "(a+)+[$]", "aaaaaaaa!$"),
+        (p, "\\w{3,5}", "ab, abc\u{e9}ef"),
+        (p, "[^,]{9,}", "ab, abc"),
+        (e, "(a*)(b|ab)\\2", "aababab"),
+    ]
+    for (syntax, pattern, text) in rows {
+        let re = backtracker(pattern, syntax, false)
+        let mut w = backtrack.scratch(re, backtrack.DEFAULT_BYTES)
+        let data = string.as_bytes(text)
+        let want = backtrack.find(re, mut w, data, 0, 1000000)
+        let took = 1000000 - backtrack.steps_left(w)
+        if want == StepLimit || took == 0 {
+            return Error("\(pattern): took \(took)")
+        }
+        if backtrack.find(re, mut w, data, 0, took) != want || backtrack.steps_left(w) != 0 {
+            return Error("\(pattern): not \(took) steps")
+        }
+        if backtrack.find(re, mut w, data, 0, took - 1) != StepLimit
+            || backtrack.steps_left(w) != 0 {
+            return Error("\(pattern): fewer than \(took) steps")
+        }
+    }
+    Ok(())
+}
+
 /// RE-9. Counted repeats take no copies, and a program past the size limit is TooBig.
 @test
 fn re9_program_size() -> Result[(), String] {
@@ -208,6 +246,22 @@ fn re9_skipping_changes_no_answer() -> Result[(), String] {
         "f.*(b|o).*\\1_",
         "(?s)(.*).\\1x",
         "(\\W?).*\\1\u{e9}",
+        "\\bfoo_\\b",
+        "(?<=o\\x20)ba|(?!)",
+        "(?<=\u{e9})_",
+        "(?<=f)\\Bo",
+        "(?m)^\\s*f\\w*\\x20?",
+        "(?m)^(?:x|_)",
+        "[^f]\\x20b",
+        "\\w.o",
+        "(\\w+)\\x20\\1",
+        "\\w{2,}+_",
+        "\\w{2,4}",
+        "[^o]++",
+        "\\w*?_(?=\\W)",
+        "\\b\\w*(?=\\x20f)",
+        "[^\\x20]*\\x20[xz]",
+        "f*+o(?<=(.))\\1",
     ]
     let texts: List[
         Bytes,

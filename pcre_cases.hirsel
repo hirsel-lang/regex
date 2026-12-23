@@ -236,6 +236,11 @@ fn cases() -> String {
         " 1: a",
         " 1+ ba",
         "",
+        "~(?>.B??|)a~",
+        "acBa\\=allaftertext,allcaptures",
+        " 0: Ba",
+        " 0+ ",
+        "",
         "~a++b~",
         "aab\\=allaftertext,allcaptures",
         " 0: aab",
@@ -1348,7 +1353,7 @@ fn pcre_cases_agree() -> Result[(), String] {
     if list.len(report.failures) != 0 {
         return Error(clone(report.failures[0]))
     }
-    if report.patterns != 221 || report.unsupported != 12 || report.limited != 0 {
+    if report.patterns != 222 || report.unsupported != 12 || report.limited != 0 {
         return Error(
             "\(report.patterns) patterns, \(report.unsupported) unsupported, \(report.limited) limited",
         )

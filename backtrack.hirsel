@@ -114,8 +114,13 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
             names: take names,
             captures,
         ) = pcre(pattern, options)?
-        let scan = scanner(nodes, ranges)
-        let program = build(take nodes, take ranges, captures, false)?
+        let lead = lead_of(nodes, ranges)
+        let scan = if lead.whole {
+            None
+        } else {
+            scanner(nodes, ranges)
+        }
+        let program = build(take nodes, take ranges, captures, false, lead)?
         return Ok(Regex(
             owner: unique.new(),
             program: take program,
@@ -157,7 +162,8 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
             captures = std.order.max(captures, n.a)
         }
     }
-    let program = build(take nodes, take ranges, captures, true)?
+    let lead = lead_of(nodes, ranges)
+    let program = build(take nodes, take ranges, captures, true, lead)?
     Ok(Regex(
         owner: unique.new(),
         program: take program,
@@ -247,6 +253,12 @@ pub fn group(w: Scratch, i: u64) -> Option[regex.Match] {
     Some(regex.Match(start: w.spans[2 * i], end: w.spans[2 * i + 1]))
 }
 
+/// How many of its steps the last search with this Scratch did not take: none after StepLimit.
+/// Valid only after a search.
+pub fn steps_left(w: Scratch) -> u64 {
+    w.budget
+}
+
 /// Finds the first match that starts at or after `at`, in at most `steps` steps. `at` may be
 /// any offset up to the length; one past it fails with `Bounds`. The text may hold bytes that
 /// are not UTF-8: `.` and every set match whole scalars, so nothing matches such a byte.
@@ -291,6 +303,8 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
     let start = re.program.start
     let mut from = at
     let mut failed: u64 = 0
+    let seeks = !start.any || start.lines || start.fence != 0 || !list.is_empty(re.program.literal)
+    let mut held = Held(lead: 0, bar: 0)
     loop {
         let mut scanned = false
         if failed >= PATIENCE && failed < PATIENCE + TRUST {
@@ -304,8 +318,8 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
                 }
             }
         }
-        if !scanned && !start.any {
-            let Some(candidate) = next_start(start, data, from) else {
+        if !scanned && seeks {
+            let Some(candidate) = next_place(re.program, data, from, mut held) else {
                 return NotFound
             }
             from = candidate
@@ -318,26 +332,27 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
         if between {
             failed += 1
         } else {
-            match attempt(re, mut w, data, at, from, stop) {
+            let end = if re.program.solo {
+                run_only(re, mut w, data, from)
+            } else {
+                attempt(re, mut w, data, at, from, stop)
+            }
+            match end {
                 Matched => {
                     w.found = true
                     return Found(regex.Match(start: w.spans[0], end: w.spans[1]))
                 },
-                OutOfSteps => return StepLimit,
+                OutOfSteps => {
+                    w.budget = 0
+                    return StepLimit
+                },
                 OutOfMemory => return MemoryLimit,
                 Failed => {
                     failed += 1
                 },
             }
             if start.run != 0 {
-                let set = re.program.sets[start.run - 1]
-                loop {
-                    let n = member(re.program, set, data, from)
-                    if n == 0 {
-                        break
-                    }
-                    from += n
-                }
+                from = run_end(re.program, re.program.sets[start.run - 1], data, from)
             }
         }
         if start.anchored || from >= width {
@@ -345,6 +360,134 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
         }
         from += 1
     }
+}
+
+// One past where the lead and the byte after the leading run stand that were found last, or 0.
+type Held: key {
+    lead: u64,
+    bar: u64
+}
+
+// The next place at or after `from` where a match can begin.
+fn next_place(p: Program, data: Bytes, from: u64, mut held: Held) -> Option[u64] {
+    let width = list.len(data)
+    let size = list.len(p.literal)
+    let mut at = from
+    loop {
+        let before = at
+        if p.start.lines && at != 0 && data[at - 1] != b'\n' {
+            at = 1 + list.find_byte(data, at, width, b'\n')?
+        }
+        if size != 0 {
+            let least = int.saturating_sub(at + p.lead.near, p.lead.back)
+            if held.lead <= least {
+                if least > width {
+                    return None
+                }
+                let place = if size == 1 {
+                    list.find_byte(data, least, width, p.literal[0])?
+                } else {
+                    regex.literal_from(data, p.literal, size, p.rare_a, p.rare_b, least)?
+                }
+                held.lead = place + 1
+            }
+            at = std.order.max(at, int.saturating_sub(held.lead - 1 + p.lead.back, p.lead.far))
+        }
+        if p.start.fence != 0 {
+            let mut least = if p.start.loose {
+                at
+            } else {
+                at + 1
+            }
+            if held.bar <= least {
+                let set = p.sets[p.start.fence - 1]
+                loop {
+                    if least > width {
+                        return None
+                    }
+                    let bar = list.find_byte(data, least, width, p.start.bar)?
+                    held.bar = bar + 1
+                    let begin = run_start(p, set, data, at, bar)
+                    if begin != bar || p.start.loose {
+                        at = begin
+                        break
+                    }
+                    least = bar + 1
+                }
+            }
+        } else if !p.start.any {
+            at = next_start(p.start, data, at)?
+        }
+        if at == before || (size == 0 && !p.start.lines) {
+            return Some(at)
+        }
+    }
+}
+
+// The start of the run of the set that ends at `end`, but not before `least`.
+fn run_start(p: Program, set: Set, data: Bytes, least: u64, end: u64) -> u64 {
+    let mut pos = end
+    while pos > least {
+        let c = data[pos - 1]
+        if c < 128 {
+            let word = if c < 64 {
+                set.low >> int.widen(c)
+            } else {
+                set.high >> int.widen(c - 64)
+            }
+            if word & 1 == 0 {
+                break
+            }
+            pos -= 1
+        } else {
+            let mut first = pos - 1
+            while first > least && regex.continues(data, first) {
+                first -= 1
+            }
+            if first + member(p, set, data, first) != pos {
+                break
+            }
+            pos = first
+        }
+    }
+    pos
+}
+
+// The end of the unbounded run of the set from `at` on.
+fn run_end(p: Program, set: Set, data: Bytes, at: u64) -> u64 {
+    let mut pos = at
+    let mut count: u64 = 0
+    run_on(p, set, data, list.len(data), 0xFFFFFFFFFFFFFFFF, mut pos, mut count)
+    pos
+}
+
+// Goes on with a run until it has `most` scalars.
+fn run_on(p: Program, set: Set, data: Bytes, end: u64, most: u64, mut pos: u64, mut count: u64) {
+    let mut at = pos
+    let mut n = count
+    while n < most && at < end {
+        let lead = data[at]
+        if lead < 128 {
+            let word = if lead < 64 {
+                set.low >> int.widen(lead)
+            } else {
+                set.high >> int.widen(lead - 64)
+            }
+            if word & 1 == 0 {
+                break
+            }
+            at += 1
+        } else {
+            let width = member(p, set, data, at)
+            if width == 0 {
+                break
+            }
+            at += width
+        }
+        n += 1
+    }
+    pos = at
+    count = n
 }
 
 fn next_start(start: Start, data: Bytes, from: u64) -> Option[u64] {
@@ -558,6 +701,47 @@ fn same_letter(mut w: Scratch, a: char, b: char) -> bool {
     least_letter(mut w, a) == least_letter(mut w, b)
 }
 
+cold fn look_up(mut w: Scratch, budget: u64) -> u64 {
+    task.check_cancel()
+    w.due = int.saturating_sub(budget, CHECK_STEPS)
+    w.due
+}
+
+// What `attempt` does, in as many steps, for a program that is one greedy run.
+fn run_only(re: Regex, mut w: Scratch, data: Bytes, begin: u64) -> End {
+    let mut budget = w.budget
+    if budget <= w.due {
+        if budget == 0 {
+            return OutOfSteps
+        }
+        let _ = look_up(mut w, budget)
+    }
+    budget -= 1
+    let inst = re.program.code[0]
+    let set = re.program.sets[int.widen(inst.a)]
+    let most: u64 = if inst.c == NO_LIMIT {
+        0xFFFFFFFFFFFFFFFF
+    } else {
+        int.widen(inst.c)
+    }
+    let mut pos = begin
+    let mut count: u64 = 0
+    run_on(re.program, set, data, list.len(data), std.order.min(most, budget), mut pos, mut count)
+    budget -= count
+    let failed = count < int.widen(inst.b)
+    if budget == 0 && (!failed || member(re.program, set, data, pos) != 0) {
+        return OutOfSteps
+    }
+    if failed {
+        w.budget = budget
+        return Failed
+    }
+    w.budget = budget - 1
+    w.spans[0] = begin
+    w.spans[1] = pos
+    Matched
+}
+
 // Runs the program at one start. Every state left to try is a frame on the stack, so going
 // back is taking frames off until one can go on.
 // No match goes on from a place after `stop`.
@@ -574,9 +758,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             if budget == 0 {
                 return OutOfSteps
             }
-            task.check_cancel()
-            due = int.saturating_sub(budget, CHECK_STEPS)
-            w.due = due
+            due = look_up(mut w, budget)
         }
         budget -= 1
         let inst = re.program.code[pc]
@@ -620,24 +802,24 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                 } else {
                     width
                 }
+                let limit = std.order.min(most, budget)
                 let mut count: u64 = 0
-                let mut least = pos
-                while count < most && pos < end {
-                    let n = member(re.program, set, data, pos)
-                    if n == 0 {
-                        break
-                    }
-                    if budget == 0 {
-                        return OutOfSteps
-                    }
-                    budget -= 1
-                    pos += n
-                    count += 1
-                    if count == b {
-                        least = pos
-                    }
+                run_on(re.program, set, data, end, std.order.min(b, limit), mut pos, mut count)
+                let least = pos
+                run_on(re.program, set, data, end, limit, mut pos, mut count)
+                budget -= count
+                if budget == 0
+                    && count < most
+                    && pos < end
+                    && member(re.program, set, data, pos) != 0 {
+                    return OutOfSteps
                 }
-                if count < b {
+                if count < b
+                    || (
+                        inst.op == RunAll
+                            && inst.peek != 0
+                            && (pos == width || int.widen::[u8, u32](data[pos]) != inst.peek & 0xFF)
+                    ) {
                     stuck = true
                 } else if inst.op == RunLazy {
                     room = push(mut w, mut top, frame(LAZY_RUN, pc, 0), pos, count)
@@ -892,6 +1074,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             },
         }
         if !room {
+            w.budget = budget
             return OutOfMemory
         }
         while stuck {

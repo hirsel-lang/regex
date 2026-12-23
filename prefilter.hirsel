@@ -29,7 +29,7 @@ const MAX_LITERAL_WIDTH: u64 = 100
 // what it is sure of, so a deeply nested pattern still compiles within the stack.
 const MAX_WALK_DEPTH: u64 = 32
 
-type Needle: key {
+pkg type Needle: key {
     items: Inline[u8, 8],
     width: u8,
     exact: bool
@@ -77,11 +77,11 @@ fn no_prefilter() -> Prefilter {
     )
 }
 
-fn blank_needle() -> Needle {
+pkg fn blank_needle() -> Needle {
     Needle(items: [0; 8], width: 0, exact: true)
 }
 
-fn needle_width(needle: Needle) -> u64 {
+pkg fn needle_width(needle: Needle) -> u64 {
     int.widen(needle.width)
 }
 
@@ -92,7 +92,7 @@ fn truncate_needle(mut needle: Needle, width: u64) {
     }
 }
 
-fn append_scalar(mut needle: Needle, ch: u64) {
+pkg fn append_scalar(mut needle: Needle, ch: u64) {
     if !needle.exact {
         return
     }
@@ -339,7 +339,7 @@ fn byte_rank(ch: u8) -> u8 {
     int.truncate(PREFILTER_RANK[word] >> (8 * shift))
 }
 
-fn rare_pair(needle: Needle) -> (u64, u64) {
+pkg fn rare_pair(needle: Needle) -> (u64, u64) {
     let mut a: u64 = 0
     let mut b: u64 = 1
     if byte_rank(needle.items[b]) < byte_rank(needle.items[a]) {
@@ -1293,17 +1293,21 @@ fn pair_at(data: Bytes, left: u8, right: u8, at: u64) -> Option[u64] {
 }
 
 fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
-    if p.width == 2 {
+    literal_from(data, table, p.width, p.rare_a, p.rare_b, at)
+}
+
+/// Where the first `size` bytes of `table`, two or more, next stand. `a` and `b` are where the
+/// rarest two of them are.
+pkg fn literal_from(data: Bytes, table: Bytes, size: u64, a: u64, b: u64, at: u64) -> Option[u64] {
+    if size == 2 {
         return pair_at(data, table[0], table[1], at)
     }
     let width = list.len(data)
-    if width - at < p.width {
+    if width - at < size {
         return None
     }
-    let end = width - p.width + 1
+    let end = width - size + 1
     let mut pos = at
-    let a = p.rare_a
-    let b = p.rare_b
     let left: Simd[u8, 32] = simd.splat(table[a])
     let right: Simd[u8, 32] = simd.splat(table[b])
     while end - pos >= 32 {
@@ -1313,7 +1317,7 @@ fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
         while hits != 0 {
             let offset: u64 = int.widen(int.trailing_zeros(hits))
             let candidate = pos + offset
-            if literal_at(data, table, candidate, 0, p.width) {
+            if literal_at(data, table, candidate, 0, size) {
                 return Some(candidate)
             }
             hits &= int.wrapping_sub(hits, 1)
@@ -1323,7 +1327,7 @@ fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     while pos < end {
         if data[pos + a] == table[a]
             && data[pos + b] == table[b]
-            && literal_at(data, table, pos, 0, p.width) {
+            && literal_at(data, table, pos, 0, size) {
             return Some(pos)
         }
         pos += 1
