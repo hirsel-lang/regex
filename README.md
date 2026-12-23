@@ -129,7 +129,9 @@ match regex.backtrack.find(re, mut scratch, line, 0, regex.backtrack.DEFAULT_STE
   of a busy EPYC 7401P from 2017. In that much memory `(a|b)*c` can cross about 150 KB of text.
 - **`Scratch`** holds all the memory of a search. Make one for each task and reuse it.
 
-Prefer the rest of the package for a pattern it accepts: it is faster and always finishes.
+For a POSIX pattern without back-references, prefer `new_with`: it gives the same matches,
+faster, and always finishes. `new` reads the crate's syntax, which gives some PCRE2 patterns
+another meaning: in `a++b` the repeat is not possessive there.
 [SPEC.md](SPEC.md) has the full contract (RE-9).
 
 ## Limits to know
