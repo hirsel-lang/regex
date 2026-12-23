@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/regex",
-    version: "2.6.1",
+    version: "2.7.0",
     min_hirsel: "0.6.0",
     description: Some(
         "Regular expressions over strings and bytes with the syntax and leftmost-first semantics of Rust's regex crate, or POSIX basic and extended syntax and leftmost-longest matching, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges. POSIX and PCRE2 patterns can also be bytes, for ASCII or ISO-8859-1 text. A separate step-limited engine adds look-around and back-references in PCRE2 or POSIX syntax.",

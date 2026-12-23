@@ -78,6 +78,35 @@ fn re9_scratch_is_all_the_memory() -> Result[(), String] {
     Ok(())
 }
 
+fn named_matches(take re: Shared[backtrack.Regex], take raw: Shared[backtrack.ByteRegex]) -> bool {
+    let mut w = backtrack.scratch(re, 65536)
+    let mut bw = backtrack.byte_scratch(raw, 65536)
+    backtrack.group_index(re, "z") == Some(1)
+        && backtrack.group_index(re, "alpha") == Some(3)
+        && backtrack.group_index(re, "α") == Some(4)
+        && backtrack.group_index(re, "alph") == None
+        && backtrack.find(re, mut w, b"-abcdc", 0, 1000) == Found(Match(start: 1, end: 6))
+        && backtrack.byte_find(raw, mut bw, b"a\xff\xff", 0, 1000) == Found(Match(start: 1, end: 3))
+}
+
+@test
+fn re9_shared_names_across_units(tasks: Tasks) -> Result[(), ()] waits {
+    let re = shared
+        .new(backtracker("(?<z>a)(b)(?<alpha>c)(?<α>d)\\k<alpha>", backtrack.Pcre, false))
+    let options = backtrack.Options(syntax: backtrack.Pcre, ignore_case: false, newline: false)
+    let raw = shared.new(result.unwrap(backtrack.new_bytes(b"(\xff)\\1", options, Ascii)))
+    let helper = result
+        .unwrap(task.spawn_unit(
+        tasks,
+        bytes 1048576,
+        shared.share(re),
+        shared.share(raw),
+        named_matches,
+    ))
+    let local = named_matches(take re, take raw)
+    holds(result.unwrap(task.join(take helper)) && local)
+}
+
 /// RE-9. A group answers for the last search alone, and a Scratch of another Regex or an offset
 /// past the text fails.
 @test

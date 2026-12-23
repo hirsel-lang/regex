@@ -111,7 +111,7 @@ type Condition: key {
     cost: u64
 }
 
-type Program: shareable + send {
+type Program: shareable + cross {
     code: List[Inst],
     sets: List[Set],
     loops: List[Loop],

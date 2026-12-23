@@ -40,10 +40,17 @@ pub const DEFAULT_STEPS: u64 = 10000000
 /// The `budget` most callers should give `scratch`.
 pub const DEFAULT_BYTES: u64 = 16777216
 
-pub opaque type Regex: shareable + send {
+type GroupName: key {
+    start: u64,
+    end: u64,
+    group: u64,
+}
+
+pub opaque type Regex: shareable + cross {
     owner: Unique,
     program: Program,
-    names: Map[String, u64],
+    names: List[GroupName],
+    name_text: String,
     captures: u64,
     longest: bool,
     scan: Option[regex.Regex],
@@ -52,7 +59,7 @@ pub opaque type Regex: shareable + send {
 }
 
 /// A pattern that `new_bytes` compiled.
-pub opaque type ByteRegex: shareable + send {
+pub opaque type ByteRegex: shareable + cross {
     regex: Regex,
 }
 
@@ -193,10 +200,32 @@ fn pcre_regex(pattern: String, options: Options, charset: regex.Charset) -> Resu
         scanner(nodes, ranges, charset)
     }
     let program = build(take nodes, take ranges, captures, false, lead, charset)?
+    let mut index: List[GroupName] = list.with_capacity(map.len(names))
+    let mut text = string.new()
+    for (name, group) in names {
+        let start = string.byte_len(text)
+        string.push(mut text, name)
+        list.push(mut index, GroupName(start, end: string.byte_len(text), group))
+    }
+    list.heap_sort_by_index(
+        mut index,
+        0,
+        map.len(names),
+        fn(xs, i, j) -> Order {
+            std.order.compare(
+                string.slice(text, xs[i].start, xs[i].end),
+                string.slice(text, xs[j].start, xs[j].end),
+            )
+        },
+        fn(mut xs: List[GroupName], i: u64, j: u64) {
+            list.swap(mut xs, i, j)
+        },
+    )
     Ok(Regex(
         owner: unique.new(),
         program: take program,
-        names: take names,
+        names: take index,
+        name_text: take text,
         captures,
         longest: false,
         scan: take scan,
@@ -246,7 +275,8 @@ fn posix_regex(pattern: Bytes, options: Options, charset: regex.Charset) -> Resu
     Ok(Regex(
         owner: unique.new(),
         program: take program,
-        names: map.new(),
+        names: list.new(),
+        name_text: string.new(),
         captures,
         longest: true,
         scan: None,
@@ -325,8 +355,15 @@ pub fn group_len(re: Regex) -> u64 {
 
 /// The number of the group with this name.
 pub fn group_index(re: Regex, name: String) -> Option[u64] {
-    let i = map.get(re.names, name)?
-    Some(i)
+    let Ok(i) = list.binary_search_by(
+        re.names,
+        fn(entry) -> Order {
+            std.order.compare(string.slice(re.name_text, entry.start, entry.end), name)
+        },
+    ) else {
+        return None
+    }
+    Some(re.names[i].group)
 }
 
 /// What group `i` matched in the last search with this Scratch. None unless that search gave

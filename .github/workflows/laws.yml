@@ -68,6 +68,7 @@ jobs:
         hirsel.ai/regex@2/regex/go_find_tests
         hirsel.ai/regex@2/regex/nested_alt_prefilter_and_replacements
         hirsel.ai/regex@2/regex/onepass_and_ambiguous_captures
+        hirsel.ai/regex@2/regex/re1_shared_across_units
         hirsel.ai/regex@2/regex/re1_shared_and_moved
         hirsel.ai/regex@2/regex/re1_wrong_cache
         hirsel.ai/regex@2/regex/re1_wrong_groups
@@ -108,6 +109,7 @@ jobs:
         hirsel.ai/regex@2/regex/re9_program_size
         hirsel.ai/regex@2/regex/re9_scratch_and_offsets
         hirsel.ai/regex@2/regex/re9_scratch_is_all_the_memory
+        hirsel.ai/regex@2/regex/re9_shared_names_across_units
         hirsel.ai/regex@2/regex/re9_skipping_changes_no_answer
         hirsel.ai/regex@2/regex/re9_steps_bound_the_work
         hirsel.ai/regex@2/regex/re9_steps_left

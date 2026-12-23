@@ -3,7 +3,7 @@ type CaptureOffsets: key {
     suffix: u64,
 }
 
-pub opaque type Regex: shareable + send {
+pub opaque type Regex: shareable + cross {
     owner: Unique,
     forward: List[NfaState],
     reverse: List[NfaState],
@@ -31,7 +31,7 @@ pub opaque type Regex: shareable + send {
 }
 
 /// A pattern that `new_bytes` compiled. Its searches take bytes that need not be text.
-pub opaque type ByteRegex: shareable + send {
+pub opaque type ByteRegex: shareable + cross {
     regex: Regex
 }
 

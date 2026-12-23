@@ -8,6 +8,12 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.7.0
+
+- Both engines let you share a compiled `Regex` or `ByteRegex` across units. Wrap it in
+  `shared.new` and give each worker a `shared.share` of it. Each worker makes its own
+  `Cache` or, for `backtrack`, its own `Scratch`.
+
 ## Changes in 2.6.1
 
 - `backtrack` compares up to eight characters in one step where ASCII letters among them may have
@@ -123,8 +129,8 @@ while regex.next_captures(re, mut cache, text, mut cursor, mut groups) {
 
 Compile a pattern with `new`. It returns `Error(Syntax(e))` with the byte offset and kind
 of the first syntax error, or `Error(TooBig(10485760))` when the compiled program would
-exceed the size limit. A `Regex` never changes after `new` and is `shareable`, so many
-tasks can search with one regex.
+exceed the size limit. A compiled pattern never changes. It is `shareable + cross`, so tasks in
+different units can search with one pattern.
 
 Each search borrows a mutable `Cache` made for that regex by `cache(re)`, or by
 `cache_with_budget(re, budget)` when the caller chooses its size. Use

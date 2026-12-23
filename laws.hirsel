@@ -473,6 +473,50 @@ fn re7_fixed_capture_steps() -> Result[(), ()] {
     holds(regex_fixed_capture_steps())
 }
 
+fn unit_matches(take re: Shared[Regex], take raw: Shared[ByteRegex]) -> Inline[Option[Match], 6] {
+    let mut c = cache(re)
+    let mut bytes_cache = byte_cache(raw)
+    let text = "πaaa-bb"
+    let data = b"\x00\xff\xff-123"
+    [
+        find(re, mut c, text, 0),
+        byte_find(raw, mut bytes_cache, data, 0),
+        find(re, mut c, text, 5),
+        byte_find(raw, mut bytes_cache, data, 3),
+        find(re, mut c, text, 8),
+        byte_find(raw, mut bytes_cache, data, 7),
+    ]
+}
+
+@test
+fn re1_shared_across_units(tasks: Tasks) -> Result[(), ()] waits {
+    let re = shared.new(result.unwrap(new("[a-z]+")))
+    let options = Options(syntax: Extended, longest: true, ignore_case: false, newline: false)
+    let raw = shared.new(result.unwrap(new_bytes(b"\xff+|[0-9]+", options, Ascii)))
+    let expected = unit_matches(shared.share(re), shared.share(raw))
+    let a = result
+        .unwrap(task.spawn_unit(
+        tasks,
+        bytes 1048576,
+        shared.share(re),
+        shared.share(raw),
+        unit_matches,
+    ))
+    let b = result.unwrap(task.spawn_unit(tasks, bytes 1048576, take re, take raw, unit_matches))
+    let first = result.unwrap(task.join(take a))
+    let second = result.unwrap(task.join(take b))
+    holds(
+        expected[0] == Some(Match(start: 2, end: 5))
+            && expected[1] == Some(Match(start: 1, end: 3))
+            && expected[2] == Some(Match(start: 6, end: 8))
+            && expected[3] == Some(Match(start: 4, end: 7))
+            && expected[4] == None
+            && expected[5] == None
+            && first == expected
+            && second == expected,
+    )
+}
+
 /// RE-1. A shared Regex searches in several tasks, and a warm cache moves with its Regex.
 @test
 fn re1_shared_and_moved(tasks: Tasks) -> Result[(), ()] waits {

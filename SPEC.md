@@ -13,7 +13,7 @@ This chapter specifies `hirsel.ai/regex`: regular expressions over `String`, and
 The package has four values, and every search operation takes a regex, a cache and a haystack.
 
 ```hirsel
-pub opaque type Regex: shareable + send
+pub opaque type Regex: shareable + cross
 pub opaque type Cache: send
 pub opaque type Groups: send
 pub opaque type Cursor: key
@@ -24,7 +24,7 @@ pub type Syntax: key = Perl | Basic | Extended
 pub type Options: key { syntax: Syntax, longest: bool, ignore_case: bool, newline: bool }
 ```
 
-- A **`Regex`** is a compiled pattern. Nothing changes it after `new` or `new_with`. It is `shareable`, so many tasks can search with one regex, each with its own cache.
+- A **`Regex`** is a compiled pattern. Nothing changes it after `new` or `new_with`. Both `Regex` and `ByteRegex` are `shareable + cross`. Tasks in different units can read the same compiled pattern through `Shared`, each with its own `Cache`.
 - A **`Cache`** holds the mutable search state of one regex: the lazily built automaton states and the scratch of the fallback engine. It is one block, admitted whole when it is made (RE-6). Searching writes into it and never grows it.
 - A **`Groups`** holds one span or none for each group of one regex.
 - A **`Cursor`** holds the state of an iteration: where the next search starts, whether a match ended there, and whether the iteration is finished (RE-4).
@@ -69,7 +69,7 @@ pub fn unicode_property_message(pattern: String, error: SyntaxError) -> Option[S
 A pattern of bytes has a type of its own:
 
 ```hirsel
-pub opaque type ByteRegex: shareable + send
+pub opaque type ByteRegex: shareable + cross
 pub type Charset: key = Utf8 | Ascii | Latin1
 pub fn new_bytes(pattern: Bytes, options: Options, charset: Charset) -> Result[ByteRegex, Error]
 pub fn byte_cache(re: ByteRegex) -> Cache
@@ -349,6 +349,7 @@ fn huge() -> Result[regex.Regex, regex.Error] {
 
 The module `regex.backtrack` is a second engine with its own `Regex` and its own limits. RE-1 to RE-8 describe the rest of the package and do not apply to it, except where this rule says so.
 
+- **Sharing.** The compiled `Regex` and `ByteRegex` are `shareable + cross`. Each task searching with the same pattern needs its own `Scratch`.
 - **Options.** `ignore_case` and `newline` mean what they mean in `regex.Options`. `newline` lets `^` and `$` match at every line. In POSIX syntax `.` and a negated bracket then no longer match a newline. In `Pcre` syntax `.` does not depend on it: `.` matches a newline only under `(?s)`.
 - **`Pcre` syntax** is PCRE2's, in UTF mode with Unicode properties: `\w`, `\d`, `\s`, `\b` and the POSIX classes cover all of Unicode, and case folding is simple Unicode folding. The match is the first in PCRE2's order. It has look-ahead, look-behind, numbered, relative and named references, atomic groups, possessive repeats, `\K`, `\G`, `\Q..\E`, comments and the inline flags `i m s x xx n U`.
   - A look-behind needs a greatest length, and one of varying length may reach back at most 255 characters. Otherwise the pattern is refused as `UnboundedLookBehind`. The longest reach is tried first.
