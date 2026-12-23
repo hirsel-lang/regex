@@ -1,0 +1,671 @@
+// Finds the places where a match can begin from the bytes that can stand at its first offsets.
+// A search looks for the one or two rarest of them with vectors, then compares a word.
+
+// The offsets looked at, and those that the word covers.
+const DEPTH: u64 = 16
+
+const WORD_BYTES: u64 = 8
+
+const ALL: u64 = 0xFFFFFFFFFFFFFFFF
+
+// Holds a byte x when `(x | mask) - value`, wrapping, is at most `span`, or when `high` is 128
+// and x is not ASCII.
+type Probe: key {
+    at: u64,
+    mask: u8,
+    value: u8,
+    span: u8,
+    high: u8,
+    weight: u64
+}
+
+// What a match, or a text, begins with. `lone` looks for `a` first and for `b` only beside it.
+type Sieve: key {
+    on: bool,
+    lone: bool,
+    ranged: bool,
+    // The probes look at every byte the word does.
+    sure: bool,
+    a: Probe,
+    b: Probe,
+    // The offsets known, and how rare the bytes at them are together, in bits.
+    width: u64,
+    rarity: u64,
+    mask: u64,
+    word: u64
+}
+
+// The places in base .. upto that the probes hold, a bit for each.
+type Hits: key {
+    base: u64,
+    upto: u64,
+    marks: u64,
+    // Whether the first probe alone held too often.
+    both: bool
+}
+
+type Reach {
+    // The bytes that can stand at each offset, four words an offset.
+    sets: List[u64],
+    // The bytes of a class by the width of the scalar and their place in it.
+    shape: List[u64],
+    widths: u64,
+    from: u64,
+    to: u64,
+    left: u64,
+}
+
+const NO_PROBE: Probe = Probe(at: 0, mask: 255, value: 255, span: 0, high: 0, weight: 0)
+
+fn no_sieve() -> Sieve {
+    Sieve(
+        on: false,
+        lone: false,
+        ranged: false,
+        sure: false,
+        a: NO_PROBE,
+        b: NO_PROBE,
+        width: 0,
+        rarity: 0,
+        mask: 0,
+        word: 0,
+    )
+}
+
+fn no_hits() -> Hits {
+    Hits(base: 0, upto: 0, marks: 0, both: false)
+}
+
+// The nodes the walk may visit before it takes any byte for possible.
+const REACH_VISITS: u64 = 4096
+
+fn reach_new() -> Reach {
+    let mut sets: List[u64] = list.with_capacity(4 * DEPTH)
+    list.fill(mut sets, 4 * DEPTH, 0)
+    let mut shape: List[u64] = list.with_capacity(40)
+    list.fill(mut shape, 40, 0)
+    Reach(sets: take sets, shape: take shape, widths: 0, from: 0, to: 0, left: REACH_VISITS)
+}
+
+fn add_bytes(mut words: List[u64], row: u64, lo: u64, hi: u64) {
+    for c in lo ..= hi {
+        words[4 * row + c / 64] |= 1 << int.narrow(c % 64)
+    }
+}
+
+// The rows of the shape for scalars of `width` bytes begin here.
+fn shape_row(width: u64) -> u64 {
+    width * (width - 1) / 2
+}
+
+fn add_scalars(mut r: Reach, from: u32, to: u32) {
+    let least: Inline[u32, 5] = [0, 0x80, 0x800, 0x10000, 0x110000]
+    for i in 0u64 .. 4 {
+        let lo = std.order.max(from, least[i])
+        let hi = std.order.min(to, least[i + 1] - 1)
+        if lo > hi {
+            continue
+        }
+        let (low, width) = encoded(lo)
+        let (high, _) = encoded(hi)
+        r.widths |= 1 << int.narrow(width)
+        let mut same = true
+        for k in 0u64 .. width {
+            let row = shape_row(width) + k
+            let a = (low >> int.narrow(8 * k)) & 0xFF
+            let b = (high >> int.narrow(8 * k)) & 0xFF
+            if same {
+                add_bytes(mut r.shape, row, a, b)
+                same = a == b
+            } else {
+                // 0x80 to 0xBF.
+                r.shape[4 * row + 2] = ALL
+            }
+        }
+    }
+}
+
+// Any byte may stand from the first of the offsets on.
+fn reach_open(mut r: Reach, from: u64) -> u64 {
+    let first: u64 = int.widen(int.trailing_zeros(from))
+    for i in 4 * first .. 4 * DEPTH {
+        r.sets[i] = ALL
+    }
+    (ALL << int.narrow(first)) & 0xFFFF
+}
+
+// Adds what the node can match from the offsets of `from` on, and gives those where it can end.
+fn reach(b: Compiler, i: u64, from: u64, mut r: Reach) -> u64 {
+    if r.left == 0 {
+        return reach_open(mut r, from)
+    }
+    r.left -= 1
+    let n = b.nodes[i]
+    match n.kind {
+        regex.Literal | regex.CharSet => {
+            let literal = n.kind == regex.Literal
+            if literal || r.widths == 0 || r.from != n.a || r.to != n.b {
+                list.fill_slice(mut r.shape, 0, 40, 0)
+                r.widths = 0
+                if literal {
+                    add_scalars(mut r, int.narrow(n.a), int.narrow(n.a))
+                    r.from = ALL
+                } else {
+                    r.left = int.saturating_sub(r.left, (n.b - n.a) / 16)
+                    for k in n.a .. n.b {
+                        add_scalars(mut r, b.ranges[2 * k], b.ranges[2 * k + 1])
+                    }
+                    r.from = n.a
+                    r.to = n.b
+                }
+            }
+            let mut out: u64 = 0
+            for width in 1u64 ..= 4 {
+                if (r.widths >> int.narrow(width)) & 1 == 0 {
+                    continue
+                }
+                out |= from << int.narrow(width)
+                let mut left = from
+                while left != 0 {
+                    let at: u64 = int.widen(int.trailing_zeros(left))
+                    left &= left - 1
+                    for k in 0u64 .. std.order.min(width, DEPTH - at) {
+                        for j in 0u64 .. 4 {
+                            r.sets[4 * (at + k) + j] |= r.shape[4 * (shape_row(width) + k) + j]
+                        }
+                    }
+                }
+            }
+            out & 0xFFFF
+        },
+        regex.Capture | regex.Scoped | regex.Atomic => reach_arms(b, i, from, mut r),
+        regex.Repeat => {
+            let mut out = if n.a == 0 {
+                from
+            } else {
+                0
+            }
+            let mut now = from
+            let mut count: u64 = 0
+            while now != 0 && count < n.b && count <= DEPTH {
+                now = reach(b, n.first, now, mut r)
+                count += 1
+                if count >= n.a {
+                    out |= now
+                }
+            }
+            if count < n.a {
+                // More counts than offsets: only one that can match nothing gets here.
+                out |= now
+            }
+            out
+        },
+        regex.Reference => reach_open(mut r, from),
+        _ => from,
+    }
+}
+
+fn reach_arms(b: Compiler, i: u64, from: u64, mut r: Reach) -> u64 {
+    let mut out: u64 = 0
+    let mut arm = i
+    loop {
+        let mut now = from
+        let mut k = b.nodes[arm].first
+        while k != 0 && now != 0 {
+            now = reach(b, k, now, mut r)
+            k = b.nodes[k].successor
+        }
+        out |= now
+        arm = b.nodes[arm].more
+        if arm == 0 {
+            return out
+        }
+    }
+}
+
+// How common a byte is in text, which is mostly ASCII.
+fn weight_of(c: u8) -> u64 {
+    if c < 128 {
+        regex.byte_weight(c)
+    } else {
+        1
+    }
+}
+
+fn total_weight() -> u64 {
+    let mut total: u64 = 0
+    for c in 0u64 .. 256 {
+        total += weight_of(int.narrow(c))
+    }
+    total
+}
+
+fn probe_holds(p: Probe, x: u8) -> bool {
+    int.wrapping_sub(x | p.mask, p.value) <= p.span || x & p.high != 0
+}
+
+fn weighed(p: Probe) -> Probe {
+    let mut p = p
+    p.weight = 0
+    for c in 0u64 .. 256 {
+        if probe_holds(p, int.narrow(c)) {
+            p.weight += weight_of(int.narrow(c))
+        }
+    }
+    p
+}
+
+// The narrowest probe that holds the four words of bytes: those with some bits left out, or a
+// range of the ASCII ones.
+fn probe_of(words: Inline[u64, 4], at: u64) -> Probe {
+    let mut both: u8 = 255
+    let mut either: u8 = 0
+    let mut least: u8 = 128
+    let mut most: u8 = 0
+    let mut high: u8 = 0
+    for c in 0u64 .. 256 {
+        if (words[c / 64] >> int.narrow(c % 64)) & 1 != 0 {
+            let x: u8 = int.narrow(c)
+            both &= x
+            either |= x
+            if x < 128 {
+                least = std.order.min(least, x)
+                most = std.order.max(most, x)
+            } else {
+                high = 128
+            }
+        }
+    }
+    let cube = weighed(Probe(at, mask: both ^ either, value: either, span: 0, high: 0, weight: 0))
+    if least > most || cube.mask == 0 {
+        return cube
+    }
+    let range = weighed(Probe(at, mask: 0, value: least, span: most - least, high, weight: 0))
+    if range.weight < cube.weight {
+        range
+    } else {
+        cube
+    }
+}
+
+fn bits_of(weight: u64, total: u64) -> u64 {
+    int.widen(63 - int.leading_zeros(std.order.max(total / std.order.max(weight, 1), 1)))
+}
+
+// Picks the probes for the first `width` offsets.
+fn sieve_of(sets: List[u64], width: u64) -> Sieve {
+    let mut s = no_sieve()
+    s.width = width
+    s.mask = ALL
+    s.word = ALL
+    let total = total_weight()
+    let mut a = NO_PROBE
+    let mut b = NO_PROBE
+    a.weight = ALL
+    b.weight = ALL
+    for at in 0u64 .. width {
+        let words: Inline[
+            u64,
+            4,
+        ] = [sets[4 * at], sets[4 * at + 1], sets[4 * at + 2], sets[4 * at + 3]]
+        let p = probe_of(words, at)
+        s.rarity += bits_of(p.weight, total)
+        if p.weight < a.weight {
+            b = a
+            a = p
+        } else if p.weight < b.weight {
+            b = p
+        }
+        if at < WORD_BYTES {
+            let shift = 8 * at
+            let mut both: u8 = 255
+            let mut either: u8 = 0
+            for c in 0u64 .. 256 {
+                if (words[c / 64] >> int.narrow(c % 64)) & 1 != 0 {
+                    both &= int.narrow(c)
+                    either |= int.narrow(c)
+                }
+            }
+            s.mask ^= int.widen::[u8, u64](255 ^ (both ^ either)) << shift
+            s.word ^= int.widen::[u8, u64](255 ^ either) << shift
+        }
+    }
+    if width == 0 {
+        return s
+    }
+    // A probe that every byte passes is no help.
+    let alone = width == 1 || b.weight == total
+    s.a = a
+    s.b = if alone {
+        a
+    } else {
+        b
+    }
+    s.ranged = a.span != 0 || a.high != 0 || (!alone && (b.span != 0 || b.high != 0))
+    let mut open = s.mask
+    for p in [s.a, s.b] {
+        if p.at < WORD_BYTES {
+            open |= 0xFF << int.narrow(8 * p.at)
+        }
+    }
+    s.sure = !s.ranged && open == ALL
+    s.lone = !s.ranged && (alone || a.weight * 256 <= total)
+    s.on = if alone {
+        a.weight * 8 <= total
+    } else {
+        a.weight * b.weight * 32 <= total * total
+    }
+    s
+}
+
+fn text_sieve(text: regex.Needle) -> Sieve {
+    let size = regex.needle_width(text)
+    let mut sets: List[u64] = list.with_capacity(4 * WORD_BYTES)
+    list.fill(mut sets, 4 * WORD_BYTES, 0)
+    for i in 0u64 .. size {
+        let c: u64 = int.widen(text.items[i])
+        add_bytes(mut sets, i, c, c)
+    }
+    let mut s = sieve_of(sets, size)
+    s.on = size != 0
+    s
+}
+
+// The places in at .. at + 64 that the probe holds.
+fn probe_marks(data: Bytes, at: u64, p: Probe) -> u64 {
+    let block = list.slice(data, at + p.at, at + p.at + 64)
+    let x: Simd[u8, 32] = list.lanes(block, 0)
+    let y: Simd[u8, 32] = list.lanes(block, 32)
+    let mask: Simd[u8, 32] = simd.splat(p.mask)
+    let value: Simd[u8, 32] = simd.splat(p.value)
+    if p.span == 0 && p.high == 0 {
+        return simd.bitmask(simd.eq(x | mask, value))
+            | (simd.bitmask(simd.eq(y | mask, value)) << 32)
+    }
+    let span: Simd[u8, 32] = simd.splat(p.span + 1)
+    let high: Simd[u8, 32] = simd.splat(p.high)
+    let u = simd.wrapping_sub(x | mask, value)
+    let v = simd.wrapping_sub(y | mask, value)
+    simd.bitmask(simd.lt(u, span) | (x & high))
+        | (simd.bitmask(simd.lt(v, span) | (y & high)) << 32)
+}
+
+fn both_marks(data: Bytes, at: u64, s: Sieve) -> u64 {
+    if s.ranged || s.b.at == s.a.at {
+        let marks = probe_marks(data, at, s.a)
+        if marks == 0 || s.b.at == s.a.at {
+            return marks
+        }
+        return marks & probe_marks(data, at, s.b)
+    }
+    let one: Simd[u8, 32] = simd.splat(s.a.value)
+    let two: Simd[u8, 32] = simd.splat(s.b.value)
+    let open_a: Simd[u8, 32] = simd.splat(s.a.mask)
+    let open_b: Simd[u8, 32] = simd.splat(s.b.mask)
+    let x = list.slice(data, at + s.a.at, at + s.a.at + 64)
+    let y = list.slice(data, at + s.b.at, at + s.b.at + 64)
+    let p = simd.eq(list.lanes(x, 0) | open_a, one) & simd.eq(list.lanes(y, 0) | open_b, two)
+    let q = simd.eq(list.lanes(x, 32) | open_a, one) & simd.eq(list.lanes(y, 32) | open_b, two)
+    simd.bitmask(p) | (simd.bitmask(q) << 32)
+}
+
+// Places looked at in one step.
+const STRIDE: u64 = 128
+
+// Each of these gives the next marks at or after `from`, or none and the first place not looked
+// at. The first two read the place of the second probe only where the first one holds, and give
+// up where that is often.
+fn sift_lone(data: Bytes, from: u64, end: u64, s: Sieve) -> Hits {
+    let xs = list.slice(data, s.a.at, list.len(data))
+    let ys = list.slice(data, s.b.at, list.len(data))
+    let one: Simd[u8, 32] = simd.splat(s.a.value)
+    let two: Simd[u8, 32] = simd.splat(s.b.value)
+    let mut at = from
+    let mut misses: u64 = 0
+    while end - at >= STRIDE {
+        let x = list.slice(xs, at, at + STRIDE)
+        let a = simd.eq(list.lanes(x, 0), one)
+        let b = simd.eq(list.lanes(x, 32), one)
+        let c = simd.eq(list.lanes(x, 64), one)
+        let d = simd.eq(list.lanes(x, 96), one)
+        if !simd.any(a | b | (c | d)) {
+            at += STRIDE
+            continue
+        }
+        let y = list.slice(ys, at, at + STRIDE)
+        let p = a & simd.eq(list.lanes(y, 0), two)
+        let q = b & simd.eq(list.lanes(y, 32), two)
+        let r = c & simd.eq(list.lanes(y, 64), two)
+        let t = d & simd.eq(list.lanes(y, 96), two)
+        if simd.any(p | q | (r | t)) {
+            let marks = simd.bitmask(p) | (simd.bitmask(q) << 32)
+            if marks != 0 {
+                return Hits(base: at, upto: at + 64, marks, both: false)
+            }
+            return Hits(
+                base: at + 64,
+                upto: at + 128,
+                marks: simd.bitmask(r) | (simd.bitmask(t) << 32),
+                both: false,
+            )
+        }
+        at += STRIDE
+        misses += 1
+        if misses * 512 > at - from {
+            break
+        }
+    }
+    Hits(base: at, upto: at, marks: 0, both: true)
+}
+
+fn sift_lone_masked(data: Bytes, from: u64, end: u64, s: Sieve) -> Hits {
+    let xs = list.slice(data, s.a.at, list.len(data))
+    let ys = list.slice(data, s.b.at, list.len(data))
+    let one: Simd[u8, 32] = simd.splat(s.a.value)
+    let two: Simd[u8, 32] = simd.splat(s.b.value)
+    let open_a: Simd[u8, 32] = simd.splat(s.a.mask)
+    let open_b: Simd[u8, 32] = simd.splat(s.b.mask)
+    let mut at = from
+    let mut misses: u64 = 0
+    while end - at >= STRIDE {
+        let x = list.slice(xs, at, at + STRIDE)
+        let a = simd.eq(list.lanes(x, 0) | open_a, one)
+        let b = simd.eq(list.lanes(x, 32) | open_a, one)
+        let c = simd.eq(list.lanes(x, 64) | open_a, one)
+        let d = simd.eq(list.lanes(x, 96) | open_a, one)
+        if !simd.any(a | b | (c | d)) {
+            at += STRIDE
+            continue
+        }
+        let y = list.slice(ys, at, at + STRIDE)
+        let p = a & simd.eq(list.lanes(y, 0) | open_b, two)
+        let q = b & simd.eq(list.lanes(y, 32) | open_b, two)
+        let r = c & simd.eq(list.lanes(y, 64) | open_b, two)
+        let t = d & simd.eq(list.lanes(y, 96) | open_b, two)
+        if simd.any(p | q | (r | t)) {
+            let marks = simd.bitmask(p) | (simd.bitmask(q) << 32)
+            if marks != 0 {
+                return Hits(base: at, upto: at + 64, marks, both: false)
+            }
+            return Hits(
+                base: at + 64,
+                upto: at + 128,
+                marks: simd.bitmask(r) | (simd.bitmask(t) << 32),
+                both: false,
+            )
+        }
+        at += STRIDE
+        misses += 1
+        if misses * 512 > at - from {
+            break
+        }
+    }
+    Hits(base: at, upto: at, marks: 0, both: true)
+}
+
+fn sift_two(data: Bytes, from: u64, end: u64, s: Sieve) -> Hits {
+    let xs = list.slice(data, s.a.at, list.len(data))
+    let ys = list.slice(data, s.b.at, list.len(data))
+    let one: Simd[u8, 32] = simd.splat(s.a.value)
+    let two: Simd[u8, 32] = simd.splat(s.b.value)
+    let mut at = from
+    while end - at >= STRIDE {
+        let x = list.slice(xs, at, at + STRIDE)
+        let y = list.slice(ys, at, at + STRIDE)
+        let p = simd.eq(list.lanes(x, 0), one) & simd.eq(list.lanes(y, 0), two)
+        let q = simd.eq(list.lanes(x, 32), one) & simd.eq(list.lanes(y, 32), two)
+        let r = simd.eq(list.lanes(x, 64), one) & simd.eq(list.lanes(y, 64), two)
+        let t = simd.eq(list.lanes(x, 96), one) & simd.eq(list.lanes(y, 96), two)
+        if simd.any(p | q | (r | t)) {
+            let marks = simd.bitmask(p) | (simd.bitmask(q) << 32)
+            if marks != 0 {
+                return Hits(base: at, upto: at + 64, marks, both: true)
+            }
+            return Hits(
+                base: at + 64,
+                upto: at + 128,
+                marks: simd.bitmask(r) | (simd.bitmask(t) << 32),
+                both: true,
+            )
+        }
+        at += STRIDE
+    }
+    Hits(base: at, upto: at, marks: 0, both: true)
+}
+
+fn sift_two_masked(data: Bytes, from: u64, end: u64, s: Sieve) -> Hits {
+    let xs = list.slice(data, s.a.at, list.len(data))
+    let ys = list.slice(data, s.b.at, list.len(data))
+    let one: Simd[u8, 32] = simd.splat(s.a.value)
+    let two: Simd[u8, 32] = simd.splat(s.b.value)
+    let open_a: Simd[u8, 32] = simd.splat(s.a.mask)
+    let open_b: Simd[u8, 32] = simd.splat(s.b.mask)
+    let mut at = from
+    while end - at >= STRIDE {
+        let x = list.slice(xs, at, at + STRIDE)
+        let y = list.slice(ys, at, at + STRIDE)
+        let p = simd.eq(list.lanes(x, 0) | open_a, one) & simd.eq(list.lanes(y, 0) | open_b, two)
+        let q = simd.eq(list.lanes(x, 32) | open_a, one) & simd.eq(list.lanes(y, 32) | open_b, two)
+        let r = simd.eq(list.lanes(x, 64) | open_a, one) & simd.eq(list.lanes(y, 64) | open_b, two)
+        let t = simd.eq(list.lanes(x, 96) | open_a, one) & simd.eq(list.lanes(y, 96) | open_b, two)
+        if simd.any(p | q | (r | t)) {
+            let marks = simd.bitmask(p) | (simd.bitmask(q) << 32)
+            if marks != 0 {
+                return Hits(base: at, upto: at + 64, marks, both: true)
+            }
+            return Hits(
+                base: at + 64,
+                upto: at + 128,
+                marks: simd.bitmask(r) | (simd.bitmask(t) << 32),
+                both: true,
+            )
+        }
+        at += STRIDE
+    }
+    Hits(base: at, upto: at, marks: 0, both: true)
+}
+
+// The next block of from .. end that has a place, or the last one before `end`.
+fn sift(data: Bytes, from: u64, end: u64, s: Sieve, known: bool) -> Hits {
+    let mut at = from
+    let mut both = known || !s.lone
+    if !s.ranged && end - at >= STRIDE {
+        let masked = s.a.mask | s.b.mask != 0
+        if !both {
+            let hits = if masked {
+                sift_lone_masked(data, at, end, s)
+            } else {
+                sift_lone(data, at, end, s)
+            }
+            if hits.marks != 0 {
+                return hits
+            }
+            at = hits.upto
+            both = end - at >= STRIDE
+        }
+        if both {
+            let hits = if masked {
+                sift_two_masked(data, at, end, s)
+            } else {
+                sift_two(data, at, end, s)
+            }
+            if hits.marks != 0 {
+                return hits
+            }
+            at = hits.upto
+        }
+    }
+    sift_rest(data, at, end, s, both)
+}
+
+fn sift_rest(data: Bytes, from: u64, end: u64, s: Sieve, both: bool) -> Hits {
+    let mut at = from
+    while end - at >= 64 {
+        let marks = both_marks(data, at, s)
+        if marks != 0 {
+            return Hits(base: at, upto: at + 64, marks, both)
+        }
+        at += 64
+    }
+    if at == end {
+        return Hits(base: at, upto: end, marks: 0, both)
+    }
+    if end >= 64 {
+        let marks = both_marks(data, end - 64, s) >> int.narrow(64 - (end - at))
+        return Hits(base: at, upto: end, marks, both)
+    }
+    let mut marks: u64 = 0
+    for i in at .. end {
+        if probe_holds(s.a, data[i + s.a.at]) && probe_holds(s.b, data[i + s.b.at]) {
+            marks |= 1 << int.narrow(i - at)
+        }
+    }
+    Hits(base: at, upto: end, marks, both)
+}
+
+fn begins(data: Bytes, at: u64, s: Sieve) -> bool {
+    if at + WORD_BYTES <= list.len(data) {
+        return list.word_le(data, at) | s.mask == s.word
+    }
+    for i in 0u64 .. std.order.min(s.width, WORD_BYTES) {
+        let shift = 8 * i
+        if int.widen::[u8, u64](data[at + i]) | ((s.mask >> shift) & 0xFF)
+            != (s.word >> shift) & 0xFF {
+            return false
+        }
+    }
+    true
+}
+
+// The next place at or after `from` and before `limit` that begins as the sieve says, or `limit`
+// or a later place where there is none.
+fn sifted(data: Bytes, from: u64, limit: u64, s: Sieve, mut hits: Hits) -> u64 {
+    let width = list.len(data)
+    if width < s.width {
+        return limit
+    }
+    let end = std.order.min(limit, width - s.width + 1)
+    let mut at = from
+    loop {
+        if at < hits.upto {
+            let mut marks = hits.marks
+            if at > hits.base {
+                marks &= ALL << int.narrow(at - hits.base)
+            }
+            while marks != 0 {
+                let place = hits.base + int.widen(int.trailing_zeros(marks))
+                if s.sure || begins(data, place, s) {
+                    hits.marks = marks
+                    return place
+                }
+                marks &= marks - 1
+            }
+            hits.marks = 0
+            at = hits.upto
+        }
+        if at >= end {
+            return limit
+        }
+        hits = sift(data, at, end, s, hits.both)
+    }
+}

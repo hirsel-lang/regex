@@ -8,6 +8,16 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.5.3
+
+- `backtrack` searches look 128 bytes at a time for the two rarest of the first bytes a match can
+  have, letters of either case and classes included, and for text that every match holds
+  (`(foo|bar)_\w+`, `(?i)\blist\b`, `if .* else`).
+- A repeat of an alternation of single characters (`(a|b)+c`) runs as a repeat of their class. It
+  takes fewer steps and no memory for each of them.
+- A look-around for a literal of up to eight bytes is one step.
+- `\w` takes less time to compile.
+
 ## Changes in 2.5.2
 
 - `backtrack` searches take less time for a pattern that is a literal with word, line or look-behind

@@ -56,9 +56,9 @@ fn re9_scratch_is_all_the_memory() -> Result[(), String] {
     let rows: List[
         (String, u64, backtrack.Outcome),
     ] = [
-        ("(a|b|é)*c", 0, backtrack.MemoryLimit),
-        ("(a|b|é)*c", 65536, backtrack.MemoryLimit),
-        ("(a|b|é)*c", 4194304, backtrack.NotFound),
+        ("(ab|é)*c", 0, backtrack.MemoryLimit),
+        ("(ab|é)*c", 65536, backtrack.MemoryLimit),
+        ("(ab|é)*c", 4194304, backtrack.NotFound),
         ("(\\w*)\\1c", 65536, backtrack.StepLimit),
     ]
     for (pattern, budget, want) in rows {
@@ -283,10 +283,28 @@ fn re9_skipping_changes_no_answer() -> Result[(), String] {
         "\\w+",
         "b?",
         "o{,2}",
+        "(?i)zo_b",
+        "[^a-c]z",
+        "\\d{3,}(?!\\d)",
+        "(?<!o\\x20)foo_\\w*;",
+        "z[^z]*z",
+        "(f|o|\u{e9})+_",
+        "f.*\\x20_b",
+        "[^f]*_b",
     ]
+    // Places on both sides of the blocks a search reads at once.
+    let gaps: List[u64] = [60, 1, 63, 3, 126, 5, 190, 2]
+    let mut long: Bytes = []
+    for gap in gaps {
+        let mut dots = string.new()
+        string.push_repeat(mut dots, ".", gap)
+        list.extend(mut long, string.as_bytes(dots))
+        list.extend(mut long, b"foo_b; 1234zo_Bz\xC3\xA9_ foo _b\n")
+    }
     let texts: List[
         Bytes,
     ] = [
+        long,
         b"f b fo ba f b foo_ bar_x zzqq_",
         b"zz yy zq yq zz yy\nfff\nf f\nfoo\n",
         b"\xFFf\xC3 f\xA9 b b b \xFFfoo_\xC3\xA9\xE2\x82 x",
@@ -306,6 +324,10 @@ fn re9_skipping_changes_no_answer() -> Result[(), String] {
             for at in 0u64 ..= list.len(text) {
                 let got = backtrack.find(quick, mut a, text, at, 1000000)
                 let want = backtrack.find(slow, mut b, text, at, 1000000)
+                if list.len(text) > 256
+                    && (got == backtrack.StepLimit || want == backtrack.StepLimit) {
+                    continue
+                }
                 if got != want || backtrack.group(a, 0) != backtrack.group(b, 0) {
                     return Error("\(pattern) from \(at) of \(string.lossy_utf8(text))")
                 }

@@ -117,6 +117,9 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
             names: take names,
             captures,
         ) = pcre(pattern, options)?
+        let mut nodes = take nodes
+        let mut ranges = take ranges
+        merge_arms(mut nodes, mut ranges)
         let lead = lead_of(nodes, ranges)
         let scan = if lead.whole {
             None
@@ -165,6 +168,9 @@ pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
             captures = std.order.max(captures, n.a)
         }
     }
+    let mut nodes = take nodes
+    let mut ranges = take ranges
+    merge_arms(mut nodes, mut ranges)
     let lead = lead_of(nodes, ranges)
     let program = build(take nodes, take ranges, captures, true, lead)?
     Ok(Regex(
@@ -289,17 +295,15 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
             w.search = 1
         }
     }
+    // Only a run that gives back what it took needs it before a start has failed.
     let mut stop = width
-    if re.program.last != 0 {
-        let floor = std.order.max(at, int.saturating_sub(width, TAIL))
-        stop = last_place(data, floor, width, int.narrow(re.program.last & 0xFF))
-        if stop != floor {
-            stop -= 1
-        } else if floor == at {
+    let mut bounded = re.program.last == 0
+    if !bounded && re.program.yields {
+        let Some(bound) = last_stop(re.program, data, at) else {
             return NotFound
-        } else {
-            stop = width
         }
+        stop = bound
+        bounded = true
     }
     let start = view re.program.start
     let mut from = at
@@ -310,11 +314,29 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
     }
     let mut failed: u64 = 0
     let mut asked: u64 = 0
-    let seeks = !start.any || start.lines || start.fence != 0 || !list.is_empty(re.program.literal)
-    let mut held = Held(lead: 0, bar: 0)
+    let seeks = !start.any
+        || start.lines
+        || start.fence != 0
+        || re.program.lead_sieve.on
+        || re.program.follow.on
+    let mut held = Held(first: no_hits(), follow: no_hits(), text: 0, bar: 0)
     loop {
-        let mut scanned = false
-        if asked < TRUST && (failed >= PATIENCE || (failed != 0 && steps - w.budget >= COSTLY)) {
+        if seeks {
+            let found = if re.program.follow.on {
+                next_place(re.program, data, from, mut held)
+            } else {
+                next_begin(re.program, data, from, width + 1, mut held)
+            }
+            let Some(candidate) = found else {
+                return NotFound
+            }
+            from = candidate
+        }
+        let spent = steps - w.budget
+        if asked < TRUST
+            && failed != 0
+            && (failed >= PATIENCE || spent >= COSTLY)
+            && spent > (from - at) / 2 {
             asked += 1
             if let Some(scan) = view re.scan {
                 if let Some(mut cache) = w.scan {
@@ -322,15 +344,8 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
                         return NotFound
                     }
                     from = m.start
-                    scanned = true
                 }
             }
-        }
-        if !scanned && seeks {
-            let Some(candidate) = next_place(re.program, data, from, mut held) else {
-                return NotFound
-            }
-            from = candidate
         }
         // PCRE2 steps over every byte that could continue a character, stray ones included.
         let between = from != at
@@ -359,6 +374,13 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
                 OutOfMemory => return MemoryLimit,
                 Failed => {
                     failed += 1
+                    if !bounded {
+                        let Some(bound) = last_stop(re.program, data, at) else {
+                            return NotFound
+                        }
+                        stop = bound
+                        bounded = true
+                    }
                 },
             }
             if start.run != 0 {
@@ -369,6 +391,21 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
             return NotFound
         }
         from += 1
+    }
+}
+
+// Where the literal that ends every match last begins, or none where the text does not hold it.
+// Without one in the last TAIL bytes it is the end.
+fn last_stop(p: Program, data: Bytes, at: u64) -> Option[u64] {
+    let width = list.len(data)
+    let floor = std.order.max(at, int.saturating_sub(width, TAIL))
+    let stop = last_place(data, floor, width, int.narrow(p.last & 0xFF))
+    if stop != floor {
+        Some(stop - 1)
+    } else if floor == at {
+        None
+    } else {
+        Some(width)
     }
 }
 
@@ -437,37 +474,66 @@ fn first_run(re: Regex, mut w: Scratch, data: Bytes, at: u64) -> Option[regex.Ma
     Some(regex.Match(start: begin, end: pos))
 }
 
-// One past where the lead and the byte after the leading run stand that were found last, or 0.
+// What the search has found ahead of it: the places of the sieve or the lead, those of the
+// text to follow, and one past where that text and the byte after the leading run stand, or 0.
 type Held: key {
-    lead: u64,
+    first: Hits,
+    follow: Hits,
+    text: u64,
     bar: u64
 }
 
 // The next place at or after `from` where a match can begin.
 fn next_place(p: Program, data: Bytes, from: u64, mut held: Held) -> Option[u64] {
     let width = list.len(data)
+    let mut at = from
+    loop {
+        if held.text <= at {
+            let place = sifted(data, at, width, p.follow, mut held.follow)
+            if place == width {
+                return None
+            }
+            held.text = place + 1
+            if p.lined {
+                at = last_place(data, at, place, b'\n')
+            }
+        }
+        let begin = next_begin(p, data, at, held.text, mut held)?
+        if begin < held.text {
+            return Some(begin)
+        }
+        at = begin
+    }
+}
+
+// The same without a look at the text to follow. From `limit` on it need not look.
+fn next_begin(p: Program, data: Bytes, from: u64, limit: u64, mut held: Held) -> Option[u64] {
+    let width = list.len(data)
+    if p.sieve.on {
+        let place = sifted(data, from, limit, p.sieve, mut held.first)
+        return if place > width {
+            None
+        } else {
+            Some(place)
+        }
+    }
     let start = view p.start
-    let size = list.len(p.literal)
     let mut at = from
     loop {
         let before = at
         if start.lines && at != 0 && data[at - 1] != b'\n' {
             at = 1 + list.find_byte(data, at, width, b'\n')?
         }
-        if size != 0 {
+        if p.lead_sieve.on {
             let least = int.saturating_sub(at + p.lead.near, p.lead.back)
-            if held.lead <= least {
-                if least > width {
-                    return None
-                }
-                let place = if size == 1 {
-                    list.find_byte(data, least, width, p.literal[0])?
-                } else {
-                    regex.literal_from(data, p.literal, size, p.rare_a, p.rare_b, least)?
-                }
-                held.lead = place + 1
+            if least > width {
+                return None
             }
-            at = std.order.max(at, int.saturating_sub(held.lead - 1 + p.lead.back, p.lead.far))
+            let place = sifted(data, least, width, p.lead_sieve, mut held.first)
+            if place == width {
+                return None
+            }
+            at = std.order.max(at, int.saturating_sub(place + p.lead.back, p.lead.far))
         }
         if start.fence != 0 {
             let mut least = if start.loose {
@@ -509,10 +575,10 @@ fn next_place(p: Program, data: Bytes, from: u64, mut held: Held) -> Option[u64]
             }
         } else if start.twin != 0 {
             at = next_twin(start, data, at)?
-        } else if !start.any {
+        } else if !start.any && !(at < width && starts_with(start, data[at])) {
             at = next_start(start, data, at)?
         }
-        if at == before || (size == 0 && !start.lines) {
+        if at == before || (!p.lead_sieve.on && !start.lines) {
             return Some(at)
         }
     }
@@ -555,19 +621,49 @@ fn run_end(p: Program, set: Set, data: Bytes, at: u64) -> u64 {
     pos
 }
 
+// How many of the first four bytes of the word, all ASCII, the set has one after another.
+fn held_of_four(set: Set, word: u64) -> u64 {
+    if !holds_ascii(set, word & 0x7F) {
+        0
+    } else if !holds_ascii(set, (word >> 8) & 0x7F) {
+        1
+    } else if !holds_ascii(set, (word >> 16) & 0x7F) {
+        2
+    } else if !holds_ascii(set, (word >> 24) & 0x7F) {
+        3
+    } else {
+        4
+    }
+}
+
 // Goes on with a run until it has `most` scalars.
 fn run_on(p: Program, set: Set, data: Bytes, end: u64, most: u64, mut pos: u64, mut count: u64) {
     let mut at = pos
     let mut n = count
     while n < most && at < end {
+        if set.broad && end - at >= 32 && most - n >= 32 {
+            let size = ascii_run(data, at, at + std.order.min(end - at, most - n), set.without)
+            at += size
+            n += size
+            if n >= most || at >= end {
+                break
+            }
+        }
+        if end - at >= 8 && most - n >= 4 {
+            let word = list.word_le(data, at)
+            if word & 0x80808080 == 0 {
+                let size = held_of_four(set, word)
+                at += size
+                n += size
+                if size < 4 {
+                    break
+                }
+                continue
+            }
+        }
         let lead = data[at]
         if lead < 128 {
-            let word = if lead < 64 {
-                set.low >> int.widen(lead)
-            } else {
-                set.high >> int.widen(lead - 64)
-            }
-            if word & 1 == 0 {
+            if !holds_ascii(set, int.widen(lead)) {
                 break
             }
             at += 1
@@ -582,6 +678,23 @@ fn run_on(p: Program, set: Set, data: Bytes, end: u64, most: u64, mut pos: u64, 
     }
     pos = at
     count = n
+}
+
+// How many ASCII characters other than these two follow `from`, in whole blocks or up to one of
+// the two.
+fn ascii_run(data: Bytes, from: u64, end: u64, without: Inline[u8, 2]) -> u64 {
+    let one: Simd[u8, 32] = simd.splat(without[0])
+    let two: Simd[u8, 32] = simd.splat(without[1])
+    let mut at = from
+    while end - at >= 32 {
+        let block: Simd[u8, 32] = list.lanes(data, at)
+        let marks = simd.bitmask(simd.eq(block, one) | simd.eq(block, two) | block)
+        if marks != 0 {
+            return at - from + int.widen(int.trailing_zeros(marks))
+        }
+        at += 32
+    }
+    at - from
 }
 
 // The next place where a match can begin whose first `twin` scalars must stand again `gap` bytes
@@ -624,14 +737,18 @@ fn next_twin(start: Start, data: Bytes, from: u64) -> Option[u64] {
     }
 }
 
+fn starts_with(start: Start, byte: u8) -> bool {
+    let c: u64 = int.widen(byte)
+    (start.first[c / 64] >> int.narrow(c % 64)) & 1 != 0
+}
+
 fn next_start(start: Start, data: Bytes, from: u64) -> Option[u64] {
     let width = list.len(data)
     if start.few {
         return list.find_byte3(data, from, width, start.bytes[0], start.bytes[1], start.bytes[2])
     }
     for i in from .. width {
-        let c: u64 = int.widen(data[i])
-        if (start.first[c / 64] >> int.narrow(c % 64)) & 1 != 0 {
+        if starts_with(start, data[i]) {
             return Some(i)
         }
     }
@@ -858,6 +975,32 @@ cold fn look_up(mut w: Scratch, budget: u64) -> u64 {
     w.due
 }
 
+// Whether the text of the instruction stands at `at`.
+fn text_at(inst: Inst, size: u64, data: Bytes, at: u64) -> bool {
+    let text = int.widen::[u32, u64](inst.a) | (int.widen::[u32, u64](inst.c) << 32)
+    if at + 8 <= list.len(data) {
+        return (list.word_le(data, at) ^ text) << int.narrow(64 - 8 * size) == 0
+    }
+    if at + size > list.len(data) {
+        return false
+    }
+    for i in 0u64 .. size {
+        if int.widen::[u8, u64](data[at + i]) != (text >> int.narrow(8 * i)) & 0xFF {
+            return false
+        }
+    }
+    true
+}
+
+fn looks(inst: Inst, data: Bytes, pos: u64) -> bool {
+    let size: u64 = int.widen(inst.b & 15)
+    let kind: u64 = int.widen(inst.b >> 4)
+    if kind == AHEAD || kind == NOT_AHEAD {
+        return text_at(inst, size, data, pos) == (kind == AHEAD)
+    }
+    (pos >= size && text_at(inst, size, data, pos - size)) == (kind == BEHIND)
+}
+
 // What `attempt` does, in as many steps, for a program that is the literal found at `begin` and
 // conditions on its place.
 fn literal_only(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64) -> End {
@@ -873,6 +1016,8 @@ fn literal_only(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64) -> 
         let code: u64 = int.widen(c.inst.a)
         let held = if c.inst.op == Check {
             holds(code, data, at, pos)
+        } else if c.inst.op == LookText {
+            looks(c.inst, data, pos)
         } else {
             regex.assertion(regex.assert_kind(code), int.widen(c.inst.b), data, pos)
         }
@@ -889,7 +1034,7 @@ fn literal_only(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64) -> 
     }
     w.budget = budget - re.program.plain
     w.spans[0] = begin
-    w.spans[1] = begin + list.len(re.program.literal) - re.program.lead.back
+    w.spans[1] = begin + re.program.size
     Matched
 }
 
@@ -955,17 +1100,8 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
         let mut room = true
         match inst.op {
             Char => {
-                if pos + b > width {
-                    stuck = true
-                } else {
-                    let mut text = a
-                    let end = pos + b
-                    while pos < end && int.widen::[u8, u64](data[pos]) == text & 0xFF {
-                        text >>= 8
-                        pos += 1
-                    }
-                    stuck = pos != end
-                }
+                stuck = !text_at(inst, b, data, pos)
+                pos += b
                 pc += 1
             },
             OneOf => {
@@ -990,9 +1126,17 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                 }
                 let limit = std.order.min(most, budget)
                 let mut count: u64 = 0
-                run_on(re.program, set, data, end, std.order.min(b, limit), mut pos, mut count)
+                if inst.op == RunGreedy && b == 1 && pos < end && limit != 0 {
+                    let size = member(re.program, set, data, pos)
+                    pos += size
+                    count = std.order.min(size, 1)
+                } else if inst.op == RunGreedy && b != 0 {
+                    run_on(re.program, set, data, end, std.order.min(b, limit), mut pos, mut count)
+                }
                 let least = pos
-                run_on(re.program, set, data, end, limit, mut pos, mut count)
+                if inst.op != RunGreedy || count >= b {
+                    run_on(re.program, set, data, end, limit, mut pos, mut count)
+                }
                 budget -= count
                 if budget == 0
                     && count < most
@@ -1037,6 +1181,19 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                 if re.longest {
                     room = room && put_register(mut w, mut top, a + 2, UNSET)
                 }
+                pc += 1
+            },
+            GroupLast => {
+                let mut opened = pos - 1
+                while regex.continues(data, opened) {
+                    opened -= 1
+                }
+                room = put_register(mut w, mut top, a, opened)
+                    && put_register(mut w, mut top, a + 1, pos)
+                pc += 1
+            },
+            LookText => {
+                stuck = !looks(inst, data, pos)
                 pc += 1
             },
             Check => {

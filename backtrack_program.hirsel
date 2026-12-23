@@ -10,12 +10,14 @@ type Op: key =
     | Jump
     | GroupStart
     | GroupEnd
+    | GroupLast
     | Check
     | PosixCheck
     | Same
     | SameFolded
     | LookStart
     | LookEnd
+    | LookText
     | AtomicStart
     | AtomicEnd
     | StepBack
@@ -32,6 +34,8 @@ type Op: key =
 // peek is 256 plus the first byte of the text that must follow, where that is known: after a
 // Split's preferred branch or a run. A RunAll has one where the run cannot match that byte. A
 // RunGreedy before a back-reference has COPY plus the first register of its group.
+// A Char and a LookText hold up to eight bytes, the first four in `a` and the rest in `c`. Their
+// number is `b`, and a LookText adds 16 times the kind of its Look.
 type Inst: key {
     op: Op,
     a: u32,
@@ -45,7 +49,10 @@ type Set: key {
     low: u64,
     high: u64,
     lo: u64,
-    hi: u64
+    hi: u64,
+    // Whether the set has every ASCII character but these two or fewer.
+    broad: bool,
+    without: Inline[u8, 2]
 }
 
 type Loop: key {
@@ -114,14 +121,23 @@ type Program: shareable + send {
     // 256 plus the first byte of the literal that ends every match, where no way that fails can
     // make another one hold, or 0.
     last: u32,
+    // Some run gives back what it took.
+    yields: bool,
     // One greedy run is the whole pattern.
     solo: bool,
     lead: Lead,
-    literal: Bytes,
-    rare_a: u64,
-    rare_b: u64,
-    // The steps of a match where nothing but the literal and `conditions` makes one, or 0.
+    // Finds where a match can begin.
+    sieve: Sieve,
+    // Finds the text of the lead, where the sieve is not used.
+    lead_sieve: Sieve,
+    // Finds text that every match holds, where that is rarer than what a match begins with.
+    follow: Sieve,
+    // No match goes past the end of a line.
+    lined: bool,
+    // The steps of a match where nothing but a literal of `size` bytes and `conditions` makes
+    // one, or 0.
     plain: u64,
+    size: u64,
     conditions: List[Condition],
 }
 
@@ -170,6 +186,8 @@ cold fn build(
     lead: Lead,
 ) -> Result[Program, Error] {
     let n = list.len(nodes)
+    let follow = held_text(nodes, ranges)
+    let lined = !takes_breaks(nodes, ranges)
     let mut groups: List[u64] = list.with_capacity(captures + 1)
     list.fill(mut groups, captures + 1, 0)
     let mut referenced: List[bool] = list.with_capacity(captures + 1)
@@ -225,7 +243,17 @@ cold fn build(
         gap: 0,
         echo: false,
     )
-    start.any = first_of_arms(b, 0, mut start.first)
+    let mut possible = reach_new()
+    let ends = reach_arms(b, 0, 1, mut possible)
+    let known = if ends == 0 {
+        DEPTH
+    } else {
+        int.widen(int.trailing_zeros(ends))
+    }
+    start.any = known == 0
+    for i in 0u64 .. 4 {
+        start.first[i] = possible.sets[i]
+    }
     gather(mut start)
     if let Some(i) = leading_run(b) {
         start.run = 1 + set_index(mut b, i)
@@ -249,29 +277,34 @@ cold fn build(
     raise_fence(b, mut start)
     find_twin(b, mut start)
     let last = last_byte(b)
+    let mut yields = false
+    for inst in b.code {
+        yields = yields || inst.op == RunGreedy
+    }
     let solo = !longest
         && (b.code[0].op == RunGreedy || b.code[0].op == RunAll)
         && b.code[1].op == Accept
     let mut lead = lead
-    let size = regex.needle_width(lead.text)
-    if start.anchored || (size == 1 && start.few) {
-        lead = no_lead()
-    }
+    let mut sieve = choose_sieve(b, start, lead, sieve_of(possible.sets, known))
     let mut conditions: List[Condition] = list.new()
-    let plain = if lead.whole && captures == 0 {
-        plain_steps(b, lead.back, mut conditions)
-    } else {
-        0
+    let mut plain: u64 = 0
+    let plain_size = regex.needle_width(lead.text) -
+        std.order.min(lead.back, regex.needle_width(lead.text))
+    if lead.whole && captures == 0 && !start.anchored {
+        // The word of the sieve is all of a short literal that every match begins with.
+        plain = plain_steps(b, lead.back, mut conditions)
+        if plain != 0 && lead.back != 0 {
+            sieve.on = false
+        }
     }
-    let mut literal: Bytes = list.new()
-    for i in 0u64 .. regex.needle_width(lead.text) {
-        list.push(mut literal, lead.text.items[i])
+    if start.anchored || sieve.on || (regex.needle_width(lead.text) == 1 && start.few) {
+        lead.text = regex.blank_needle()
     }
-    let (rare_a, rare_b) = if list.len(literal) > 1 {
-        regex.rare_pair(lead.text)
-    } else {
-        (0, 0)
+    let lead_sieve = text_sieve(lead.text)
+    if plain != 0 && !sieve.on && !lead_sieve.on {
+        plain = 0
     }
+    let follow = choose_follow(start, sieve, lead_sieve, follow)
     let Compiler(
         code: take code,
         sets: take sets,
@@ -290,12 +323,15 @@ cold fn build(
         registers,
         start,
         last,
+        yields,
         solo,
         lead,
-        literal: take literal,
-        rare_a,
-        rare_b,
+        sieve,
+        lead_sieve,
+        follow,
+        lined,
         plain,
+        size: plain_size,
         conditions: take conditions,
     ))
 }
@@ -368,7 +404,7 @@ fn raise_fence(b: Compiler, mut start: Start) {
     loop {
         let inst = b.code[pc]
         match inst.op {
-            GroupStart | AtomicStart | Check | PosixCheck | Keep | Visit => {
+            GroupStart | AtomicStart | Check | PosixCheck | Keep | Visit | LookText => {
                 pc += 1
             },
             LookStart => {
@@ -423,8 +459,8 @@ fn find_twin(b: Compiler, mut start: Start) {
             OneOf if open && !run => {
                 size += 1
             },
-            Char if open && !run && inst.b == 1 => {
-                size += 1
+            Char if open && !run && (inst.a | inst.c) & 0x80808080 == 0 => {
+                size += int.widen(inst.b)
             },
             Char if group != None && !open => {
                 gap += int.widen(inst.b)
@@ -464,7 +500,8 @@ fn plain_steps(b: Compiler, back: u64, mut conditions: List[Condition]) -> u64 {
                 }
             },
             OneOf => {},
-            Check | PosixCheck if !behind => {
+            LookText if back != 0 && cost == 1 => {},
+            Check | PosixCheck | LookText if !behind => {
                 list.push(mut conditions, Condition(inst, at, cost))
             },
             LookStart if int.widen::[u32, u64](inst.b) == BEHIND && cost == 1 && back != 0 => {
@@ -493,6 +530,7 @@ fn peek(b: Compiler, from: u64) -> u32 {
             Char => return 256 | (inst.a & 0xFF),
             GroupStart
                 | GroupEnd
+                | GroupLast
                 | Mark
                 | Zero
                 | Enter
@@ -509,6 +547,12 @@ fn peek(b: Compiler, from: u64) -> u32 {
                 } else {
                     int.widen(inst.c)
                 }
+            },
+            LookText => {
+                if int.widen::[u32, u64](inst.b >> 4) == AHEAD {
+                    return 256 | (inst.a & 0xFF)
+                }
+                pc += 1
             },
             Jump => {
                 pc = int.widen(inst.a)
@@ -605,7 +649,7 @@ fn set_index(mut b: Compiler, i: u64) -> u64 {
         list.push(mut b.ranges, int.narrow(n.a))
         list.push(mut b.ranges, int.narrow(n.a))
     }
-    let mut set = Set(low: 0, high: 0, lo, hi)
+    let mut set = Set(low: 0, high: 0, lo, hi, broad: false, without: [0; 2])
     while set.lo < hi && b.ranges[2 * set.lo] < 128 {
         let from: u64 = int.widen(b.ranges[2 * set.lo])
         let to: u64 = int.widen(b.ranges[2 * set.lo + 1])
@@ -620,6 +664,21 @@ fn set_index(mut b: Compiler, i: u64) -> u64 {
             break
         }
         set.lo += 1
+    }
+    let missing = int.count_zeros(set.low) + int.count_zeros(set.high)
+    if missing <= 2 {
+        set.broad = true
+        let mut found: u64 = 0
+        for c in 0u64 .. 128 {
+            if !holds_ascii(set, c) {
+                set.without[found] = int.narrow(c)
+                found += 1
+            }
+        }
+        for i in found .. 2 {
+            // A byte that is not ASCII ends a block in any case.
+            set.without[i] = 255
+        }
     }
     let index = list.len(b.sets)
     list.push(mut b.sets, set)
@@ -645,13 +704,51 @@ fn single(b: Compiler, i: u64) -> Option[u64] {
     }
 }
 
+// Reads the literals from `i` on that fit in eight bytes. Gives the bytes, their number and the
+// node after them.
+fn word_of(b: Compiler, i: u64) -> (u64, u64, u64) {
+    let mut word: u64 = 0
+    let mut size: u64 = 0
+    let mut at = i
+    while at != 0 && b.nodes[at].kind == regex.Literal {
+        let (text, width) = encoded(int.narrow(b.nodes[at].a))
+        if size + width > WORD_BYTES {
+            break
+        }
+        word |= text << int.narrow(8 * size)
+        size += width
+        at = b.nodes[at].successor
+    }
+    (word, size, at)
+}
+
+fn emit_word(mut b: Compiler, op: Op, word: u64, second: u64) {
+    emit(mut b, op, word & 0xFFFFFFFF, second, word >> 32)
+}
+
 fn emit_arm(mut b: Compiler, first: u64) -> Result[(), Error] {
     let mut i = first
     while i != 0 {
-        emit_node(mut b, i)?
-        i = b.nodes[i].successor
+        if b.nodes[i].kind == regex.Literal {
+            let (word, size, after) = word_of(b, i)
+            emit_word(mut b, Char, word, size)
+            i = after
+        } else {
+            emit_node(mut b, i)?
+            i = b.nodes[i].successor
+        }
     }
     Ok(())
+}
+
+// Whether a repeated item is a group around one scalar, whose run only has to set the group to
+// the last one.
+fn captured_single(b: Compiler, i: u64) -> Option[u64] {
+    let n = b.nodes[i]
+    if n.kind != regex.Capture || n.more != 0 || n.first == 0 || b.nodes[n.first].successor != 0 {
+        return None
+    }
+    single(b, n.first)
 }
 
 fn emit_arms(mut b: Compiler, i: u64, behind: bool) -> Result[(), Error] {
@@ -743,6 +840,13 @@ fn emit_node(mut b: Compiler, i: u64) -> Result[(), Error] {
             emit(mut b, AtomicEnd, r, 0, 0)
         },
         regex.Look => {
+            if n.more == 0 {
+                let (word, size, after) = word_of(b, n.first)
+                if after == 0 && size != 0 {
+                    emit_word(mut b, LookText, word, size | (n.a << 4))
+                    return Ok(())
+                }
+            }
             let r = register(mut b, 2)
             let start = here(b)
             emit(mut b, LookStart, r, n.a, 0)
@@ -797,6 +901,28 @@ fn emit_repeat(mut b: Compiler, i: u64) -> Result[(), Error] {
             meet(mut b)
         }
         return Ok(())
+    }
+    if !b.longest && (n.a != 0 || !possessive) {
+        if let Some(item) = captured_single(b, n.first) {
+            let set = set_index(mut b, item)
+            let split = here(b)
+            if n.a == 0 {
+                emit_split(mut b, lazy, split + 1, 0)
+            }
+            let op = if possessive || n.a == n.b || n.b == 1 {
+                RunAll
+            } else if lazy {
+                RunLazy
+            } else {
+                RunGreedy
+            }
+            emit(mut b, op, set, std.order.max(n.a, 1), std.order.min(n.b, 0xFFFFFFFF))
+            emit(mut b, GroupLast, GROUP_WORDS * b.nodes[n.first].a, 0, 0)
+            if n.a == 0 {
+                aim_out(mut b, split, lazy)
+            }
+            return Ok(())
+        }
     }
     let mut atomic: u64 = 0
     if possessive {
@@ -899,68 +1025,6 @@ fn encoded(c: u32) -> (u64, u64) {
     }
 }
 
-fn lead_byte(c: u32) -> u64 {
-    let (text, _) = encoded(c)
-    text & 0xFF
-}
-
-// Adds the bytes that can begin the arm's text to `into`, and tells whether the arm can match
-// without consuming one of them.
-fn first_of_arm(b: Compiler, first: u64, mut into: Inline[u64, 4]) -> bool {
-    let mut i = first
-    while i != 0 {
-        if !first_of(b, i, mut into) {
-            return false
-        }
-        i = b.nodes[i].successor
-    }
-    true
-}
-
-fn first_of_arms(b: Compiler, i: u64, mut into: Inline[u64, 4]) -> bool {
-    let mut open = false
-    let mut arm = i
-    loop {
-        open = first_of_arm(b, b.nodes[arm].first, mut into) || open
-        arm = b.nodes[arm].more
-        if arm == 0 {
-            return open
-        }
-    }
-}
-
-fn first_of(b: Compiler, i: u64, mut into: Inline[u64, 4]) -> bool {
-    let n = b.nodes[i]
-    match n.kind {
-        regex.Literal => {
-            let lead = lead_byte(int.narrow(n.a))
-            into[lead / 64] |= 1 << int.narrow(lead % 64)
-            false
-        },
-        regex.CharSet => {
-            for k in n.a .. n.b {
-                for lead in lead_byte(b.ranges[2 * k]) ..= lead_byte(b.ranges[2 * k + 1]) {
-                    into[lead / 64] |= 1 << int.narrow(lead % 64)
-                }
-            }
-            false
-        },
-        regex.Capture | regex.Scoped | regex.Atomic => first_of_arms(b, i, mut into),
-        regex.Repeat => {
-            if n.b == 0 {
-                return true
-            }
-            first_of(b, n.first, mut into) || n.a == 0
-        },
-        // A look-ahead may have set the group before anything is consumed.
-        regex.Reference => {
-            into = [0xFFFFFFFFFFFFFFFF; 4]
-            true
-        },
-        _ => true,
-    }
-}
-
 // Sorts out the case of at most three bytes, which one vector scan finds.
 fn gather(mut start: Start) {
     let mut found: u64 = 0
@@ -1026,6 +1090,10 @@ fn leading_run(b: Compiler) -> Option[u64] {
             if n.b != regex.UNBOUNDED {
                 return None
             }
+            let item = b.nodes[n.first]
+            if item.kind == regex.Capture && !b.referenced[item.a] {
+                return captured_single(b, n.first)
+            }
             return single(b, n.first)
         }
         if n.kind != regex.Capture && n.kind != regex.Scoped {
@@ -1049,6 +1117,181 @@ type LeadWalk: key {
 
 fn no_lead() -> Lead {
     Lead(text: regex.blank_needle(), back: 0, near: 0, far: 0, whole: false)
+}
+
+// The sieve, on only where it is the best way to the next place where a match can begin.
+fn choose_sieve(b: Compiler, start: Start, lead: Lead, found: Sieve) -> Sieve {
+    let mut s = found
+    if start.anchored || start.lines || start.echo || start.twin != 0 {
+        s.on = false
+    }
+    let total = total_weight()
+    let pair = s.a.weight * s.b.weight
+    if start.fence != 0 {
+        s.on = s.on && start.run != 0 && pair < total * weight_of(start.bar)
+    }
+    let size = regex.needle_width(lead.text)
+    if s.on && size > 1 {
+        let text = text_sieve(lead.text)
+        if text.rarity > s.rarity || (lead.back != 0 && text.rarity == s.rarity) {
+            s.on = false
+        }
+    }
+    s
+}
+
+// Rarer by this many bits is worth the second search.
+const FOLLOW_GAIN: u64 = 2
+
+fn choose_follow(start: Start, sieve: Sieve, lead: Sieve, text: regex.Needle) -> Sieve {
+    let mut s = text_sieve(text)
+    let known = if sieve.on {
+        sieve.rarity
+    } else if lead.on {
+        lead.rarity
+    } else if start.fence != 0 {
+        bits_of(weight_of(start.bar), total_weight())
+    } else {
+        0
+    }
+    if start.anchored || s.width < 2 || s.rarity < known + FOLLOW_GAIN {
+        s.on = false
+    }
+    s
+}
+
+cold fn takes_breaks(nodes: List[regex.Node], ranges: List[u32]) -> bool {
+    for n in nodes {
+        if n.kind == regex.Literal && n.a == 10 {
+            return true
+        }
+        if n.kind == regex.CharSet {
+            for k in n.a .. n.b {
+                if ranges[2 * k] <= 10 && ranges[2 * k + 1] >= 10 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+// The rarest text that every match holds.
+cold fn held_text(nodes: List[regex.Node], ranges: List[u32]) -> regex.Needle {
+    let mut best = regex.blank_needle()
+    let mut now = regex.blank_needle()
+    held_in(nodes, ranges, 0, mut best, mut now)
+    end_text(mut best, mut now)
+    best
+}
+
+fn end_text(mut best: regex.Needle, mut now: regex.Needle) {
+    if text_sieve(now).rarity > text_sieve(best).rarity {
+        best = now
+    }
+    now = regex.blank_needle()
+}
+
+fn held_in(
+    nodes: List[regex.Node],
+    ranges: List[u32],
+    group: u64,
+    mut best: regex.Needle,
+    mut now: regex.Needle,
+) {
+    if nodes[group].more != 0 {
+        end_text(mut best, mut now)
+        return
+    }
+    let mut i = nodes[group].first
+    while i != 0 {
+        let n = nodes[i]
+        match n.kind {
+            regex.Literal | regex.CharSet => {
+                if let Some(c) = only_scalar(ranges, n) {
+                    regex.append_scalar(mut now, c)
+                    if !now.exact {
+                        end_text(mut best, mut now)
+                    }
+                } else {
+                    end_text(mut best, mut now)
+                }
+            },
+            regex.Assert | regex.KeepStart | regex.Empty | regex.Look => {},
+            regex.Capture
+                | regex.Scoped
+                | regex.Atomic => held_in(nodes, ranges, i, mut best, mut now),
+            _ => end_text(mut best, mut now),
+        }
+        i = n.successor
+    }
+}
+
+// Makes a class of a group whose arms are all one scalar long.
+cold fn merge_arms(mut nodes: List[regex.Node], mut ranges: List[u32]) {
+    for k in 0u64 .. list.len(nodes) {
+        let group = list.len(nodes) - 1 - k
+        match nodes[group].kind {
+            regex.Capture | regex.Scoped | regex.Atomic | regex.Look => {},
+            _ => {
+                if group != 0 {
+                    continue
+                }
+            },
+        }
+        if nodes[group].more == 0 {
+            continue
+        }
+        let mut pairs: List[(u32, u32)] = list.new()
+        let mut arm = group
+        let mut plain = true
+        loop {
+            let first = nodes[arm].first
+            if first == 0 || nodes[first].successor != 0 {
+                plain = false
+                break
+            }
+            let n = nodes[first]
+            if n.kind == regex.Literal {
+                list.push(mut pairs, (int.narrow(n.a), int.narrow(n.a)))
+            } else if n.kind == regex.CharSet {
+                for i in n.a .. n.b {
+                    list.push(mut pairs, (ranges[2 * i], ranges[2 * i + 1]))
+                }
+            } else {
+                plain = false
+                break
+            }
+            arm = nodes[arm].more
+            if arm == 0 {
+                break
+            }
+        }
+        if !plain || 8 * list.len(ranges) + 8 * list.len(pairs) > regex.SIZE_LIMIT {
+            continue
+        }
+        list.sort(
+            mut pairs,
+            fn(a, b) -> Order {
+                std.order.compare(a.0, b.0)
+            },
+        )
+        let from = list.len(ranges) / 2
+        for (lo, hi) in pairs {
+            let last = list.len(ranges) / 2
+            if last > from && lo <= ranges[2 * last - 1] + 1 {
+                ranges[2 * last - 1] = std.order.max(ranges[2 * last - 1], hi)
+            } else {
+                list.push(mut ranges, lo)
+                list.push(mut ranges, hi)
+            }
+        }
+        let first = nodes[group].first
+        nodes[first].kind = regex.CharSet
+        nodes[first].a = from
+        nodes[first].b = list.len(ranges) / 2
+        nodes[group].more = 0
+    }
 }
 
 cold fn lead_of(nodes: List[regex.Node], ranges: List[u32]) -> Lead {

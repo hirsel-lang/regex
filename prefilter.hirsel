@@ -339,7 +339,7 @@ fn byte_rank(ch: u8) -> u8 {
     int.truncate(PREFILTER_RANK[word] >> (8 * shift))
 }
 
-pkg fn rare_pair(needle: Needle) -> (u64, u64) {
+fn rare_pair(needle: Needle) -> (u64, u64) {
     let mut a: u64 = 0
     let mut b: u64 = 1
     if byte_rank(needle.items[b]) < byte_rank(needle.items[a]) {
@@ -358,7 +358,7 @@ pkg fn rare_pair(needle: Needle) -> (u64, u64) {
     (a, b)
 }
 
-fn byte_weight(ch: u8) -> u64 {
+pkg fn byte_weight(ch: u8) -> u64 {
     let r = byte_rank(ch)
     if r < 128 {
         1
@@ -1298,7 +1298,7 @@ fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
 
 /// Where the first `size` bytes of `table`, two or more, next stand. `a` and `b` are where the
 /// rarest two of them are.
-pkg fn literal_from(data: Bytes, table: Bytes, size: u64, a: u64, b: u64, at: u64) -> Option[u64] {
+fn literal_from(data: Bytes, table: Bytes, size: u64, a: u64, b: u64, at: u64) -> Option[u64] {
     if size == 2 {
         return pair_at(data, table[0], table[1], at)
     }

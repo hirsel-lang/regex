@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/regex",
-    version: "2.5.2",
+    version: "2.5.3",
     min_hirsel: "0.6.0",
     description: Some(
         "Regular expressions over strings and bytes with the syntax and leftmost-first semantics of Rust's regex crate, or POSIX basic and extended syntax and leftmost-longest matching, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges. A separate step-limited engine adds look-around and back-references in PCRE2 or POSIX syntax.",
@@ -20,6 +20,7 @@ pkg_v1.Package(
         ("resume.hirsel", "regex"),
         ("backtrack_syntax.hirsel", "backtrack"),
         ("backtrack_program.hirsel", "backtrack"),
+        ("backtrack_sieve.hirsel", "backtrack"),
         ("backtrack.hirsel", "backtrack"),
     ],
     dependencies: [

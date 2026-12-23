@@ -983,8 +983,12 @@ fn append_set(mut pool: List[u32], set: u64) {
         append_set(mut pool, HORIZONTAL)
         append_set(mut pool, VERTICAL)
     } else if kind == WORD {
-        for value in ["l", "n", "mn", "pc"] {
+        // Each of these is in order already, so they are merged without a sort. The first two leave
+        // few ranges together.
+        for value in ["lu", "ll", "lt", "lm", "nd", "nl", "no", "pc", "mn", "lo"] {
+            let mid = list.len(pool) / 2
             category(mut pool, value)
+            ucd.combine(mut pool, lo, mid, ucd.SymmetricDifference)
         }
     } else if kind == HORIZONTAL {
         category(mut pool, "zs")
