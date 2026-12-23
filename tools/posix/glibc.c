@@ -222,9 +222,8 @@ static void generated(uint64_t seed, long count) {
         count--;
         regex_t re;
         if (open_row(flags, &p, &re, 0)) {
-            int words = contains(&p, "\\b") || contains(&p, "\\B") || contains(&p, "\\<") || contains(&p, "\\>");
             int anchors = memchr(p.at, '^', p.len) || memchr(p.at, '$', p.len);
-            int invalid = !words && !below(6), newlines = !anchors || strchr(flags, 'n');
+            int invalid = !below(6), newlines = !anchors || strchr(flags, 'n');
             for (int i = 0; i < 8; i++) {
                 Text t = {.len = 0};
                 subject(&t, invalid, newlines);

@@ -615,6 +615,13 @@ fn cases() -> String {
         "E\t(\\ba)*\taa\t0-1",
         "E\t(^a)*b\taab\t2-3",
         "E\t(^a)(^a)\taa\t-",
+        "E\t\\bb\t%FFb\t-\t%A9b\t1-2\t%E2%82b\t2-3",
+        "B\ta\\>\ta%C3\t-\ta%82\t0-1",
+        "E\t\\B.\t%FFb\t1-2\t%A9b\t-\t-%A9-\t0-1",
+        "E\tb\\B\tb%FF\t0-1\tb%A9\t-",
+        "B\t\\<b\t%AAb\t-\t%D7b\t1-2",
+        "E\t\\B%C3%A9\t%FF%C3%A9\t1-3\t%A9%C3%A9\t-",
+        "E\t(b)\\1\\b\tbb%FFbb\t3-5\tbb%A9\t0-2",
     ]
     let mut log = string.new()
     for row in rows {
@@ -631,7 +638,7 @@ fn posix_cases_agree() -> Result[(), String] {
     if list.len(report.failures) != 0 {
         return Error(clone(report.failures[0]))
     }
-    if report.patterns != 613 {
+    if report.patterns != 620 {
         return Error("the table was cut short after \(report.patterns) patterns")
     }
     Ok(())

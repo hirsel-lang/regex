@@ -2,7 +2,7 @@
 // tools/README.md says how to write this table again.
 fn cases() -> String {
     let lines = [
-        "#pattern utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess",
+        "#pattern utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess,jit=1",
         "",
         "~(\\w+) \\1~",
         "the the cat\\=allaftertext,allcaptures",
@@ -1223,7 +1223,7 @@ fn cases() -> String {
         "",
         "~(?R)?a~",
         "a\\=allaftertext,allcaptures",
-        "Failed: error -52: nested recursion at the same subject position",
+        "Failed: error -46: JIT stack limit reached",
         "",
         "~a(*SKIP)b~",
         "ab\\=allaftertext,allcaptures",
@@ -1287,6 +1287,50 @@ fn cases() -> String {
         "Failed: error 109 at offset 5: quantifier does not follow a repeatable item",
         "aaa\\=allaftertext,allcaptures",
         "",
+        "~(?<=c)~",
+        "c\\xa9\\=allaftertext,allcaptures",
+        "No match",
+        "c\\xff\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ \\x{ff}",
+        "c\\xc3\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ \\x{c3}",
+        "c\\xa9\\xa9d\\=allaftertext,allcaptures",
+        "No match",
+        "c\\xa9 c\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ ",
+        "",
+        "~(?!c)~",
+        "c\\xa9\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ ",
+        "c\\xa9\\xa9d\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ d",
+        "\\xa9c\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ \\x{a9}c",
+        "",
+        "~(a)?(?=\\xe9|b|$)~",
+        "cc\\xff\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ ",
+        " 1: <unset>",
+        "c\\xffb\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ b",
+        " 1: <unset>",
+        "",
+        "~\\B(?!^)~",
+        "c\\xff\\xff-\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ -",
+        "-\\xffc\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ \\x{ff}c",
+        "",
     ]
     let mut log = string.new()
     for line in lines {
@@ -1304,7 +1348,7 @@ fn pcre_cases_agree() -> Result[(), String] {
     if list.len(report.failures) != 0 {
         return Error(clone(report.failures[0]))
     }
-    if report.patterns != 217 || report.unsupported != 12 || report.limited != 0 {
+    if report.patterns != 221 || report.unsupported != 12 || report.limited != 0 {
         return Error(
             "\(report.patterns) patterns, \(report.unsupported) unsupported, \(report.limited) limited",
         )

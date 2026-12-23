@@ -386,7 +386,7 @@ fn random(seed: u64, count: u64, out: Stdout) waits {
         } else {
             arms(mut text, mut r, 3)
         }
-        string.push(mut text, "~utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess")
+        string.push(mut text, "~utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess,jit=1")
         add(mut text, mut r, ["", "", ",caseless", ",caseless,multiline", ",multiline"])
         string.push(mut text, "\n")
         for i in 0u64 .. 6 {

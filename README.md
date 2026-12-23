@@ -8,6 +8,15 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.4.2
+
+Two answers beside a byte that is not UTF-8 are now those of the engines they stand for:
+
+- In POSIX syntax, `\b`, `\B`, `\<` and `\>` take the byte for the Latin-1 character with its value,
+  as glibc does.
+- In `Pcre` syntax, no match starts before a stray continuation byte (`\x80` to `\xbf`) unless the
+  search starts there, and `\B` does not match between two stray bytes, as in PCRE2's JIT.
+
 ## Changes in 2.4.1
 
 A `backtrack` search in `Pcre` syntax skips text where no match can begin, using the linear-time

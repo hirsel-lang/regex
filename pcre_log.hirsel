@@ -8,9 +8,8 @@ pub type Report {
     unsupported: u64,
     // Searches this package gave up on, which PCRE2 may count in other steps.
     limited: u64,
-    // Look-behinds PCRE2 finds too long and this package can bound, searches PCRE2 gave up on,
-    // and answers that hang on a stray byte. PCRE2 tries an empty match beside one or not by
-    // where the search began, and takes a newline before one for the last of the text.
+    // Look-behinds PCRE2 finds too long and this package can bound, and searches PCRE2 gave up
+    // on. PCRE2 takes a newline before a stray byte for the last of the text.
     // In a search from an offset it forgets what stands before the reach of a look-behind.
     skipped: u64,
     failures: List[String],
@@ -142,32 +141,6 @@ fn answer(
         }
     }
     out
-}
-
-fn beside_stray(
-    re: regex.backtrack.Regex,
-    mut w: regex.backtrack.Scratch,
-    text: Bytes,
-    from: u64,
-) -> bool {
-    let Found(m) = regex.backtrack.find(re, mut w, text, from, STEPS) else {
-        return false
-    }
-    let mut at: u64 = 0
-    while m.start == m.end && at < list.len(text) {
-        match scalar(text, at) {
-            Some((_, end)) => {
-                at = end
-            },
-            None => {
-                if m.start == at || m.start == at + 1 {
-                    return true
-                }
-                at += 1
-            },
-        }
-    }
-    false
 }
 
 fn looks_past_reach(pattern: String) -> bool {
@@ -388,7 +361,6 @@ pub fn check(log: String) -> Report {
             }
             let from = next_offset(text_line, end)
             if (options.newline && line_starts_stray(text))
-                || beside_stray(re, mut w, text, from)
                 || (from != 0 && looks_past_reach(pattern)) {
                 report.skipped += 1
             } else {

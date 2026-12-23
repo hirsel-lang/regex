@@ -313,7 +313,7 @@ where glibc misses matches. `pcre longest` covers those.
 
 `tools/pcre` writes random patterns in the format of `pcre2test` and compares the output with
 the `backtrack` module. `pcre_log.hirsel` reads the output. The answers come from running
-PCRE2 10.46; nothing here is taken from its source or tests. An older PCRE2 has no
+PCRE2 10.46 with its JIT; nothing here is taken from its source or tests. An older PCRE2 has no
 look-behind of varying length.
 
 ```sh

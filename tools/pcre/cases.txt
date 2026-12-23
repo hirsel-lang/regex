@@ -1,4 +1,4 @@
-#pattern utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess
+#pattern utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess,jit=1
 
 ~(\w+) \1~
 the the cat\=allaftertext,allcaptures
@@ -698,4 +698,24 @@ a\=allaftertext,allcaptures
 
 ~a+?\E?~
 aaa\=allaftertext,allcaptures
+
+~(?<=c)~
+c\xa9\=allaftertext,allcaptures
+c\xff\=allaftertext,allcaptures
+c\xc3\=allaftertext,allcaptures
+c\xa9\xa9d\=allaftertext,allcaptures
+c\xa9 c\=allaftertext,allcaptures
+
+~(?!c)~
+c\xa9\=allaftertext,allcaptures
+c\xa9\xa9d\=allaftertext,allcaptures
+\xa9c\=allaftertext,allcaptures
+
+~(a)?(?=\xe9|b|$)~
+cc\xff\=allaftertext,allcaptures
+c\xffb\=allaftertext,allcaptures
+
+~\B(?!^)~
+c\xff\xff-\=allaftertext,allcaptures
+-\xffc\=allaftertext,allcaptures
 

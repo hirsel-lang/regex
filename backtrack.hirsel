@@ -285,7 +285,14 @@ pub fn find(re: Regex, mut w: Scratch, data: Bytes, at: u64, steps: u64) -> Outc
             }
             from = candidate
         }
-        if from == at || !regex.inside_scalar(data, from) {
+        // PCRE2 steps over every byte that could continue a character, stray ones included.
+        let between = from != at
+            && from < width
+            && (data[from] & 192) == 128
+            && (!re.longest || regex.inside_scalar(data, from))
+        if between {
+            failed += 1
+        } else {
             match attempt(re, mut w, data, at, from) {
                 Matched => {
                     w.found = true
@@ -482,15 +489,23 @@ fn holds(code: u64, data: Bytes, at: u64, pos: u64) -> bool {
     if code == SEARCH_START {
         return pos == at
     }
+    let mut stray = pos != 0 && pos != width
     let before = match regex.scalar_before(data, pos) {
-        Some((c, end)) => end == pos && pcre_word(c),
-        None => false,
+        Some((c, end)) if end == pos => {
+            stray = false
+            pcre_word(c)
+        },
+        _ => false,
     }
     let after = match regex.scalar_at(data, pos) {
-        Some((c, _)) => pcre_word(c),
+        Some((c, _)) => {
+            stray = false
+            pcre_word(c)
+        },
         None => false,
     }
-    (before != after) == (code == BOUNDARY)
+    // To PCRE2's JIT neither assertion holds between two stray bytes.
+    !stray && (before != after) == (code == BOUNDARY)
 }
 
 fn least_letter(mut w: Scratch, c: char) -> u64 {
