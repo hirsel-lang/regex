@@ -2,6 +2,7 @@
 // with a counter, so the instructions grow with the pattern's length and never with a count.
 type Op: key =
     Char
+    | CharFolded
     | OneOf
     | RunGreedy
     | RunLazy
@@ -35,7 +36,8 @@ type Op: key =
 // Split's preferred branch or a run. A RunAll has one where the run cannot match that byte. A
 // RunGreedy before a back-reference has COPY plus the first register of its group.
 // A Char and a LookText hold up to eight bytes, the first four in `a` and the rest in `c`. Their
-// number is `b`, and a LookText adds 16 times the kind of its Look.
+// number is `b`, and a LookText adds 16 times the kind of its Look. A CharFolded holds small letters,
+// and bit i of its `peek` says that byte i is an ASCII letter of either case.
 type Inst: key {
     op: Op,
     a: u32,
@@ -273,6 +275,8 @@ cold fn build(
                 && next < 256 + 128
                 && !holds_ascii(b.sets[int.widen(inst.a)], int.widen(next & 0xFF)) {
                 b.code[i].op = RunAll
+            } else if next == 0 && parted(b, b.sets[int.widen(inst.a)], follower(b, i + 1)) {
+                b.code[i].op = RunAll
             } else if next == 0 && inst.op == RunGreedy {
                 b.code[i].peek = copied(b, i + 1)
             }
@@ -467,6 +471,9 @@ fn find_twin(b: Compiler, mut start: Start) {
             Char if open && !run && (inst.a | inst.c) & 0x80808080 == 0 => {
                 size += int.widen(inst.b)
             },
+            CharFolded if open && !run && (inst.a | inst.c) & 0x80808080 == 0 => {
+                size += int.widen(inst.b)
+            },
             Char if group != None && !open => {
                 gap += int.widen(inst.b)
             },
@@ -492,10 +499,10 @@ fn plain_steps(b: Compiler, back: u64, mut conditions: List[Condition]) -> u64 {
     for inst in b.code {
         cost += 1
         match inst.op {
-            Char if !behind => {
+            Char | CharFolded if !behind => {
                 at += int.widen(inst.b)
             },
-            Char => {},
+            Char | CharFolded => {},
             OneOf if !behind => {
                 let set = b.sets[int.widen(inst.a)]
                 at += if set.low != 0 || set.high != 0 {
@@ -525,14 +532,37 @@ fn plain_steps(b: Compiler, back: u64, mut conditions: List[Condition]) -> u64 {
     0
 }
 
-// Nothing is known beyond an AtomicEnd: the first way through the group stands even where what
-// follows it fails, so a way must not fail for that reason inside the group.
 fn peek(b: Compiler, from: u64) -> u32 {
+    let inst = b.code[follower(b, from)]
+    if inst.op == Char || inst.op == LookText || (inst.op == CharFolded && inst.peek & 1 == 0) {
+        256 | (inst.a & 0xFF)
+    } else {
+        0
+    }
+}
+
+// Whether the instruction can only go on with an ASCII character that the set does not have.
+fn parted(b: Compiler, set: Set, pc: u64) -> bool {
+    let inst = b.code[pc]
+    if inst.op == CharFolded {
+        let c = int.widen::[u32, u64](inst.a & 0xFF)
+        return c < 128 && !holds_ascii(set, c) && !holds_ascii(set, c ^ 32)
+    }
+    if inst.op != OneOf {
+        return false
+    }
+    let next = b.sets[int.widen(inst.a)]
+    next.lo == next.hi && set.low & next.low == 0 && set.high & next.high == 0
+}
+
+// Where the instruction is that must match the text that comes next, from `from` on, or one that
+// leaves this open. Nothing is known beyond an AtomicEnd: the first way through the group stands
+// even where what follows it fails, so a way must not fail for that reason inside the group.
+fn follower(b: Compiler, from: u64) -> u64 {
     let mut pc = from
     loop {
         let inst = b.code[pc]
         match inst.op {
-            Char => return 256 | (inst.a & 0xFF),
             GroupStart
                 | GroupEnd
                 | GroupLast
@@ -555,14 +585,14 @@ fn peek(b: Compiler, from: u64) -> u32 {
             },
             LookText => {
                 if int.widen::[u32, u64](inst.b >> 4) == AHEAD {
-                    return 256 | (inst.a & 0xFF)
+                    return pc
                 }
                 pc += 1
             },
             Jump => {
                 pc = int.widen(inst.a)
             },
-            _ => return 0,
+            _ => return pc,
         }
     }
 }
@@ -731,6 +761,56 @@ fn word_of(b: Compiler, i: u64) -> (u64, u64, u64) {
     (word, size, at)
 }
 
+// The small letter of a node that matches one ASCII letter in either case and nothing else.
+fn either_case(b: Compiler, i: u64) -> Option[u64] {
+    let n = b.nodes[i]
+    if n.kind != regex.CharSet || n.b != n.a + 2 {
+        return None
+    }
+    let large = b.ranges[2 * n.a]
+    let small = b.ranges[2 * n.a + 2]
+    if large < 65
+        || large > 90
+        || small != large + 32
+        || b.ranges[2 * n.a + 1] != large
+        || b.ranges[2 * n.a + 3] != small {
+        return None
+    }
+    Some(int.widen(small))
+}
+
+// As `word_of`, for literals among which letters may have either case. The last number has bit i
+// set where byte i is such a letter.
+fn folded_word_of(b: Compiler, i: u64) -> (u64, u64, u64, u32) {
+    let mut word: u64 = 0
+    let mut size: u64 = 0
+    let mut at = i
+    let mut marks: u32 = 0
+    while at != 0 {
+        let mut text: u64 = 0
+        let mut width: u64 = 1
+        let mut mark: u32 = 0
+        if b.nodes[at].kind == regex.Literal {
+            let (own, wide) = encoded(int.narrow(b.nodes[at].a))
+            text = own
+            width = wide
+        } else if let Some(letter) = either_case(b, at) {
+            text = letter
+            mark = 1
+        } else {
+            break
+        }
+        if size + width > WORD_BYTES {
+            break
+        }
+        word |= text << int.narrow(8 * size)
+        marks |= mark << int.narrow(size)
+        size += width
+        at = b.nodes[at].successor
+    }
+    (word, size, at, marks)
+}
+
 fn emit_word(mut b: Compiler, op: Op, word: u64, second: u64) {
     emit(mut b, op, word & 0xFFFFFFFF, second, word >> 32)
 }
@@ -738,7 +818,13 @@ fn emit_word(mut b: Compiler, op: Op, word: u64, second: u64) {
 fn emit_arm(mut b: Compiler, first: u64) -> Result[(), Error] {
     let mut i = first
     while i != 0 {
-        if b.nodes[i].kind == regex.Literal {
+        let (word, size, after, marks) = folded_word_of(b, i)
+        if size > 1 && marks != 0 {
+            emit_word(mut b, CharFolded, word, size)
+            let last = list.len(b.code) - 1
+            b.code[last].peek = marks
+            i = after
+        } else if b.nodes[i].kind == regex.Literal {
             let (word, size, after) = word_of(b, i)
             emit_word(mut b, Char, word, size)
             i = after

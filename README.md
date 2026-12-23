@@ -8,6 +8,12 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.6.1
+
+- `backtrack` compares up to eight characters in one step where ASCII letters among them may have
+  either case (`(?i)return\s+val`), and a repeat before a class it shares no character with gives
+  nothing back (`\s+[vV]`). Such patterns take fewer steps.
+
 ## Changes in 2.6.0
 
 - `new_bytes(pattern, options, charset)` compiles a POSIX pattern of bytes for `Ascii` (`LC_ALL=C`),

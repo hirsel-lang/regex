@@ -722,3 +722,74 @@ c\xffb\=allaftertext,allcaptures
 c\xff\xff-\=allaftertext,allcaptures
 -\xffc\=allaftertext,allcaptures
 
+
+~(?i)abcdefgh~
+ABCDefgh\=allaftertext,allcaptures
+xabcdefgH\=allaftertext,allcaptures
+abcdefg\=allaftertext,allcaptures
+abcdefg\x08\=allaftertext,allcaptures
+abcdefgi abcdefgh\=allaftertext,allcaptures
+
+~(?i)a[b]-2dz{~
+A[B]-2DZ{\=allaftertext,allcaptures
+ab-2dz{\=allaftertext,allcaptures
+AB-2DZ{ ab-2dz[\=allaftertext,allcaptures
+AB\x0d2DZ{\=allaftertext,allcaptures
+
+~(?i)abcdefghij~
+ABCDEFGHIJ\=allaftertext,allcaptures
+abcdefghi\=allaftertext,allcaptures
+abcdefghIK abcdefgHIJ\=allaftertext,allcaptures
+
+~(?i)ask\w~
+ASKx\=allaftertext,allcaptures
+a\xc5\xbf\xe2\x84\xaax\=allaftertext,allcaptures
+ask\=allaftertext,allcaptures
+asK\xc3\xa9\=allaftertext,allcaptures
+
+~(?i)(l\x{e9})la~
+L\xc3\x89LA\=allaftertext,allcaptures
+l\xc3\xa9la\=allaftertext,allcaptures
+l\xc3la\=allaftertext,allcaptures
+
+~(?i)return\s+val~
+RETURN \x09Val\=allaftertext,allcaptures
+return  va\=allaftertext,allcaptures
+return\xc2\xa0\xe2\x80\x83VAL\=allaftertext,allcaptures
+returnval return val\=allaftertext,allcaptures
+
+~(?i)\w+?ab~
+xxAB\=allaftertext,allcaptures
+ab\=allaftertext,allcaptures
+aab\=allaftertext,allcaptures
+xab\xffab\=allaftertext,allcaptures
+
+~(?i)(\d+)ab\1~
+12AB12\=allaftertext,allcaptures
+112ab2\=allaftertext,allcaptures
+12a\=allaftertext,allcaptures
+
+~(?i)[a-c]+(?:de|fg)~
+abcFG\=allaftertext,allcaptures
+abcdDE\=allaftertext,allcaptures
+abcf\=allaftertext,allcaptures
+
+~(?i)[ab]+[cd]x~
+abABCX\=allaftertext,allcaptures
+abx\=allaftertext,allcaptures
+abadx aBDx\=allaftertext,allcaptures
+
+~(?i)[ab]{1,2}[cd]x~
+aabcx\=allaftertext,allcaptures
+aab\=allaftertext,allcaptures
+bbbbDX\=allaftertext,allcaptures
+
+~(?i)\s*ab(?<=\sab)~
+\x20AB\=allaftertext,allcaptures
+ab\=allaftertext,allcaptures
+\x20\x20ab\=allaftertext,allcaptures
+
+~(?i)(?<!xy)ab~
+XYab ab\=allaftertext,allcaptures
+xyAB\=allaftertext,allcaptures
+yab\=allaftertext,allcaptures

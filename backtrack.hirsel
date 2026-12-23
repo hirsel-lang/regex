@@ -1123,6 +1123,27 @@ fn text_at(inst: Inst, size: u64, data: Bytes, at: u64) -> bool {
     true
 }
 
+// The same for a CharFolded.
+fn folded_text_at(inst: Inst, size: u64, data: Bytes, at: u64) -> bool {
+    let text = int.widen::[u32, u64](inst.a) | (int.widen::[u32, u64](inst.c) << 32)
+    // Bit i goes to bit i of byte i, and from there to the bit that tells the cases apart.
+    let spread = (int.widen::[u32, u64](inst.peek) * 0x0101010101010101) & 0x8040201008040201
+    let mask = ((spread + 0x7F7F7F7F7F7F7F7F) & 0x8080808080808080) >> 2
+    if at + 8 <= list.len(data) {
+        return ((list.word_le(data, at) | mask) ^ text) << int.narrow(64 - 8 * size) == 0
+    }
+    if at + size > list.len(data) {
+        return false
+    }
+    for i in 0u64 .. size {
+        let byte = int.widen::[u8, u64](data[at + i]) | ((mask >> int.narrow(8 * i)) & 0xFF)
+        if byte != (text >> int.narrow(8 * i)) & 0xFF {
+            return false
+        }
+    }
+    true
+}
+
 fn looks(inst: Inst, data: Bytes, pos: u64) -> bool {
     let size: u64 = int.widen(inst.b & 15)
     let kind: u64 = int.widen(inst.b >> 4)
@@ -1232,6 +1253,11 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
         match inst.op {
             Char => {
                 stuck = !text_at(inst, b, data, pos)
+                pos += b
+                pc += 1
+            },
+            CharFolded => {
+                stuck = !folded_text_at(inst, b, data, pos)
                 pos += b
                 pc += 1
             },
