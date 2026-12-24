@@ -6,6 +6,6 @@ pkg_v1.Package(
     sources: [("main.hirsel", "main"), ("pcre_log.hirsel", "pcre_log")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("regex", Path(package: "hirsel.ai/regex", major: 2, path: "../regex", authority: [])),
+        ("regex", Path(package: "hirsel.ai/regex", major: 2, path: "../..", authority: [])),
     ],
 )

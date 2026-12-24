@@ -16,6 +16,41 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("local/bench@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "bench",
+            ),
+            edges: ["hirsel.ai/regex@2", "std@1"],
+        )),
+        ("local/log_parser@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "examples",
+            ),
+            edges: ["hirsel.ai/regex@2", "std@1"],
+        )),
+        ("local/pcre@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "tools/pcre",
+            ),
+            edges: ["hirsel.ai/regex@2", "std@1"],
+        )),
+        ("local/posix@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "tools/posix",
+            ),
+            edges: ["hirsel.ai/regex@2", "std@1"],
+        )),
+        ("local/re2@0", LockRow(
+            kind: Member(
+                version: "0.0.0",
+                dir: "tools/re2",
+            ),
+            edges: ["hirsel.ai/regex@2", "std@1"],
+        )),
         ("std@1", LockRow(
             kind: Toolchain,
             edges: [],

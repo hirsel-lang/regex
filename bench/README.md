@@ -6,19 +6,12 @@ read from `host.mono_ns`. The search answer printed next to each time (match cou
 end or output length) must be the same in every version compared.
 
 ```sh
-(cd tools/stage && hirsel run . --frozen -- .stage)   # or -- .stage PACKAGE
-cd .stage
-hirsel lock . --package-store ../vendor
-cd bench
-hirsel build . --frozen --release --package-store ../../vendor --grant Clock --grant Stdout -o regex-bench
+hirsel build bench --frozen --release --package-store vendor --grant Clock --grant Stdout -o regex-bench
 ./regex-bench
 ```
 
-[`tools/stage`](../tools/stage/main.hirsel) copies the package's manifest and `.hirsel` files
-(from this checkout, or from PACKAGE, another checkout under the repository root such as
-a `git worktree`) into a scratch workspace beside the bench, because a `Path` dependency
-must name a workspace member. Paths are relative to the repository root. The 1.0.0
-figures below came from a checkout that predates `hirsel.hdata`.
+Run it from the repository root. It times the library in the same checkout, so compare two
+versions by building it in a `git worktree` of each. The 1.0.0 figures below came from a checkout that predates `hirsel.hdata`.
 
 | # | Workload | Pattern | Text |
 |---|---|---|---|

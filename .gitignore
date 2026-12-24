@@ -1,2 +1,6 @@
 .hirsel-core/
-/.stage/
+/log-parser
+/regex-bench
+/re2-check
+/posix-check
+/pcre-check

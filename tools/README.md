@@ -251,14 +251,12 @@ patterns.
 
 RE2 writes the answers of its own test suite to two logs, and Go keeps both in
 `src/regexp/testdata` (golang/go `203c30e5a71d9c7be4c271af79364a1120c6c541`).
-`re2_log.hirsel` reads the format and compares `captures`, `find` and `is_match` with all
+`re2/re2_log.hirsel` reads the format and compares `captures`, `find` and `is_match` with all
 four columns. `re2_search.hirsel` holds `re2-search.txt` for the package
 tests. `tools/re2` reads the 64 MB exhaustive log, which CI downloads:
 
 ```sh
-(cd tools/stage && hirsel run . --frozen -- .stage)
-cd .stage && hirsel lock . --package-store ../vendor
-hirsel build re2 --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o re2-check
+hirsel build tools/re2 --frozen --release --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o re2-check
 ./re2-check --hirsel-dir=logs /tmp/re2-logs -- re2-exhaustive.txt
 ```
 
@@ -289,16 +287,14 @@ rather than 27,000, which is still past the size limit.
 ## posix: the C library's answers
 
 `posix/glibc.c` prints the answers of `regcomp` and `regexec` in the `C.UTF-8` locale, for
-cases it reads or for random ones. `posix_log.hirsel` reads its rows and compares
+cases it reads or for random ones. `posix/posix_log.hirsel` reads its rows and compares
 `find_bytes`, and `find` and `is_match` where the text is UTF-8. `posix_cases.hirsel` holds
 chosen rows for the package tests, and `tools/posix` reads a file of any length:
 
 ```sh
 gcc -O2 -D_GNU_SOURCE -o glibc tools/posix/glibc.c
 mkdir -p /tmp/posix-logs && ./glibc random 2 50000 > /tmp/posix-logs/random.txt
-(cd tools/stage && hirsel run . --frozen -- .stage)
-cd .stage && hirsel lock . --package-store ../vendor
-hirsel build posix --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
+hirsel build tools/posix --frozen --release --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
 ./posix-check --hirsel-dir=logs /tmp/posix-logs -- random.txt
 ```
 
@@ -322,13 +318,12 @@ from a text with every byte but NUL and newline on a line of its own.
 ## pcre: PCRE2's answers
 
 `tools/pcre` writes random patterns in the format of `pcre2test` and compares the output with
-the `backtrack` module. `pcre_log.hirsel` reads the output. The answers come from running
+the `backtrack` module. `pcre/pcre_log.hirsel` reads the output. The answers come from running
 PCRE2 10.46 with its JIT; nothing here is taken from its source or tests. An older PCRE2 has no
 look-behind of varying length.
 
 ```sh
-# In .stage, after `hirsel lock`:
-hirsel build pcre --frozen --release --package-store ../vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o pcre-check
+hirsel build tools/pcre --frozen --release --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o pcre-check
 mkdir -p /tmp/pcre-logs
 ./pcre-check --hirsel-dir=logs /tmp/pcre-logs -- random 1 6000 > /tmp/pcre-logs/random.in
 pcre2test -q /tmp/pcre-logs/random.in /tmp/pcre-logs/random.txt
