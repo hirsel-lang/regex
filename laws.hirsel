@@ -494,15 +494,8 @@ fn re1_shared_across_units(tasks: Tasks) -> Result[(), ()] waits {
     let options = Options(syntax: Extended, longest: true, ignore_case: false, newline: false)
     let raw = shared.new(result.unwrap(new_bytes(b"\xff+|[0-9]+", options, Ascii)))
     let expected = unit_matches(shared.share(re), shared.share(raw))
-    let a = result
-        .unwrap(task.spawn_unit(
-        tasks,
-        bytes 1048576,
-        shared.share(re),
-        shared.share(raw),
-        unit_matches,
-    ))
-    let b = result.unwrap(task.spawn_unit(tasks, bytes 1048576, take re, take raw, unit_matches))
+    let a = task.spawn_unit(tasks, bytes 1048576, shared.share(re), shared.share(raw), unit_matches)
+    let b = task.spawn_unit(tasks, bytes 1048576, take re, take raw, unit_matches)
     let first = result.unwrap(task.join(take a))
     let second = result.unwrap(task.join(take b))
     holds(

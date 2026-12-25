@@ -95,14 +95,13 @@ fn re9_shared_names_across_units(tasks: Tasks) -> Result[(), ()] waits {
         .new(backtracker("(?<z>a)(b)(?<alpha>c)(?<α>d)\\k<alpha>", backtrack.Pcre, false))
     let options = backtrack.Options(syntax: backtrack.Pcre, ignore_case: false, newline: false)
     let raw = shared.new(result.unwrap(backtrack.new_bytes(b"(\xff)\\1", options, Ascii)))
-    let helper = result
-        .unwrap(task.spawn_unit(
+    let helper = task.spawn_unit(
         tasks,
         bytes 1048576,
         shared.share(re),
         shared.share(raw),
         named_matches,
-    ))
+    )
     let local = named_matches(take re, take raw)
     holds(result.unwrap(task.join(take helper)) && local)
 }
