@@ -854,23 +854,15 @@ fn oracle_default(pattern: String, expected: u64) -> bool {
 }
 
 fn regex_exact_layout() -> bool {
-    // W(S) = 2S(C+20) + 32 + 3(Nf+Nr) + 13Nf + 8G(Nf+1) words of four bytes.
-    // a{k}: Nf=k+5, Nr=k+1, G=1. Its bytes fall in five classes (below a, a, above a,
-    // continuation, lead), so C=6 and W(16) = 27k+995 words, in bytes rounded up to 8.
-    // ab|cd: the two literal branches begin in one sparse state in each
-    // direction. Nf=8, Nr=4, C=9, G=1, so W(16)=1172.
-    // (a)(b): four extra capture states in the forward direction only.
-    // Nf=11, Nr=3, C=7, G=3, so W(16)=1369.
-    // The default holds 16 states for each forward NFA state, at least 64: 96 for a,
-    // W(96)=5182. For a{2000} that would pass DEFAULT_CACHE_BUDGET, whose 65536 words
-    // leave room for floor((65536 - 54163) / 52) = 218 states: W(218)=65499.
-    oracle_minimum("a", 4088)
-        && oracle_minimum("a{2}", 4200)
-        && oracle_minimum("a{10}", 5064)
-        && oracle_minimum("ab|cd", 4688)
-        && oracle_minimum("(a)(b)", 5480)
-        && oracle_default("a", 20728)
-        && oracle_default("a{2000}", 262000)
+    // W(S) = 2S(C+20) + 32 + 3(Nf+Nr) + 13Nf + 8G(Nf+1) words of four bytes,
+    // where C = class_count + 2 (byte classes + EOI + accel).
+    oracle_minimum("a", 4216)
+        && oracle_minimum("a{2}", 4328)
+        && oracle_minimum("a{10}", 5192)
+        && oracle_minimum("ab|cd", 4816)
+        && oracle_minimum("(a)(b)", 5608)
+        && oracle_default("a", 21496)
+        && oracle_default("a{2000}", 262016)
 }
 
 fn caught_capacity[R](r: Result[Result[R, Causes], Capacity]) -> Option[Capacity] {
@@ -914,10 +906,10 @@ fn denied_cache(re: Regex, budget: u64) -> bool {
 // allocation, and the nested bound checks that the available bytes survived.
 fn regex_cache_refusal() -> bool {
     let re = result.unwrap(new("a"))
-    // At C=6 the DFA pair uses 52S words and the fixed portion is 190 words.
-    // A state id is S*C and stays below bit 30: S=floor((2^30-1)/6)=178956970.
-    // W=9305762630.
-    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 37223050520
+    // At C=7 (5 classes + EOI + accel) the DFA pair uses 54S words and the fixed portion is 190 words.
+    // A state id is S*C and stays below bit 30: S=floor((2^30-1)/7)=153391689.
+    // W=8283151396.
+    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 33132605584
         && denied_cache(re, 0)
         && denied_cache(re, 16384)
         && denied_cache(re, 0xFFFFFFFFFFFFFFFF)
@@ -2112,6 +2104,438 @@ fn re2_collation_is_refused() -> Result[(), String] {
         if !is_match(re, mut c, text, 0) {
             return Error("\(pattern) did not match \(text)")
         }
+    }
+    Ok(())
+}
+
+fn naive_multi_find(data: Bytes, needles: List[Bytes], at: u64) -> Option[u64] {
+    let n = list.len(data)
+    let mut pos = at
+    while pos < n {
+        for needle in needles {
+            if list.starts_with_at(data, pos, needle) {
+                return Some(pos)
+            }
+        }
+        pos += 1
+    }
+    None
+}
+
+fn build_raw_teddy(needles: List[Bytes], exact: bool) -> (Prefilter, Bytes) {
+    let literals = list.len(needles)
+    let width = list.len(needles[0])
+    let table_len = if exact {
+        32 * width
+    } else {
+        width * (32 + literals)
+    }
+    let mut table: Bytes = list.with_capacity(table_len)
+    list.fill(mut table, table_len, 0)
+    for i in 0u64 .. literals {
+        let shift: u8 = int.narrow(i % 8)
+        let bit: u8 = 1 << shift
+        for j in 0u64 .. width {
+            let ch = needles[i][j]
+            let lo: u64 = int.widen(ch & 15)
+            let hi: u64 = int.widen(ch >> 4)
+            table[32 * j + lo] |= bit
+            table[32 * j + 16 + hi] |= bit
+            if !exact {
+                table[32 * width + i * width + j] = ch
+            }
+        }
+    }
+    let mut p = no_prefilter()
+    p.kind = if exact {
+        ExactSet
+    } else {
+        Teddy
+    }
+    p.scan = ScanTeddy
+    p.width = width
+    p.literals = literals
+    p.bytes_count = table_len
+    (p, take table)
+}
+
+fn make_teddy_needles(width: u64, count: u64) -> List[Bytes] {
+    let alphabet = b"qwxzjkvybpdfghmn0123456789ABCDEF"
+    let mut out: List[Bytes] = list.new()
+    for i in 0u64 .. count {
+        let mut lit: Bytes = list.with_capacity(width)
+        for j in 0u64 .. width {
+            let idx = (i * 5 + j * 7 + (i / 8)) % list.len(alphabet)
+            list.push(mut lit, alphabet[idx])
+        }
+        list.push(mut out, take lit)
+    }
+    take out
+}
+
+fn pike_no_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match] {
+    let no_pref = Regex(
+        owner: re.owner,
+        forward: clone(re.forward),
+        reverse: clone(re.reverse),
+        edges: clone(re.edges),
+        class_map: clone(re.class_map),
+        names: clone(re.names),
+        name_text: clone(re.name_text),
+        prefilter: list.new(),
+        pref_plan: no_prefilter(),
+        pref_reverse_start: re.pref_reverse_start,
+        charge: re.charge,
+        group_count: re.group_count,
+        capture_offsets: re.capture_offsets,
+        class_count: re.class_count,
+        start: re.start,
+        anchored: re.anchored,
+        reverse_start: re.reverse_start,
+        anchored_start: re.anchored_start,
+        can_empty: re.can_empty,
+        look_mask: re.look_mask,
+        quit_non_ascii: re.quit_non_ascii,
+        longest: re.longest,
+        anywhere: re.anywhere,
+    )
+    pike_search(no_pref, mut c, data, at, list.len(data), no_pref.start, 1)
+}
+
+@test
+fn c5_teddy_widths_and_alignments_differential() -> Result[(), String] {
+    let configs: List[
+        (u64, u64, bool),
+    ] = [
+        (1, 2, true),
+        (1, 8, true),
+        (1, 12, false),
+        (1, 32, false),
+        (2, 5, true),
+        (2, 8, false),
+        (2, 16, false),
+        (2, 32, false),
+        (3, 6, true),
+        (3, 8, false),
+        (3, 18, false),
+        (3, 32, false),
+        (4, 6, true),
+        (4, 8, false),
+        (4, 20, false),
+        (4, 32, false),
+        (5, 6, true),
+        (6, 6, true),
+        (8, 6, true),
+        (5, 16, false),
+    ]
+    for (width, count, exact) in configs {
+        let needles = make_teddy_needles(width, count)
+        let (p, table) = build_raw_teddy(needles, exact)
+        let target = needles[count - 1]
+        for align in 0u64 .. 32u64 {
+            let mut len = align
+            while len <= 200 {
+                let mut hay: Bytes = list.with_capacity(len)
+                for k in 0u64 .. len {
+                    list.push(mut hay, b'_')
+                }
+                if len >= align + width {
+                    let place = len - width
+                    for j in 0u64 .. width {
+                        hay[place + j] = target[j]
+                    }
+                    if place >= align + width {
+                        for j in 0u64 .. width {
+                            hay[align + j] = needles[0][j] ^ 0x10
+                        }
+                    }
+                }
+                let got = teddy_at(hay, table, p, align)
+                let want = naive_multi_find(hay, needles, align)
+                if got != want {
+                    return Error(
+                        "teddy w=\(width) n=\(count) exact=\(exact) align=\(align) len=\(len)",
+                    )
+                }
+                len += if len < 72 {
+                    1
+                } else {
+                    13
+                }
+            }
+        }
+    }
+    let regex_patterns: List[
+        String,
+    ] = [
+        "q1|w2|z3|j4|k5|v6",
+        "qx1|wz2|jv3|kp4|ym5|bn6",
+        "qxz1|wjv2|kpy3|mnb4|cdf5|ghr6",
+        "qxz1a|wjv2b|kpy3c|mnb4d|cdf5e|ghr6f",
+        "(?:q1|w2|z3|j4|k5|v6|x7|p8|m9|b0|c1|d2)[0-9]+",
+        "(?:qx1|wz2|jv3|kp4|ym5|bn6|cd7|fg8|hj9|kl0|mn1|pq2)[0-9]+",
+        "(?:qxz1|wjv2|kpy3|mnb4|cdf5|ghr6|rst7|uvw8|abc9|def0|ghi1|jkl2)[0-9]+",
+        "(?:q1|w2|z3|j4|k5|v6|x7|p8|m9|b0|c1|d2|e3|f4|g5|h6|i7|l8|n9|o0|r1|s2|t3|u4|y5|a6|k7|v8|w9|x0|z1|j2)!",
+    ]
+    for pat in regex_patterns {
+        let re = result.unwrap(new(pat))
+        if re.pref_plan.scan != ScanTeddy {
+            return Error("expected ScanTeddy for \(pat)")
+        }
+        let mut c_dfa = cache(re)
+        let mut c_pike = cache(re)
+        for align in 0u64 .. 32u64 {
+            let mut s = string.new()
+            string.push_repeat(mut s, "_", align)
+            string.push(mut s, "q1x qx1x qxz1x ")
+            string.push_repeat(mut s, ".", 41)
+            string.push(mut s, "v6 bn6 ghr6 ghr6f d29 pq29 jkl29 j2!")
+            let data = string.as_bytes(s)
+            let got = find(re, mut c_dfa, s, align)
+            let want = pike_no_prefilter(re, mut c_pike, data, align)
+            if got != want {
+                return Error("teddy pike mismatch for \(pat) align=\(align)")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cache_has_accel(re: Regex, c: Cache, reverse: bool) -> bool {
+    let d = dfa_layout(re, c, reverse)
+    let used: u64 = int.widen(c.work[d.header + H_USED])
+    for idx in 0u64 .. used {
+        let acc = c.work[d.transitions + idx * d.columns + d.columns - 1]
+        if acc > ACCEL_NONE {
+            return true
+        }
+    }
+    false
+}
+
+@test
+fn c5_dfa_accel_differential_against_pike() -> Result[(), String] {
+    let patterns: List[
+        String,
+    ] = [
+        "foo.*bar",
+        "(?s)foo.*bar",
+        "\"[^\"]*\"",
+        "key=\"[^\"]*\"",
+        "prefix[a-z]+suffix",
+        "^foo.*bar$",
+        "\\Afoo.*bar\\z",
+        "a.*b",
+        "foo.*foo",
+        "foo.*|",
+        "a*|b",
+        "(?m)^foo.*bar$",
+        "(?m)^.*:",
+        "(?mR)^foo.*bar$",
+        "foo.*$",
+        "(?s)foo.*$",
+        "\\bfoo.*bar\\b",
+    ]
+    let units: Inline[String, 6] = ["x", "b", "\n", "é", "漢字", "🐑"]
+    for pat in patterns {
+        let re = result.unwrap(new(pat))
+        let mut c_dfa = cache(re)
+        let mut c_pike = cache(re)
+        for align in 0u64 .. 32u64 {
+            let mut body = string.new()
+            string.push_repeat(mut body, "a", align)
+            string.push(mut body, "foo")
+            let mut step: u64 = 0
+            while string.byte_len(body) < 220 {
+                if step % 17 == 15 {
+                    string.push(mut body, units[(align + step) % 6])
+                } else if step % 23 == 19 {
+                    string.push(mut body, "key=\"")
+                    string.push_repeat(mut body, "z", 9)
+                    string.push(mut body, "\"")
+                } else if step % 29 == 21 {
+                    string.push(mut body, "prefixabcdefghsuffix")
+                } else {
+                    string.push(mut body, "q")
+                }
+                step += 1
+            }
+            string.push(mut body, "bar")
+            let data = string.as_bytes(body)
+            let got = find(re, mut c_dfa, body, align)
+            let want = pike_no_prefilter(re, mut c_pike, data, align)
+            if got != want {
+                return Error("dfa accel find mismatch for \(pat) align=\(align)")
+            }
+            let mut k = cursor(align)
+            let mut at = align
+            let mut after = false
+            loop {
+                let mut expected = pike_no_prefilter(re, mut c_pike, data, at)
+                if after && expected == Some(Match(start: at, end: at)) {
+                    expected = match string.next_scalar(body, at) {
+                        Some((_, beyond)) => pike_no_prefilter(re, mut c_pike, data, beyond),
+                        None => None,
+                    }
+                }
+                let actual = next(re, mut c_dfa, body, mut k)
+                if actual != expected {
+                    return Error("dfa accel cursor mismatch for \(pat) align=\(align) at=\(at)")
+                }
+                let Some(m) = expected else {
+                    break
+                }
+                at = m.end
+                after = true
+            }
+        }
+    }
+    for len in 0u64 ..= 256u64 {
+        let mut text = string.from("foo")
+        string.push_repeat(mut text, "x", len)
+        string.push(mut text, "bar")
+        let data = string.as_bytes(text)
+        for pat in ["foo.*bar", "(?m)^foo.*bar$", "foo.*$"] {
+            let re = result.unwrap(new(pat))
+            let mut c_dfa = cache(re)
+            let mut c_pike = cache(re)
+            if find(re, mut c_dfa, text, 0) != pike_no_prefilter(re, mut c_pike, data, 0) {
+                return Error("dfa accel length sweep mismatch for \(pat) len=\(len)")
+            }
+        }
+    }
+    // Verify state acceleration actually activates on forward, reverse, multiline, and byte DFAs.
+    let mut big = string.from("foo")
+    string.push_repeat(mut big, "x", 256)
+    string.push(mut big, "bar")
+    for pat in ["foo.*bar", "(?m)^foo.*bar$"] {
+        let re = result.unwrap(new(pat))
+        let mut c = cache(re)
+        if find(re, mut c, big, 0) != Some(Match(start: 0, end: 262)) {
+            return Error("accel smoke find failed for \(pat)")
+        }
+        if !cache_has_accel(re, c, false) || !cache_has_accel(re, c, true) {
+            return Error("accel did not activate for \(pat)")
+        }
+    }
+    let mut qtext = string.from("key=\"")
+    string.push_repeat(mut qtext, "a", 256)
+    string.push(mut qtext, "\"")
+    let qre = result.unwrap(new("key=\"[^\"]*\""))
+    let mut qc = cache(qre)
+    if find(qre, mut qc, qtext, 0) != Some(Match(start: 0, end: 262))
+        || !cache_has_accel(qre, qc, false)
+        || !cache_has_accel(qre, qc, true) {
+        return Error("quoted accel did not activate")
+    }
+    let bopts = Options(syntax: Extended, longest: false, ignore_case: false, newline: false)
+    let bre = result.unwrap(new_bytes(b"foo.*bar", bopts, Latin1))
+    let mut bc = byte_cache(bre)
+    let mut bdata: Bytes = list.new()
+    list.extend(mut bdata, b"foo")
+    for i in 0u64 .. 256u64 {
+        let ch: u8 = if i % 2 == 0 {
+            0xFF
+        } else {
+            b'z'
+        }
+        list.push(mut bdata, ch)
+    }
+    list.extend(mut bdata, b"bar")
+    let mut bpike_c = byte_cache(bre)
+    let bgot = byte_find(bre, mut bc, bdata, 0)
+    let bwant = pike_no_prefilter(bre.regex, mut bpike_c, bdata, 0)
+    if bgot != bwant {
+        return Error(string.from("byte-mode find mismatch"))
+    }
+    if !cache_has_accel(bre.regex, bc, false) || !cache_has_accel(bre.regex, bc, true) {
+        return Error(
+            "byte-mode accel fwd=\(cache_has_accel(bre.regex, bc, false)) rev=\(cache_has_accel(bre.regex, bc, true))",
+        )
+    }
+    let bopts_nl = Options(syntax: Extended, longest: false, ignore_case: false, newline: true)
+    let bre_nl = result.unwrap(new_bytes(b"^foo.*bar$", bopts_nl, Latin1))
+    let mut bc_nl = byte_cache(bre_nl)
+    let mut bpike_nl = byte_cache(bre_nl)
+    if byte_find(bre_nl, mut bc_nl, bdata, 0)
+        != pike_no_prefilter(bre_nl.regex, mut bpike_nl, bdata, 0)
+        || !cache_has_accel(bre_nl.regex, bc_nl, false)
+        || !cache_has_accel(bre_nl.regex, bc_nl, true) {
+        return Error(string.from("byte-mode newline accel mismatch"))
+    }
+    Ok(())
+}
+
+@test
+fn c5_memmem_adversarial_linear() -> Result[(), String] {
+    let mut hay = string.new()
+    string.push_repeat(mut hay, "ab", 50000)
+    let mut hay_hit = clone(hay)
+    string.push(mut hay_hit, "c")
+    let mut needle200 = string.new()
+    string.push_repeat(mut needle200, "ab", 200)
+    string.push(mut needle200, "c")
+    let hay_bytes = string.as_bytes(hay)
+    let hay_hit_bytes = string.as_bytes(hay_hit)
+    let needle_bytes = string.as_bytes(needle200)
+    let mut p = no_prefilter()
+    p.kind = Memmem
+    p.width = list.len(needle_bytes)
+    p.literals = 1
+    p.bytes_count = p.width
+    let direct_run = bound steps 400000 {
+        let miss = memmem_at(hay_bytes, needle_bytes, p, 0)
+        let hit = memmem_at(hay_hit_bytes, needle_bytes, p, 0)
+        (miss, hit)
+    }
+    match direct_run {
+        Ok((None, Some(99600))) => {},
+        Ok(_) => return Error(string.from("memmem_at wrong result on ab*200+c")),
+        Error(_) => return Error(string.from("memmem_at exceeded linear step bound")),
+    }
+    let mut pat99 = string.new()
+    string.push_repeat(mut pat99, "ab", 49)
+    string.push(mut pat99, "e")
+    let re99 = result.unwrap(new(pat99))
+    if re99.pref_plan.kind != Memmem {
+        return Error(string.from("expected Memmem for ab*49+e"))
+    }
+    let mut hay_e = clone(hay)
+    string.push(mut hay_e, "e")
+    let c99 = cache(re99)
+    let re99_run = bound steps 400000 {
+        let mut inside = take c99
+        let miss = find(re99, mut inside, hay, 0)
+        let hit = find(re99, mut inside, hay_e, 0)
+        (miss, hit)
+    }
+    match re99_run {
+        Ok((None, Some(Match(start: 99902, end: 100001)))) => {},
+        Ok(_) => return Error(string.from("regex ab*49+e wrong result")),
+        Error(_) => return Error(string.from("regex ab*49+e exceeded linear step bound")),
+    }
+    let mut qz_hay = string.new()
+    string.push_repeat(mut qz_hay, "qz", 50000)
+    let mut qz_hit = clone(qz_hay)
+    string.push(mut qz_hit, "a")
+    let mut qz_pat = string.new()
+    string.push_repeat(mut qz_pat, "qz", 49)
+    string.push(mut qz_pat, "a")
+    let re_qz = result.unwrap(new(qz_pat))
+    if re_qz.pref_plan.kind != Memmem {
+        return Error(string.from("expected Memmem for qz*49+a"))
+    }
+    let c_qz = cache(re_qz)
+    let qz_run = bound steps 400000 {
+        let mut inside = take c_qz
+        let miss = find(re_qz, mut inside, qz_hay, 0)
+        let hit = find(re_qz, mut inside, qz_hit, 0)
+        (miss, hit)
+    }
+    match qz_run {
+        Ok((None, Some(Match(start: 99902, end: 100001)))) => {},
+        Ok(_) => return Error(string.from("regex qz*49+a wrong result")),
+        Error(_) => return Error(string.from("regex qz*49+a exceeded linear step bound")),
     }
     Ok(())
 }

@@ -49,6 +49,24 @@ const DFA_CONTEXT: u32 = 0xFF
 
 const DFA_PACKED: u32 = 0x100
 
+const ACCEL_UNKNOWN: u32 = 0
+
+const ACCEL_NONE: u32 = 1
+
+const ACCEL_FULL_0: u32 = 2
+
+const ACCEL_FULL_1: u32 = 3
+
+const ACCEL_FULL_2: u32 = 4
+
+const ACCEL_FULL_3: u32 = 5
+
+const ACCEL_ASCII_1: u32 = 6
+
+const ACCEL_ASCII_2: u32 = 7
+
+const ACCEL_ASCII_3: u32 = 8
+
 // The Cache header. Each direction has eight words at 0 (forward) and 8 (reverse):
 // states in the table, key arena units in use, clears in the thrashing window (at most
 // 3), states built and input bytes seen since the last clear, searches still to skip,
@@ -130,7 +148,7 @@ fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
     let nf = list.len(re.forward)
     let nr = list.len(re.reverse)
     let s = c.slices.states
-    let columns = re.class_count + 1
+    let columns = re.class_count + 2
     let table = s * (columns + 20)
     let base = if reverse {
         HEADER_WORDS + table
@@ -165,7 +183,7 @@ fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
         } else {
             nf
         },
-        has_look: re.has_look,
+        has_look: re.look_mask != 0,
         quit: re.quit_non_ascii,
         start_bit: if !reverse && scans_prefix(re.pref_plan.kind) {
             DFA_START
@@ -188,29 +206,20 @@ fn dfa_fallbacks(c: Cache) -> u32 {
     c.work[H_FALLBACKS]
 }
 
-fn dfa_context(ch: u64) -> u32 {
-    if ch == DFA_INPUT_END {
+fn dfa_beside(look_mask: u8, ch: u64) -> u32 {
+    if look_mask == 0 || ch == DFA_INPUT_END {
         return DFA_EDGE
     }
-    if ch == 10 {
+    if ch == 10 && (look_mask & LOOK_LF) != 0 {
         return DFA_LF
     }
-    if ch == 13 {
+    if ch == 13 && (look_mask & LOOK_CR) != 0 {
         return DFA_CR
     }
-    if ascii_word(int.narrow(ch)) {
+    if (look_mask & LOOK_WORD) != 0 && ascii_word(int.narrow(ch)) {
         return DFA_WORD
     }
     DFA_OTHER
-}
-
-// The context a state takes from the byte ch it stands beside.
-fn dfa_beside(d: DfaLayout, ch: u64) -> u32 {
-    if d.has_look {
-        dfa_context(ch)
-    } else {
-        DFA_EDGE
-    }
 }
 
 fn dfa_look(kind: AssertKind, mode: u64, left: u32, right: u32) -> bool {
@@ -344,9 +353,12 @@ fn dfa_add(
     work[d.header + H_USED] = id
     work[d.header + H_ARENA] = int.narrow(arena_at + dfa_key_units(len))
     work[d.header + H_BUILT] += 1
-    for c in 0u64 .. d.columns {
-        work[d.transitions + used * d.columns + c] = DFA_UNKNOWN
+    let row = d.transitions + used * d.columns
+    let accel_col = d.columns - 1
+    for c in 0u64 .. accel_col {
+        work[row + c] = DFA_UNKNOWN
     }
+    work[row + accel_col] = ACCEL_UNKNOWN
     dfa_id(d, used + 1)
 }
 
@@ -461,12 +473,13 @@ fn dfa_intern(
 fn dfa_start(
     mut work: List[u32],
     d: DfaLayout,
+    look_mask: u8,
     entry: u64,
     ch: u64,
     ordinary: bool,
     mut clears: u64,
 ) -> u32 {
-    let context = dfa_beside(d, ch)
+    let context = dfa_beside(look_mask, ch)
     // Without look assertions, the anchored prefilter entry can use an
     // otherwise unused context slot. There is one such entry per direction.
     let kind: u64 = if !d.has_look && !ordinary {
@@ -732,6 +745,7 @@ fn dfa_pack(mut work: List[u32], d: DfaLayout, len_out: u64) -> u64 {
 // a forward state stands at a scalar boundary unless ch is a continuation byte, and some patterns
 // match at any byte.
 fn dfa_transition(
+    re: Regex,
     program: List[NfaState],
     edges: List[NfaEdge],
     mut work: List[u32],
@@ -750,7 +764,7 @@ fn dfa_transition(
     let len: u64 = int.widen(work[key])
     let behind = work[key + 1] & DFA_CONTEXT
     let packed = (work[key + 1] & DFA_PACKED) != 0
-    let ahead = dfa_beside(d, ch)
+    let ahead = dfa_beside(re.look_mask, ch)
     let at_boundary = d.reverse || d.anywhere || (ch & 0xC0) != 0x80
     let (left, right) = if d.reverse {
         (ahead, behind)
@@ -788,13 +802,691 @@ fn dfa_transition(
     if target == DFA_UNKNOWN {
         return DFA_UNKNOWN
     }
+    let mut special_tag = start_tag
+    if !found.matched
+        && special_tag == 0
+        && target == from
+        && target != DFA_DEAD
+        && ch != DFA_INPUT_END {
+        let accel_col = d.columns - 1
+        let mut acc = work[dfa_row(d, target) + accel_col]
+        if acc == ACCEL_UNKNOWN {
+            acc = dfa_compute_accel(re, program, mut work, d, target)
+        }
+        if acc > ACCEL_NONE {
+            special_tag = DFA_SPECIAL
+        }
+    }
     let edge = if found.matched {
-        target | DFA_MATCH | start_tag
+        target | DFA_MATCH | special_tag
     } else {
-        target | start_tag
+        target | special_tag
     }
     work[dfa_row(d, from) + col] = edge
     edge
+}
+
+fn dfa_pack_accel(mode: u32, b0: u8, b1: u8, b2: u8) -> u32 {
+    let w0: u32 = int.widen(b0)
+    let w1: u32 = int.widen(b1)
+    let w2: u32 = int.widen(b2)
+    mode | (w0 << 8) | (w1 << 16) | (w2 << 24)
+}
+
+fn dfa_class_self_loops(
+    program: List[NfaState],
+    edges: List[NfaEdge],
+    mut work: List[u32],
+    d: DfaLayout,
+    look_mask: u8,
+    key: u64,
+    len: u64,
+    behind: u32,
+    packed: bool,
+    ch: u64,
+) -> bool {
+    if d.quit && ch >= 128 {
+        return false
+    }
+    let ahead = dfa_beside(look_mask, ch)
+    if ahead != behind {
+        return false
+    }
+    let at_boundary = d.reverse || d.anywhere || (ch & 0xC0) != 0x80
+    let (left, right) = if d.reverse {
+        (ahead, behind)
+    } else {
+        (behind, ahead)
+    }
+    let found = dfa_walk(
+        program,
+        edges,
+        mut work,
+        d,
+        key + 2,
+        len,
+        packed,
+        ch,
+        left,
+        right,
+        at_boundary,
+    )
+    if found.matched || found.len_out == 0 {
+        return false
+    }
+    if d.start_bit != 0 && found.len_out == 1 && work[d.scratch] == d.start_entry {
+        return false
+    }
+    let words = dfa_pack(mut work, d, found.len_out)
+    let out_packed = words != 0
+    let out_len = if out_packed {
+        words
+    } else {
+        found.len_out
+    }
+    if out_packed != packed || out_len != len {
+        return false
+    }
+    for i in 0u64 .. len {
+        if work[key + 2 + i] != work[d.scratch + i] {
+            return false
+        }
+    }
+    true
+}
+
+fn dfa_compute_accel(
+    re: Regex,
+    program: List[NfaState],
+    mut work: List[u32],
+    d: DfaLayout,
+    state: u32,
+) -> u32 {
+    let key = dfa_key(work, d, state)
+    let len: u64 = int.widen(work[key])
+    let behind = work[key + 1] & DFA_CONTEXT
+    let packed = (work[key + 1] & DFA_PACKED) != 0
+    let row = dfa_row(d, state)
+    let mut ascii_count: u64 = 0
+    let mut ab0: u8 = 0
+    let mut ab1: u8 = 0
+    let mut ab2: u8 = 0
+    let mut b: u64 = 0
+    while b < 128 {
+        let col: u64 = int.widen(re.class_map[b])
+        let mut hi = b + 1
+        while hi < 128 && int.widen(re.class_map[hi]) == col {
+            hi += 1
+        }
+        let cached = work[row + col]
+        let self_loops = if cached != DFA_UNKNOWN {
+            (cached & DFA_TARGET) == state && (cached & DFA_MATCH) == 0
+        } else {
+            dfa_class_self_loops(
+                program,
+                re.edges,
+                mut work,
+                d,
+                re.look_mask,
+                key,
+                len,
+                behind,
+                packed,
+                b,
+            )
+        }
+        if !self_loops {
+            let span = hi - b
+            if ascii_count + span > 3 {
+                work[row + d.columns - 1] = ACCEL_NONE
+                return ACCEL_NONE
+            }
+            let mut k = b
+            while k < hi {
+                if ascii_count == 0 {
+                    ab0 = int.narrow(k)
+                } else if ascii_count == 1 {
+                    ab1 = int.narrow(k)
+                } else {
+                    ab2 = int.narrow(k)
+                }
+                ascii_count += 1
+                k += 1
+            }
+        }
+        b = hi
+    }
+    let mut full_ok = !d.quit
+    let mut full_count = ascii_count
+    let mut fb0 = ab0
+    let mut fb1 = ab1
+    let mut fb2 = ab2
+    if full_ok {
+        let mut nb: u64 = 128
+        while nb < 256 {
+            let col: u64 = int.widen(re.class_map[nb])
+            let mut hi = nb + 1
+            while hi < 256 && int.widen(re.class_map[hi]) == col {
+                hi += 1
+            }
+            let cached = work[row + col]
+            let self_loops = if cached != DFA_UNKNOWN {
+                (cached & DFA_TARGET) == state && (cached & DFA_MATCH) == 0
+            } else {
+                dfa_class_self_loops(
+                    program,
+                    re.edges,
+                    mut work,
+                    d,
+                    re.look_mask,
+                    key,
+                    len,
+                    behind,
+                    packed,
+                    nb,
+                )
+            }
+            if !self_loops {
+                let span = hi - nb
+                if full_count + span > 3 {
+                    full_ok = false
+                    break
+                }
+                let mut k = nb
+                while k < hi {
+                    if full_count == 0 {
+                        fb0 = int.narrow(k)
+                    } else if full_count == 1 {
+                        fb1 = int.narrow(k)
+                    } else {
+                        fb2 = int.narrow(k)
+                    }
+                    full_count += 1
+                    k += 1
+                }
+            }
+            nb = hi
+        }
+    }
+    let acc = if full_ok {
+        dfa_pack_accel(ACCEL_FULL_0 + int.narrow(full_count), fb0, fb1, fb2)
+    } else if ascii_count > 0 {
+        dfa_pack_accel(ACCEL_ASCII_1 + int.narrow(ascii_count - 1), ab0, ab1, ab2)
+    } else {
+        ACCEL_NONE
+    }
+    work[row + d.columns - 1] = acc
+    acc
+}
+
+fn find_ascii_escape1(data: Bytes, start: u64, end: u64, b0: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    while end - pos >= 128 {
+        let a: Simd[u8, 32] = list.lanes(data, pos)
+        let b: Simd[u8, 32] = list.lanes(data, pos + 32)
+        let c: Simd[u8, 32] = list.lanes(data, pos + 64)
+        let d: Simd[u8, 32] = list.lanes(data, pos + 96)
+        let ma = a | simd.eq(a, v0)
+        let mb = b | simd.eq(b, v0)
+        let mc = c | simd.eq(c, v0)
+        let md = d | simd.eq(d, v0)
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            if low != 0 {
+                return pos + int.widen(int.trailing_zeros(low))
+            }
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            return pos + 64 + int.widen(int.trailing_zeros(high))
+        }
+        pos += 128
+    }
+    while end - pos >= 32 {
+        let a: Simd[u8, 32] = list.lanes(data, pos)
+        let m = simd.bitmask(a | simd.eq(a, v0))
+        if m != 0 {
+            return pos + int.widen(int.trailing_zeros(m))
+        }
+        pos += 32
+    }
+    while pos < end {
+        let ch = data[pos]
+        if ch >= 128 || ch == b0 {
+            return pos
+        }
+        pos += 1
+    }
+    end
+}
+
+fn find_ascii_escape2(data: Bytes, start: u64, end: u64, b0: u8, b1: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    while end - pos >= 128 {
+        let a: Simd[u8, 32] = list.lanes(data, pos)
+        let b: Simd[u8, 32] = list.lanes(data, pos + 32)
+        let c: Simd[u8, 32] = list.lanes(data, pos + 64)
+        let d: Simd[u8, 32] = list.lanes(data, pos + 96)
+        let ma = a | simd.eq(a, v0) | simd.eq(a, v1)
+        let mb = b | simd.eq(b, v0) | simd.eq(b, v1)
+        let mc = c | simd.eq(c, v0) | simd.eq(c, v1)
+        let md = d | simd.eq(d, v0) | simd.eq(d, v1)
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            if low != 0 {
+                return pos + int.widen(int.trailing_zeros(low))
+            }
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            return pos + 64 + int.widen(int.trailing_zeros(high))
+        }
+        pos += 128
+    }
+    while end - pos >= 32 {
+        let a: Simd[u8, 32] = list.lanes(data, pos)
+        let m = simd.bitmask(a | simd.eq(a, v0) | simd.eq(a, v1))
+        if m != 0 {
+            return pos + int.widen(int.trailing_zeros(m))
+        }
+        pos += 32
+    }
+    while pos < end {
+        let ch = data[pos]
+        if ch >= 128 || ch == b0 || ch == b1 {
+            return pos
+        }
+        pos += 1
+    }
+    end
+}
+
+fn find_ascii_escape3(data: Bytes, start: u64, end: u64, b0: u8, b1: u8, b2: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let v2: Simd[u8, 32] = simd.splat(b2)
+    while end - pos >= 128 {
+        let a: Simd[u8, 32] = list.lanes(data, pos)
+        let b: Simd[u8, 32] = list.lanes(data, pos + 32)
+        let c: Simd[u8, 32] = list.lanes(data, pos + 64)
+        let d: Simd[u8, 32] = list.lanes(data, pos + 96)
+        let ma = a | simd.eq(a, v0) | simd.eq(a, v1) | simd.eq(a, v2)
+        let mb = b | simd.eq(b, v0) | simd.eq(b, v1) | simd.eq(b, v2)
+        let mc = c | simd.eq(c, v0) | simd.eq(c, v1) | simd.eq(c, v2)
+        let md = d | simd.eq(d, v0) | simd.eq(d, v1) | simd.eq(d, v2)
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            if low != 0 {
+                return pos + int.widen(int.trailing_zeros(low))
+            }
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            return pos + 64 + int.widen(int.trailing_zeros(high))
+        }
+        pos += 128
+    }
+    while end - pos >= 32 {
+        let a: Simd[u8, 32] = list.lanes(data, pos)
+        let m = simd.bitmask(a | simd.eq(a, v0) | simd.eq(a, v1) | simd.eq(a, v2))
+        if m != 0 {
+            return pos + int.widen(int.trailing_zeros(m))
+        }
+        pos += 32
+    }
+    while pos < end {
+        let ch = data[pos]
+        if ch >= 128 || ch == b0 || ch == b1 || ch == b2 {
+            return pos
+        }
+        pos += 1
+    }
+    end
+}
+
+fn dfa_accel_forward(data: Bytes, start: u64, end: u64, acc: u32) -> u64 {
+    let mode = acc & 0xFF
+    let b0: u8 = int.truncate(acc >> 8)
+    let b1: u8 = int.truncate(acc >> 16)
+    let b2: u8 = int.truncate(acc >> 24)
+    if mode == ACCEL_FULL_0 {
+        return end
+    }
+    if mode == ACCEL_FULL_1 {
+        return match list.find_byte(data, start, end, b0) {
+            Some(hit) => hit,
+            None => end,
+        }
+    }
+    if mode == ACCEL_FULL_2 {
+        return match list.find_byte2(data, start, end, b0, b1) {
+            Some(hit) => hit,
+            None => end,
+        }
+    }
+    if mode == ACCEL_FULL_3 {
+        return match list.find_byte3(data, start, end, b0, b1, b2) {
+            Some(hit) => hit,
+            None => end,
+        }
+    }
+    if mode == ACCEL_ASCII_1 {
+        return find_ascii_escape1(data, start, end, b0)
+    }
+    if mode == ACCEL_ASCII_2 {
+        return find_ascii_escape2(data, start, end, b0, b1)
+    }
+    find_ascii_escape3(data, start, end, b0, b1, b2)
+}
+
+fn rfind_byte1(data: Bytes, limit: u64, start: u64, b0: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    while pos - limit >= 128 {
+        let base = pos - 128
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let b: Simd[u8, 32] = list.lanes(data, base + 32)
+        let c: Simd[u8, 32] = list.lanes(data, base + 64)
+        let d: Simd[u8, 32] = list.lanes(data, base + 96)
+        let ma = simd.eq(a, v0)
+        let mb = simd.eq(b, v0)
+        let mc = simd.eq(c, v0)
+        let md = simd.eq(d, v0)
+        if simd.any((ma | mb) | (mc | md)) {
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if high != 0 {
+                return base + 64 + (64 - int.widen(int.leading_zeros(high)))
+            }
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            return base + (64 - int.widen(int.leading_zeros(low)))
+        }
+        pos = base
+    }
+    while pos - limit >= 32 {
+        let base = pos - 32
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let m = simd.bitmask(simd.eq(a, v0))
+        if m != 0 {
+            return base + (64 - int.widen(int.leading_zeros(m)))
+        }
+        pos = base
+    }
+    while pos > limit {
+        if data[pos - 1] == b0 {
+            return pos
+        }
+        pos -= 1
+    }
+    limit
+}
+
+fn rfind_byte2(data: Bytes, limit: u64, start: u64, b0: u8, b1: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    while pos - limit >= 128 {
+        let base = pos - 128
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let b: Simd[u8, 32] = list.lanes(data, base + 32)
+        let c: Simd[u8, 32] = list.lanes(data, base + 64)
+        let d: Simd[u8, 32] = list.lanes(data, base + 96)
+        let ma = simd.eq(a, v0) | simd.eq(a, v1)
+        let mb = simd.eq(b, v0) | simd.eq(b, v1)
+        let mc = simd.eq(c, v0) | simd.eq(c, v1)
+        let md = simd.eq(d, v0) | simd.eq(d, v1)
+        if simd.any((ma | mb) | (mc | md)) {
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if high != 0 {
+                return base + 64 + (64 - int.widen(int.leading_zeros(high)))
+            }
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            return base + (64 - int.widen(int.leading_zeros(low)))
+        }
+        pos = base
+    }
+    while pos - limit >= 32 {
+        let base = pos - 32
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let m = simd.bitmask(simd.eq(a, v0) | simd.eq(a, v1))
+        if m != 0 {
+            return base + (64 - int.widen(int.leading_zeros(m)))
+        }
+        pos = base
+    }
+    while pos > limit {
+        let ch = data[pos - 1]
+        if ch == b0 || ch == b1 {
+            return pos
+        }
+        pos -= 1
+    }
+    limit
+}
+
+fn rfind_byte3(data: Bytes, limit: u64, start: u64, b0: u8, b1: u8, b2: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let v2: Simd[u8, 32] = simd.splat(b2)
+    while pos - limit >= 128 {
+        let base = pos - 128
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let b: Simd[u8, 32] = list.lanes(data, base + 32)
+        let c: Simd[u8, 32] = list.lanes(data, base + 64)
+        let d: Simd[u8, 32] = list.lanes(data, base + 96)
+        let ma = simd.eq(a, v0) | simd.eq(a, v1) | simd.eq(a, v2)
+        let mb = simd.eq(b, v0) | simd.eq(b, v1) | simd.eq(b, v2)
+        let mc = simd.eq(c, v0) | simd.eq(c, v1) | simd.eq(c, v2)
+        let md = simd.eq(d, v0) | simd.eq(d, v1) | simd.eq(d, v2)
+        if simd.any((ma | mb) | (mc | md)) {
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if high != 0 {
+                return base + 64 + (64 - int.widen(int.leading_zeros(high)))
+            }
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            return base + (64 - int.widen(int.leading_zeros(low)))
+        }
+        pos = base
+    }
+    while pos - limit >= 32 {
+        let base = pos - 32
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let m = simd.bitmask(simd.eq(a, v0) | simd.eq(a, v1) | simd.eq(a, v2))
+        if m != 0 {
+            return base + (64 - int.widen(int.leading_zeros(m)))
+        }
+        pos = base
+    }
+    while pos > limit {
+        let ch = data[pos - 1]
+        if ch == b0 || ch == b1 || ch == b2 {
+            return pos
+        }
+        pos -= 1
+    }
+    limit
+}
+
+fn rfind_ascii_escape1(data: Bytes, limit: u64, start: u64, b0: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    while pos - limit >= 128 {
+        let base = pos - 128
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let b: Simd[u8, 32] = list.lanes(data, base + 32)
+        let c: Simd[u8, 32] = list.lanes(data, base + 64)
+        let d: Simd[u8, 32] = list.lanes(data, base + 96)
+        let ma = a | simd.eq(a, v0)
+        let mb = b | simd.eq(b, v0)
+        let mc = c | simd.eq(c, v0)
+        let md = d | simd.eq(d, v0)
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if high != 0 {
+                return base + 64 + (64 - int.widen(int.leading_zeros(high)))
+            }
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            return base + (64 - int.widen(int.leading_zeros(low)))
+        }
+        pos = base
+    }
+    while pos - limit >= 32 {
+        let base = pos - 32
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let m = simd.bitmask(a | simd.eq(a, v0))
+        if m != 0 {
+            return base + (64 - int.widen(int.leading_zeros(m)))
+        }
+        pos = base
+    }
+    while pos > limit {
+        let ch = data[pos - 1]
+        if ch >= 128 || ch == b0 {
+            return pos
+        }
+        pos -= 1
+    }
+    limit
+}
+
+fn rfind_ascii_escape2(data: Bytes, limit: u64, start: u64, b0: u8, b1: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    while pos - limit >= 128 {
+        let base = pos - 128
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let b: Simd[u8, 32] = list.lanes(data, base + 32)
+        let c: Simd[u8, 32] = list.lanes(data, base + 64)
+        let d: Simd[u8, 32] = list.lanes(data, base + 96)
+        let ma = a | simd.eq(a, v0) | simd.eq(a, v1)
+        let mb = b | simd.eq(b, v0) | simd.eq(b, v1)
+        let mc = c | simd.eq(c, v0) | simd.eq(c, v1)
+        let md = d | simd.eq(d, v0) | simd.eq(d, v1)
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if high != 0 {
+                return base + 64 + (64 - int.widen(int.leading_zeros(high)))
+            }
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            return base + (64 - int.widen(int.leading_zeros(low)))
+        }
+        pos = base
+    }
+    while pos - limit >= 32 {
+        let base = pos - 32
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let m = simd.bitmask(a | simd.eq(a, v0) | simd.eq(a, v1))
+        if m != 0 {
+            return base + (64 - int.widen(int.leading_zeros(m)))
+        }
+        pos = base
+    }
+    while pos > limit {
+        let ch = data[pos - 1]
+        if ch >= 128 || ch == b0 || ch == b1 {
+            return pos
+        }
+        pos -= 1
+    }
+    limit
+}
+
+fn rfind_ascii_escape3(data: Bytes, limit: u64, start: u64, b0: u8, b1: u8, b2: u8) -> u64 {
+    let mut pos = start
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let v2: Simd[u8, 32] = simd.splat(b2)
+    while pos - limit >= 128 {
+        let base = pos - 128
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let b: Simd[u8, 32] = list.lanes(data, base + 32)
+        let c: Simd[u8, 32] = list.lanes(data, base + 64)
+        let d: Simd[u8, 32] = list.lanes(data, base + 96)
+        let ma = a | simd.eq(a, v0) | simd.eq(a, v1) | simd.eq(a, v2)
+        let mb = b | simd.eq(b, v0) | simd.eq(b, v1) | simd.eq(b, v2)
+        let mc = c | simd.eq(c, v0) | simd.eq(c, v1) | simd.eq(c, v2)
+        let md = d | simd.eq(d, v0) | simd.eq(d, v1) | simd.eq(d, v2)
+        if simd.bitmask((ma | mb) | (mc | md)) != 0 {
+            let high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
+            if high != 0 {
+                return base + 64 + (64 - int.widen(int.leading_zeros(high)))
+            }
+            let low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
+            return base + (64 - int.widen(int.leading_zeros(low)))
+        }
+        pos = base
+    }
+    while pos - limit >= 32 {
+        let base = pos - 32
+        let a: Simd[u8, 32] = list.lanes(data, base)
+        let m = simd.bitmask(a | simd.eq(a, v0) | simd.eq(a, v1) | simd.eq(a, v2))
+        if m != 0 {
+            return base + (64 - int.widen(int.leading_zeros(m)))
+        }
+        pos = base
+    }
+    while pos > limit {
+        let ch = data[pos - 1]
+        if ch >= 128 || ch == b0 || ch == b1 || ch == b2 {
+            return pos
+        }
+        pos -= 1
+    }
+    limit
+}
+
+fn dfa_accel_reverse(data: Bytes, limit: u64, start: u64, acc: u32) -> u64 {
+    let mode = acc & 0xFF
+    let b0: u8 = int.truncate(acc >> 8)
+    let b1: u8 = int.truncate(acc >> 16)
+    let b2: u8 = int.truncate(acc >> 24)
+    if mode == ACCEL_FULL_0 {
+        return limit
+    }
+    if mode == ACCEL_FULL_1 {
+        return rfind_byte1(data, limit, start, b0)
+    }
+    if mode == ACCEL_FULL_2 {
+        return rfind_byte2(data, limit, start, b0, b1)
+    }
+    if mode == ACCEL_FULL_3 {
+        return rfind_byte3(data, limit, start, b0, b1, b2)
+    }
+    if mode == ACCEL_ASCII_1 {
+        return rfind_ascii_escape1(data, limit, start, b0)
+    }
+    if mode == ACCEL_ASCII_2 {
+        return rfind_ascii_escape2(data, limit, start, b0, b1)
+    }
+    rfind_ascii_escape3(data, limit, start, b0, b1, b2)
+}
+
+fn dfa_accel_pos(
+    work: List[u32],
+    data: Bytes,
+    row_base: u64,
+    columns: u64,
+    state: u32,
+    pos: u64,
+    limit: u64,
+    reverse: bool,
+) -> Option[u64] {
+    let acc = work[int.wrapping_add(row_base, int.widen(state)) + columns - 1]
+    if acc <= ACCEL_NONE {
+        return None
+    }
+    let step = if reverse {
+        pos - 1
+    } else {
+        pos + 1
+    }
+    if step == limit {
+        return Some(step)
+    }
+    if reverse {
+        Some(dfa_accel_reverse(data, limit, step, acc))
+    } else {
+        Some(dfa_accel_forward(data, step, limit, acc))
+    }
 }
 
 type Half: key = Found(u64) | Missing | Retry
@@ -863,7 +1555,15 @@ fn dfa_search(
         state = work[d.starts]
     }
     if state == 0 {
-        state = dfa_start(mut work, d, query.entry, behind, query.ordinary_entry, mut clears)
+        state = dfa_start(
+            mut work,
+            d,
+            re.look_mask,
+            query.entry,
+            behind,
+            query.ordinary_entry,
+            mut clears,
+        )
     }
     if state == DFA_UNKNOWN {
         return dfa_retry(mut work, query.begin, pos)
@@ -899,7 +1599,15 @@ fn dfa_search(
                             if d.quit && behind >= 128 && behind != DFA_INPUT_END {
                                 return dfa_retry(mut work, query.begin, pos)
                             }
-                            state = dfa_start(mut work, d, query.entry, behind, true, mut clears)
+                            state = dfa_start(
+                                mut work,
+                                d,
+                                re.look_mask,
+                                query.entry,
+                                behind,
+                                true,
+                                mut clears,
+                            )
                             if state == DFA_UNKNOWN {
                                 return dfa_retry(mut work, query.begin, pos)
                             }
@@ -1016,7 +1724,7 @@ fn dfa_search(
             int.widen(data[pos])
         }
         let col: u64 = if ch == DFA_INPUT_END {
-            d.columns - 1
+            d.columns - 2
         } else {
             int.widen(re.class_map[ch])
         }
@@ -1024,7 +1732,7 @@ fn dfa_search(
         if edge == DFA_UNKNOWN {
             dfa_bytes(mut work, d, scanned)
             scanned = 0
-            edge = dfa_transition(program, re.edges, mut work, d, state, col, ch, mut clears)
+            edge = dfa_transition(re, program, re.edges, mut work, d, state, col, ch, mut clears)
             if edge == DFA_UNKNOWN {
                 return dfa_retry(mut work, query.begin, pos)
             }
@@ -1040,6 +1748,20 @@ fn dfa_search(
         state = edge & DFA_TARGET
         if pos == limit || state == DFA_DEAD {
             break
+        }
+        if (edge & (DFA_MATCH | DFA_SPECIAL)) == DFA_SPECIAL {
+            if let Some(
+                next_pos,
+            ) = dfa_accel_pos(work, data, row_base, d.columns, state, pos, limit, reverse) {
+                scanned += if reverse {
+                    pos - next_pos
+                } else {
+                    next_pos - pos
+                }
+                pos = next_pos
+                at_start = false
+                continue
+            }
         }
         at_start = skip_enabled && (edge & DFA_START) != 0
         pos = if reverse {

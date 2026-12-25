@@ -23,7 +23,7 @@ pub opaque type Regex: shareable + cross {
     reverse_start: u64,
     anchored_start: bool,
     can_empty: bool,
-    has_look: bool,
+    look_mask: u8,
     quit_non_ascii: bool,
     longest: bool,
     // A match may begin and end at any byte.
@@ -105,7 +105,7 @@ fn fixed_words(re: Regex) -> u64 {
 }
 
 fn layout(re: Regex, budget: u64) -> Layout {
-    let classes = re.class_count + 1
+    let classes = re.class_count + 2
     let nf = list.len(re.forward)
     let nr = list.len(re.reverse)
     let n = re.group_count
@@ -158,7 +158,7 @@ fn default_budget(re: Regex) -> u64 {
     } else {
         wanted
     }
-    let wanted_bytes = 4 * (fixed_words(re) + 2 * states * (re.class_count + 21))
+    let wanted_bytes = 4 * (fixed_words(re) + 2 * states * (re.class_count + 22))
     if wanted_bytes < DEFAULT_CACHE_BUDGET {
         wanted_bytes
     } else {

@@ -337,25 +337,6 @@ fn byte_rank(ch: u8) -> u8 {
     int.truncate(PREFILTER_RANK[word] >> (8 * shift))
 }
 
-fn rare_pair(needle: Needle) -> (u64, u64) {
-    let mut a: u64 = 0
-    let mut b: u64 = 1
-    if byte_rank(needle.items[b]) < byte_rank(needle.items[a]) {
-        a = 1
-        b = 0
-    }
-    for i in 2u64 .. needle_width(needle) {
-        let rank = byte_rank(needle.items[i])
-        if rank < byte_rank(needle.items[a]) {
-            b = a
-            a = i
-        } else if rank < byte_rank(needle.items[b]) {
-            b = i
-        }
-    }
-    (a, b)
-}
-
 pkg fn byte_weight(ch: u8) -> u64 {
     let r = byte_rank(ch)
     if r < 128 {
@@ -858,12 +839,9 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
             p.bytes_count = 1
             return p
         }
-        let (rare_a, rare_b) = rare_pair(needle)
         p.kind = Memmem
         p.width = needle_width(needle)
         p.literals = 1
-        p.rare_a = rare_a
-        p.rare_b = rare_b
         p.bytes_count = needle_width(needle)
         return p
     }
@@ -1038,25 +1016,6 @@ fn linear_sequence(
     true
 }
 
-fn linear_pair(output: Inline[u8, 100], width: u64) -> (u64, u64) {
-    let mut a: u64 = 0
-    let mut b: u64 = 1
-    if byte_rank(output[b]) < byte_rank(output[a]) {
-        a = 1
-        b = 0
-    }
-    for i in 2u64 .. width {
-        let rank = byte_rank(output[i])
-        if rank < byte_rank(output[a]) {
-            b = a
-            a = i
-        } else if rank < byte_rank(output[b]) {
-            b = i
-        }
-    }
-    (a, b)
-}
-
 // A delimiter pair is a complete matcher when every interior scalar except
 // the closer is allowed. The optional second arm matches the closer alone.
 type Delimiter: key {
@@ -1184,13 +1143,10 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
         let mut width: u64 = 0
         let _ = linear_sequence(h, root.first, mut needles.linear, mut width, 0)
         if width > SHARED_LITERAL_WIDTH {
-            let (a, b) = linear_pair(needles.linear, width)
             let mut p = no_prefilter()
             p.kind = Memmem
             p.width = width
             p.literals = 1
-            p.rare_a = a
-            p.rare_b = b
             p.bytes_count = width
             return p
         }
@@ -1289,62 +1245,132 @@ fn pair_at(data: Bytes, left: u8, right: u8, at: u64) -> Option[u64] {
 }
 
 fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
-    literal_from(data, table, p.width, p.rare_a, p.rare_b, at)
+    list.find_bytes(data, at, list.slice(table, 0, p.width))
 }
 
-/// Where the first `size` bytes of `table`, two or more, next stand. `a` and `b` are where the
-/// rarest two of them are.
-fn literal_from(data: Bytes, table: Bytes, size: u64, a: u64, b: u64, at: u64) -> Option[u64] {
-    if size == 2 {
-        return pair_at(data, table[0], table[1], at)
-    }
-    let width = list.len(data)
-    if width - at < size {
-        return None
-    }
-    let end = width - size + 1
-    let mut pos = at
-    let left: Simd[u8, 32] = simd.splat(table[a])
-    let right: Simd[u8, 32] = simd.splat(table[b])
-    while end - pos >= 32 {
-        let lhs: Simd[u8, 32] = list.lanes(data, pos + a)
-        let rhs: Simd[u8, 32] = list.lanes(data, pos + b)
-        let mut hits = simd.bitmask(simd.eq(lhs, left) & simd.eq(rhs, right))
-        while hits != 0 {
-            let offset: u64 = int.widen(int.trailing_zeros(hits))
-            let candidate = pos + offset
-            if literal_at(data, table, candidate, 0, size) {
-                return Some(candidate)
+fn teddy_bucket_at(table: Bytes, col: u64, ch: u8) -> u8 {
+    let lo: u64 = int.widen(ch & 15)
+    let hi: u64 = int.widen(ch >> 4)
+    table[32 * col + lo] & table[32 * col + 16 + hi]
+}
+
+fn teddy_confirm_w1(data: Bytes, table: Bytes, literals: u64, pos: u64) -> bool {
+    let b0 = data[pos]
+    let mut buckets = teddy_bucket_at(table, 0, b0)
+    while buckets != 0 {
+        let mut i: u64 = int.widen(int.trailing_zeros(buckets))
+        while i < literals {
+            if table[32 + i] == b0 {
+                return true
             }
-            hits &= int.wrapping_sub(hits, 1)
+            i += 8
         }
-        pos += 32
+        buckets &= int.wrapping_sub(buckets, 1)
     }
-    while pos < end {
-        if data[pos + a] == table[a]
-            && data[pos + b] == table[b]
-            && literal_at(data, table, pos, 0, size) {
-            return Some(pos)
-        }
-        pos += 1
-    }
-    None
+    false
 }
 
-fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
-    // A surviving bit identifies a bucket, whose literals are eight apart.
+fn teddy_confirm_w2(data: Bytes, table: Bytes, literals: u64, pos: u64) -> bool {
+    let mut buckets = teddy_bucket_at(table, 0, data[pos])
+        & teddy_bucket_at(table, 1, data[pos + 1])
+    if buckets == 0 {
+        return false
+    }
+    let want: u16 = list.word_le(data, pos)
+    while buckets != 0 {
+        let mut i: u64 = int.widen(int.trailing_zeros(buckets))
+        while i < literals {
+            let have: u16 = list.word_le(table, 64 + i * 2)
+            if have == want {
+                return true
+            }
+            i += 8
+        }
+        buckets &= int.wrapping_sub(buckets, 1)
+    }
+    false
+}
+
+fn teddy_confirm_w3(data: Bytes, table: Bytes, literals: u64, pos: u64) -> bool {
+    let b0 = data[pos]
+    let b1 = data[pos + 1]
+    let b2 = data[pos + 2]
+    let mut buckets = teddy_bucket_at(table, 0, b0)
+        & teddy_bucket_at(table, 1, b1)
+        & teddy_bucket_at(table, 2, b2)
+    if buckets == 0 {
+        return false
+    }
+    while buckets != 0 {
+        let mut i: u64 = int.widen(int.trailing_zeros(buckets))
+        while i < literals {
+            let off = 96 + i * 3
+            if table[off] == b0 && table[off + 1] == b1 && table[off + 2] == b2 {
+                return true
+            }
+            i += 8
+        }
+        buckets &= int.wrapping_sub(buckets, 1)
+    }
+    false
+}
+
+fn teddy_confirm_w4(data: Bytes, table: Bytes, literals: u64, pos: u64) -> bool {
+    let mut buckets = teddy_bucket_at(table, 0, data[pos])
+        & teddy_bucket_at(table, 1, data[pos + 1])
+        & teddy_bucket_at(table, 2, data[pos + 2])
+        & teddy_bucket_at(table, 3, data[pos + 3])
+    if buckets == 0 {
+        return false
+    }
+    let want: u32 = list.word_le(data, pos)
+    while buckets != 0 {
+        let mut i: u64 = int.widen(int.trailing_zeros(buckets))
+        while i < literals {
+            let have: u32 = list.word_le(table, 128 + i * 4)
+            if have == want {
+                return true
+            }
+            i += 8
+        }
+        buckets &= int.wrapping_sub(buckets, 1)
+    }
+    false
+}
+
+fn teddy_exact_tail(data: Bytes, table: Bytes, width: u64, pos: u64) -> bool {
     let mut buckets: u8 = 255
-    for i in 0u64 .. p.width {
-        let ch = data[pos + i]
-        let lo: u64 = int.widen(ch & 15)
-        let hi: u64 = int.widen(ch >> 4)
-        buckets &= table[32 * i + lo] & table[32 * i + 16 + hi]
+    for i in 0u64 .. width {
+        buckets &= teddy_bucket_at(table, i, data[pos + i])
         if buckets == 0 {
             return false
         }
     }
-    if p.kind == ExactSet {
-        return true
+    true
+}
+
+fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
+    if p.literals <= 8 {
+        return teddy_exact_tail(data, table, p.width, pos)
+    }
+    if p.width == 1 {
+        return teddy_confirm_w1(data, table, p.literals, pos)
+    }
+    if p.width == 2 {
+        return teddy_confirm_w2(data, table, p.literals, pos)
+    }
+    if p.width == 3 {
+        return teddy_confirm_w3(data, table, p.literals, pos)
+    }
+    if p.width == 4 {
+        return teddy_confirm_w4(data, table, p.literals, pos)
+    }
+    let mut buckets: u8 = 255
+    for i in 0u64 .. p.width {
+        buckets &= teddy_bucket_at(table, i, data[pos + i])
+        if buckets == 0 {
+            return false
+        }
     }
     let first = 32 * p.width
     while buckets != 0 {
@@ -1360,94 +1386,365 @@ fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
     false
 }
 
-fn teddy_votes(data: Bytes, at: u64, lo: Simd[u8, 16], hi: Simd[u8, 16]) -> Simd[u8, 32] {
-    let input: Simd[u8, 32] = list.lanes(data, at)
-    let mask: Simd[u8, 32] = simd.splat(15)
-    simd.swizzle(lo, input & mask) & simd.swizzle(hi, input >> 4)
-}
-
-fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
-    let width = list.len(data)
-    if width - at < p.width {
-        return None
-    }
-    let end = width - p.width + 1
-    let neutral: Simd[u8, 16] = simd.splat(255)
+fn teddy_exact_w1(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
     let low0: Simd[u8, 16] = list.lanes(table, 0)
     let high0: Simd[u8, 16] = list.lanes(table, 16)
-    let low1: Simd[u8, 16] = if p.width >= 2 {
-        list.lanes(table, 32)
-    } else {
-        neutral
-    }
-    let high1: Simd[u8, 16] = if p.width >= 2 {
-        list.lanes(table, 48)
-    } else {
-        neutral
-    }
-    let low2: Simd[u8, 16] = if p.width >= 3 {
-        list.lanes(table, 64)
-    } else {
-        neutral
-    }
-    let high2: Simd[u8, 16] = if p.width >= 3 {
-        list.lanes(table, 80)
-    } else {
-        neutral
-    }
-    let low3: Simd[u8, 16] = if p.width >= 4 {
-        list.lanes(table, 96)
-    } else {
-        neutral
-    }
-    let high3: Simd[u8, 16] = if p.width >= 4 {
-        list.lanes(table, 112)
-    } else {
-        neutral
-    }
-    let is_exact = p.kind == ExactSet
+    let mask: Simd[u8, 32] = simd.splat(15)
     let zero: Simd[u8, 32] = simd.splat(0)
     let mut pos = at
     while end - pos >= 32 {
-        let mut votes = teddy_votes(data, pos, low0, high0)
-        if p.width >= 2 {
-            votes &= teddy_votes(data, pos + 1, low1, high1)
-        }
-        if p.width >= 3 {
-            votes &= teddy_votes(data, pos + 2, low2, high2)
-        }
-        if p.width >= 4 {
-            votes &= teddy_votes(data, pos + 3, low3, high3)
-        }
-        let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let votes = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         if hits != 0 {
-            if is_exact {
-                // Reject a whole block with the first four columns before loading the rest.
-                if p.width > 4 {
-                    for j in 4u64 .. p.width {
-                        votes &= teddy_votes(
-                            data,
-                            pos + j,
-                            list.lanes(table, 32 * j),
-                            list.lanes(table, 32 * j + 16),
-                        )
-                    }
-                    hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
-                }
-                if hits != 0 {
-                    let offset: u64 = int.widen(int.trailing_zeros(hits))
-                    return Some(pos + offset)
-                }
-            } else {
-                while hits != 0 {
-                    let offset: u64 = int.widen(int.trailing_zeros(hits))
-                    let candidate = pos + offset
-                    if teddy_confirm(data, table, p, candidate) {
-                        return Some(candidate)
-                    }
-                    hits &= int.wrapping_sub(hits, 1)
-                }
+            return Some(pos + int.widen(int.trailing_zeros(hits)))
+        }
+        pos += 32
+    }
+    while pos < end {
+        if teddy_bucket_at(table, 0, data[pos]) != 0 {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_confirm_w1_scan(
+    data: Bytes,
+    table: Bytes,
+    literals: u64,
+    at: u64,
+    end: u64,
+) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let votes = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        while hits != 0 {
+            let candidate = pos + int.widen(int.trailing_zeros(hits))
+            if teddy_confirm_w1(data, table, literals, candidate) {
+                return Some(candidate)
             }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        if teddy_confirm_w1(data, table, literals, pos) {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_exact_w2(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let votes = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        if hits != 0 {
+            return Some(pos + int.widen(int.trailing_zeros(hits)))
+        }
+        pos += 32
+    }
+    while pos < end {
+        if (teddy_bucket_at(table, 0, data[pos]) & teddy_bucket_at(table, 1, data[pos + 1])) != 0 {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_confirm_w2_scan(
+    data: Bytes,
+    table: Bytes,
+    literals: u64,
+    at: u64,
+    end: u64,
+) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let votes = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        while hits != 0 {
+            let candidate = pos + int.widen(int.trailing_zeros(hits))
+            if teddy_confirm_w2(data, table, literals, candidate) {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        if teddy_confirm_w2(data, table, literals, pos) {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_exact_w3(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let low2: Simd[u8, 16] = list.lanes(table, 64)
+    let high2: Simd[u8, 16] = list.lanes(table, 80)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
+        let votes = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        if hits != 0 {
+            return Some(pos + int.widen(int.trailing_zeros(hits)))
+        }
+        pos += 32
+    }
+    while pos < end {
+        if (
+            teddy_bucket_at(table, 0, data[pos])
+                & teddy_bucket_at(table, 1, data[pos + 1])
+                & teddy_bucket_at(table, 2, data[pos + 2])
+        )
+            != 0 {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_confirm_w3_scan(
+    data: Bytes,
+    table: Bytes,
+    literals: u64,
+    at: u64,
+    end: u64,
+) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let low2: Simd[u8, 16] = list.lanes(table, 64)
+    let high2: Simd[u8, 16] = list.lanes(table, 80)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
+        let votes = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        while hits != 0 {
+            let candidate = pos + int.widen(int.trailing_zeros(hits))
+            if teddy_confirm_w3(data, table, literals, candidate) {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        if teddy_confirm_w3(data, table, literals, pos) {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_exact_w4(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let low2: Simd[u8, 16] = list.lanes(table, 64)
+    let high2: Simd[u8, 16] = list.lanes(table, 80)
+    let low3: Simd[u8, 16] = list.lanes(table, 96)
+    let high3: Simd[u8, 16] = list.lanes(table, 112)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        if hits != 0 {
+            return Some(pos + int.widen(int.trailing_zeros(hits)))
+        }
+        pos += 32
+    }
+    while pos < end {
+        if (
+            teddy_bucket_at(table, 0, data[pos])
+                & teddy_bucket_at(table, 1, data[pos + 1])
+                & teddy_bucket_at(table, 2, data[pos + 2])
+                & teddy_bucket_at(table, 3, data[pos + 3])
+        )
+            != 0 {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_confirm_w4_scan(
+    data: Bytes,
+    table: Bytes,
+    literals: u64,
+    at: u64,
+    end: u64,
+) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let low2: Simd[u8, 16] = list.lanes(table, 64)
+    let high2: Simd[u8, 16] = list.lanes(table, 80)
+    let low3: Simd[u8, 16] = list.lanes(table, 96)
+    let high3: Simd[u8, 16] = list.lanes(table, 112)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        while hits != 0 {
+            let candidate = pos + int.widen(int.trailing_zeros(hits))
+            if teddy_confirm_w4(data, table, literals, candidate) {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        if teddy_confirm_w4(data, table, literals, pos) {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_exact_wide(data: Bytes, table: Bytes, width: u64, at: u64, end: u64) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let low2: Simd[u8, 16] = list.lanes(table, 64)
+    let high2: Simd[u8, 16] = list.lanes(table, 80)
+    let low3: Simd[u8, 16] = list.lanes(table, 96)
+    let high3: Simd[u8, 16] = list.lanes(table, 112)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        while hits != 0 {
+            let candidate = pos + int.widen(int.trailing_zeros(hits))
+            if teddy_exact_tail(data, table, width, candidate) {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while pos < end {
+        if teddy_exact_tail(data, table, width, pos) {
+            return Some(pos)
+        }
+        pos += 1
+    }
+    None
+}
+
+fn teddy_confirm_wide(data: Bytes, table: Bytes, p: Prefilter, at: u64, end: u64) -> Option[u64] {
+    let low0: Simd[u8, 16] = list.lanes(table, 0)
+    let high0: Simd[u8, 16] = list.lanes(table, 16)
+    let low1: Simd[u8, 16] = list.lanes(table, 32)
+    let high1: Simd[u8, 16] = list.lanes(table, 48)
+    let low2: Simd[u8, 16] = list.lanes(table, 64)
+    let high2: Simd[u8, 16] = list.lanes(table, 80)
+    let low3: Simd[u8, 16] = list.lanes(table, 96)
+    let high3: Simd[u8, 16] = list.lanes(table, 112)
+    let mask: Simd[u8, 32] = simd.splat(15)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let mut pos = at
+    while end - pos >= 32 {
+        let i0: Simd[u8, 32] = list.lanes(data, pos)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
+        while hits != 0 {
+            let candidate = pos + int.widen(int.trailing_zeros(hits))
+            if teddy_confirm(data, table, p, candidate) {
+                return Some(candidate)
+            }
+            hits &= int.wrapping_sub(hits, 1)
         }
         pos += 32
     }
@@ -1458,6 +1755,42 @@ fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
         pos += 1
     }
     None
+}
+
+fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    let width = list.len(data)
+    if width - at < p.width {
+        return None
+    }
+    let end = width - p.width + 1
+    if p.literals <= 8 {
+        if p.width == 1 {
+            return teddy_exact_w1(data, table, at, end)
+        }
+        if p.width == 2 {
+            return teddy_exact_w2(data, table, at, end)
+        }
+        if p.width == 3 {
+            return teddy_exact_w3(data, table, at, end)
+        }
+        if p.width == 4 {
+            return teddy_exact_w4(data, table, at, end)
+        }
+        return teddy_exact_wide(data, table, p.width, at, end)
+    }
+    if p.width == 1 {
+        return teddy_confirm_w1_scan(data, table, p.literals, at, end)
+    }
+    if p.width == 2 {
+        return teddy_confirm_w2_scan(data, table, p.literals, at, end)
+    }
+    if p.width == 3 {
+        return teddy_confirm_w3_scan(data, table, p.literals, at, end)
+    }
+    if p.width == 4 {
+        return teddy_confirm_w4_scan(data, table, p.literals, at, end)
+    }
+    teddy_confirm_wide(data, table, p, at, end)
 }
 
 fn width_mask(width: u64) -> u64 {

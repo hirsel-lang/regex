@@ -292,7 +292,7 @@ fn enter_state(
     } else {
         re.start
     }
-    let state = dfa_start(mut work, d, entry, behind, true, mut s.clears)
+    let state = dfa_start(mut work, d, re.look_mask, entry, behind, true, mut s.clears)
     s.state = int.widen(state)
     state != DFA_UNKNOWN
 }
@@ -393,13 +393,14 @@ fn step_half(
         left -= 1
         let ch = byte_behind(data, pos, !reverse)
         let col: u64 = if ch == DFA_INPUT_END {
-            d.columns - 1
+            d.columns - 2
         } else {
             int.widen(re.class_map[ch])
         }
         let mut edge = c.work[int.wrapping_add(row_base, state) + col]
         if edge == DFA_UNKNOWN {
             edge = dfa_transition(
+                re,
                 program,
                 re.edges,
                 mut c.work,
@@ -422,7 +423,10 @@ fn step_half(
             break
         }
         s.state = int.widen(target)
-        s.skip = d.start_bit != 0 && (edge & DFA_START) != 0
+        s
+            .skip = d.start_bit != 0
+            && (edge & DFA_START) != 0
+            && c.work[int.wrapping_add(row_base, s.state) + d.columns - 1] <= ACCEL_NONE
         s.pos = if reverse {
             pos - 1
         } else {
