@@ -59,9 +59,15 @@ jobs:
         hirsel.ai/regex@2/posix_cases/byte_cases_agree
         hirsel.ai/regex@2/posix_cases/posix_cases_agree
         hirsel.ai/regex@2/re2_search/re2_search_log
+        hirsel.ai/regex@2/regex/c5_dfa_accel_differential_against_pike
+        hirsel.ai/regex@2/regex/c5_memmem_adversarial_linear
+        hirsel.ai/regex@2/regex/c5_teddy_widths_and_alignments_differential
         hirsel.ai/regex@2/regex/delimited_nonempty_and_fallback
         hirsel.ai/regex@2/regex/delimited_simd_boundaries
         hirsel.ai/regex@2/regex/delimited_unicode_and_unclosed
+        hirsel.ai/regex@2/regex/differential_backtrack_against_pike
+        hirsel.ai/regex@2/regex/differential_engines_and_iteration
+        hirsel.ai/regex@2/regex/differential_posix_longest_and_submatches
         hirsel.ai/regex@2/regex/exact_set_captures
         hirsel.ai/regex@2/regex/exact_set_lanes_and_tail
         hirsel.ai/regex@2/regex/exact_set_rejects_partial_prefixes
@@ -80,12 +86,12 @@ jobs:
         hirsel.ai/regex@2/regex/re2_unicode_tables_agree_with_char
         hirsel.ai/regex@2/regex/re2_unicode_word_class
         hirsel.ai/regex@2/regex/re2_unsupported_property_message
-        hirsel.ai/regex@2/regex/re3_dfa_cache_paths
         hirsel.ai/regex@2/regex/re3_bytes_past_the_end
+        hirsel.ai/regex@2/regex/re3_dfa_cache_paths
         hirsel.ai/regex@2/regex/re3_inside_scalar
         hirsel.ai/regex@2/regex/re3_resumed_out_of_turn
-        hirsel.ai/regex@2/regex/re3_word_assertions_beside_stray_bytes
         hirsel.ai/regex@2/regex/re3_utf8_dfa_zero_misses_warm
+        hirsel.ai/regex@2/regex/re3_word_assertions_beside_stray_bytes
         hirsel.ai/regex@2/regex/re4_split_and_replace
         hirsel.ai/regex@2/regex/re6_cache_refusal
         hirsel.ai/regex@2/regex/re6_clone_exact_and_search
@@ -184,7 +190,7 @@ jobs:
         hirsel.ai/regex@2/regex/upstream_utf8
         hirsel.ai/regex@2/regex/upstream_word_boundary
         hirsel.ai/regex@2/regex/upstream_word_boundary_special
-      floors: '{". --grant Tasks": 120}'
+      floors: '{". --grant Tasks": 126}'
 
   diff-fuzz:
     runs-on: ubuntu-24.04

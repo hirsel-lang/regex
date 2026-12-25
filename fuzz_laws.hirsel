@@ -1,0 +1,1012 @@
+// Seeded differential laws for match spans, captures, iteration, split and replace.
+
+type LawRng: key {
+    state: u64
+}
+
+fn rng_new(seed: u64) -> LawRng {
+    LawRng(state: seed)
+}
+
+fn rng_u64(mut r: LawRng) -> u64 {
+    r.state = int.wrapping_add(int.wrapping_mul(r.state, 6364136223846793005), 1442695040888963407)
+    let mut z = r.state
+    z = int.wrapping_mul(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
+    z = int.wrapping_mul(z ^ (z >> 27), 0x94D049BB133111EB)
+    z ^ (z >> 31)
+}
+
+fn rng_below(mut r: LawRng, n: u64) -> u64 {
+    rng_u64(mut r) % n
+}
+
+fn rng_pick(mut r: LawRng, items: List[String]) -> String {
+    clone(items[rng_below(mut r, list.len(items))])
+}
+
+fn is_valid_utf8_boundary(data: Bytes, at: u64) -> bool {
+    at <= list.len(data) && !inside_scalar(data, at)
+}
+
+fn strip_prefilter(re: Regex) -> Regex {
+    Regex(
+        owner: re.owner,
+        forward: clone(re.forward),
+        reverse: clone(re.reverse),
+        edges: clone(re.edges),
+        class_map: clone(re.class_map),
+        names: clone(re.names),
+        name_text: clone(re.name_text),
+        prefilter: list.new(),
+        pref_plan: no_prefilter(),
+        pref_reverse_start: re.pref_reverse_start,
+        charge: re.charge,
+        group_count: re.group_count,
+        capture_offsets: None,
+        class_count: re.class_count,
+        start: re.start,
+        anchored: re.anchored,
+        reverse_start: re.reverse_start,
+        anchored_start: re.anchored_start,
+        can_empty: re.can_empty,
+        look_mask: re.look_mask,
+        quit_non_ascii: re.quit_non_ascii,
+        longest: re.longest,
+        anywhere: re.anywhere,
+    )
+}
+
+fn pike_captures_oracle(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    at: u64,
+    mut g: Groups,
+) -> Option[Match] {
+    let pure = strip_prefilter(re)
+    match pike_search(pure, mut c, data, at, list.len(data), pure.start, pure.group_count) {
+        Some(span) => {
+            publish_groups(pure, c, mut g, span)
+            Some(span)
+        },
+        None => {
+            init_group_spans(mut g.spans)
+            None
+        },
+    }
+}
+
+fn groups_equal(re: Regex, a: Groups, b: Groups) -> bool {
+    for i in 0u64 .. group_len(re) {
+        if group(a, i) != group(b, i) {
+            return false
+        }
+    }
+    true
+}
+
+fn gen_utf8_haystack(mut r: LawRng, min_len: u64, max_len: u64) -> String {
+    let scalars: List[
+        String,
+    ] = [
+        "a",
+        "b",
+        "c",
+        "x",
+        "y",
+        "z",
+        "A",
+        "B",
+        "Z",
+        "0",
+        "7",
+        " ",
+        "\t",
+        "\n",
+        "\r",
+        "_",
+        "-",
+        ".",
+        "!",
+        ":",
+        "\"",
+        "é",
+        "É",
+        "ß",
+        "\u{212A}",
+        "k",
+        "K",
+        "Σ",
+        "σ",
+        "ς",
+        "α",
+        "Ж",
+        "ж",
+        "字",
+        "漢",
+        "🐑",
+        "\u{a0}",
+        "١",
+        "a\u{0301}",
+    ]
+    let count = min_len + rng_below(mut r, max_len - min_len + 1)
+    let mut out = string.new()
+    for _ in 0u64 .. count {
+        string.push(mut out, rng_pick(mut r, scalars))
+    }
+    take out
+}
+
+fn gen_raw_haystack(mut r: LawRng, min_len: u64, max_len: u64) -> Bytes {
+    let chunks: List[
+        Bytes,
+    ] = [
+        b"a",
+        b"b",
+        b"c",
+        b"A",
+        b"0",
+        b" ",
+        b"\n",
+        b"\r\n",
+        b"_",
+        b"\x00",
+        b"\x7F",
+        b"\x80",
+        b"\xBF",
+        b"\xC0",
+        b"\xC3\xA9",
+        b"\xC3\x89",
+        b"\xC3",
+        b"\xE2\x82",
+        b"\xF0\x9F\x90\x91",
+        b"\xF0\x9F",
+        b"\xFE",
+        b"\xFF",
+    ]
+    let count = min_len + rng_below(mut r, max_len - min_len + 1)
+    let mut out: Bytes = list.new()
+    for _ in 0u64 .. count {
+        list.extend(mut out, chunks[rng_below(mut r, list.len(chunks))])
+    }
+    take out
+}
+
+fn gen_common_atom(mut r: LawRng, depth: u64) -> String {
+    // Subset with identical semantics between Rust regex and PCRE2:
+    // ASCII + Unicode literals/classes, \d/\w/\s restricted to ASCII via [0-9]/etc. or Unicode
+    // properties \p{Lu}/\p{Ll}/\p{sc=Han}, anchors \A, \z, (?m)^, (?m)$, and groups.
+    let atoms: List[
+        String,
+    ] = [
+        "a",
+        "b",
+        "c",
+        "x",
+        "A",
+        "0",
+        "_",
+        " ",
+        "é",
+        "ß",
+        "字",
+        "🐑",
+        "[a-c]",
+        "[^a-c\n]",
+        "[0-9]",
+        "[a-zA-Z0-9_]",
+        "[é-ü]",
+        "\\p{Lu}",
+        "\\p{Ll}",
+        "\\p{sc=Han}",
+        ".",
+        "\\A",
+        "\\z",
+        "(?:)",
+    ]
+    let choice = rng_below(
+        mut r,
+        if depth >= 3 {
+            3
+        } else {
+            7
+        },
+    )
+    if choice <= 2 {
+        return rng_pick(mut r, atoms)
+    }
+    if choice == 3 {
+        let inner = gen_common_alt(mut r, depth + 1)
+        return "(\(inner))"
+    }
+    if choice == 4 {
+        let inner = gen_common_alt(mut r, depth + 1)
+        return "(?:\(inner))"
+    }
+    if choice == 5 {
+        let flags: List[String] = ["i", "m", "s", "U", "-i", "ms"]
+        let f = rng_pick(mut r, flags)
+        let inner = gen_common_alt(mut r, depth + 1)
+        return "(?\(f):\(inner))"
+    }
+    // Multiline anchors have identical semantics in both engines.
+    let inner = gen_common_alt(mut r, depth + 1)
+    "(?m:^\(inner)|\(inner)$)"
+}
+
+fn gen_common_seq(mut r: LawRng, depth: u64) -> String {
+    let quants: List[String] = ["*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{0,2}", "{2,}"]
+    let len = 1 + rng_below(mut r, 3)
+    let mut out = string.new()
+    for _ in 0u64 .. len {
+        let atom = gen_common_atom(mut r, depth)
+        string.push(mut out, atom)
+        // PCRE refuses a repeated `\A` or `\z`.
+        if atom != "\\A" && atom != "\\z" && rng_below(mut r, 3) == 0 {
+            string.push(mut out, rng_pick(mut r, quants))
+        }
+    }
+    take out
+}
+
+fn gen_common_alt(mut r: LawRng, depth: u64) -> String {
+    let mut out = gen_common_seq(mut r, depth)
+    while rng_below(mut r, 3) == 0 {
+        string.push(mut out, "|")
+        string.push(mut out, gen_common_seq(mut r, depth))
+    }
+    take out
+}
+
+/// Cross-engine differential law: backtrack (PCRE) vs regex (DFA + PikeVM) on 250 PRNG patterns
+/// in the common regular subset, checking both match spans and all capture groups.
+@test
+fn differential_backtrack_against_pike() -> Result[(), String] {
+    let mut r = rng_new(0x42545650_00000003)
+    let mut checked: u64 = 0
+    for _ in 0u64 .. 280u64 {
+        let pat = gen_common_alt(mut r, 0)
+        let Ok(re) = new(pat) else {
+            continue
+        }
+        let Ok(
+            bt,
+        ) = backtrack.new(
+            pat,
+            backtrack.Options(syntax: backtrack.Pcre, ignore_case: false, newline: false),
+        ) else {
+            continue
+        }
+        checked += 1
+        let mut c_dfa = cache(re)
+        let mut c_pike = cache(re)
+        let mut g_dfa = groups(re)
+        let mut g_pike = groups(re)
+        let mut w_bt = backtrack.scratch(bt, 262144)
+        for h_idx in 0u64 .. 3u64 {
+            let hay = if h_idx == 0 {
+                string.from("")
+            } else if h_idx == 1 {
+                gen_utf8_haystack(mut r, 1, 24)
+            } else {
+                gen_utf8_haystack(mut r, 25, 72)
+            }
+            let data = string.as_bytes(hay)
+            // Check from 0 and from a valid mid-string scalar boundary.
+            let mut offsets: List[u64] = [0]
+            let mid = list.len(data) / 2
+            if mid > 0 && mid < list.len(data) && !inside_scalar(data, mid) {
+                list.push(mut offsets, mid)
+            }
+            for at in offsets {
+                let dfa_m = find(re, mut c_dfa, hay, at)
+                let pike_m = pike_captures_oracle(re, mut c_pike, data, at, mut g_pike)
+                let dfa_cap = captures(re, mut c_dfa, hay, at, mut g_dfa)
+                if dfa_m != pike_m || dfa_cap != (dfa_m != None) {
+                    return Error("dfa vs pike mismatch on \(pat) hay=\(hay) at=\(at)")
+                }
+                if dfa_cap && !groups_equal(re, g_dfa, g_pike) {
+                    return Error("dfa vs pike captures mismatch on \(pat) hay=\(hay) at=\(at)")
+                }
+                let bt_out = backtrack.find(bt, mut w_bt, data, at, 200000)
+                if bt_out == backtrack.StepLimit || bt_out == backtrack.MemoryLimit {
+                    continue
+                }
+                let bt_m = match bt_out {
+                    backtrack.Found(m) => Some(m),
+                    _ => None,
+                }
+                if bt_m != pike_m {
+                    return Error("backtrack vs pike mismatch on \(pat) hay=\(hay) at=\(at)")
+                }
+                if dfa_cap {
+                    for gi in 0u64 .. group_len(re) {
+                        if backtrack.group(w_bt, gi) != group(g_pike, gi) {
+                            return Error(
+                                "backtrack vs pike group \(gi) mismatch on \(pat) hay=\(hay) at=\(at)",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if checked < 180 {
+        return Error("too few common-subset patterns checked: \(checked)")
+    }
+    Ok(())
+}
+
+fn gen_posix_ere_atom(mut r: LawRng, depth: u64) -> String {
+    let atoms: List[
+        String,
+    ] = [
+        "a",
+        "b",
+        "c",
+        "x",
+        "A",
+        "0",
+        "_",
+        " ",
+        "é",
+        "ß",
+        "σ",
+        "字",
+        "🐑",
+        ".",
+        "[a-c]",
+        "[^a-c]",
+        "[[:alpha:]]",
+        "[[:digit:]]",
+        "[[:space:]]",
+        "\\w",
+        "\\W",
+        "\\s",
+        "\\S",
+        "^",
+        "$",
+        "\\b",
+        "\\B",
+        "\\<",
+        "\\>",
+        "\\`",
+        "\\'",
+    ]
+    let choice = rng_below(
+        mut r,
+        if depth >= 3 {
+            3
+        } else {
+            6
+        },
+    )
+    if choice <= 2 {
+        return rng_pick(mut r, atoms)
+    }
+    let inner = gen_posix_ere_alt(mut r, depth + 1)
+    "(\(inner))"
+}
+
+fn gen_posix_ere_seq(mut r: LawRng, depth: u64) -> String {
+    let quants: List[String] = ["*", "+", "?", "{0,2}", "{1,3}", "{2}", "{0,1}"]
+    let len = 1 + rng_below(mut r, 3)
+    let mut out = string.new()
+    for _ in 0u64 .. len {
+        let a = gen_posix_ere_atom(mut r, depth)
+        let is_assert = a == "^"
+            || a == "$"
+            || a == "\\b"
+            || a == "\\B"
+            || a == "\\<"
+            || a == "\\>"
+            || a == "\\`"
+            || a == "\\'"
+        string.push(mut out, a)
+        if !is_assert && rng_below(mut r, 2) == 0 {
+            string.push(mut out, rng_pick(mut r, quants))
+        }
+    }
+    take out
+}
+
+fn gen_posix_ere_alt(mut r: LawRng, depth: u64) -> String {
+    let mut out = gen_posix_ere_seq(mut r, depth)
+    while rng_below(mut r, 3) == 0 {
+        string.push(mut out, "|")
+        string.push(mut out, gen_posix_ere_seq(mut r, depth))
+    }
+    take out
+}
+
+fn verify_posix_invariants(
+    re: Regex,
+    pat: String,
+    hay: String,
+    bt: Option[backtrack.Regex],
+) -> Result[(), String] {
+    let data = string.as_bytes(hay)
+    let width = list.len(data)
+    let mut c_dfa = cache(re)
+    let mut c_tiny = cache_with_budget(re, 0)
+    let mut c_pike = cache(re)
+    let mut g_dfa = groups(re)
+    let mut g_pike = groups(re)
+
+    let got_dfa = find(re, mut c_dfa, hay, 0)
+    let got_tiny = find(re, mut c_tiny, hay, 0)
+    let got_pike = pike_captures_oracle(re, mut c_pike, data, 0, mut g_pike)
+    let cap_ok = captures(re, mut c_dfa, hay, 0, mut g_dfa)
+
+    if got_dfa != got_pike {
+        return Error("POSIX DFA vs Pike mismatch on \(pat) hay=\(hay)")
+    }
+    if got_tiny != got_pike {
+        return Error("POSIX tiny-cache DFA vs Pike mismatch on \(pat) hay=\(hay)")
+    }
+    if cap_ok != (got_pike != None) {
+        return Error("POSIX captures bool mismatch on \(pat) hay=\(hay)")
+    }
+    if cap_ok && !groups_equal(re, g_dfa, g_pike) {
+        return Error("POSIX DFA vs Pike captures mismatch on \(pat) hay=\(hay)")
+    }
+
+    if let Some(bt_re) = bt {
+        let mut w_bt = backtrack.scratch(bt_re, 262144)
+        let bt_out = backtrack.find(bt_re, mut w_bt, data, 0, 200000)
+        if bt_out != backtrack.StepLimit && bt_out != backtrack.MemoryLimit {
+            let bt_m = match bt_out {
+                backtrack.Found(m) => Some(m),
+                _ => None,
+            }
+            if bt_m != got_pike {
+                return Error("POSIX backtrack vs Pike mismatch on \(pat) hay=\(hay)")
+            }
+        }
+    }
+
+    // Leftmost-longest structural invariants:
+    // 1. Valid UTF-8 scalar boundaries on match and all submatches.
+    // 2. No anchored match exists at any earlier scalar boundary < m.start.
+    // 3. Anchored match starting at m.start ends at exactly m.end (no longer match exists).
+    let pure = strip_prefilter(re)
+    if let Some(m) = got_pike {
+        if m.start > m.end || m.end > width {
+            return Error("POSIX invalid match span on \(pat)")
+        }
+        if !is_valid_utf8_boundary(data, m.start) || !is_valid_utf8_boundary(data, m.end) {
+            return Error("POSIX match splits UTF-8 scalar on \(pat) hay=\(hay)")
+        }
+        if group(g_pike, 0) != Some(m) {
+            return Error("POSIX group(0) != match on \(pat)")
+        }
+        for gi in 1u64 .. group_len(re) {
+            if let Some(gm) = group(g_pike, gi) {
+                if gm.start > gm.end || gm.start < m.start || gm.end > m.end {
+                    return Error("POSIX submatch \(gi) outside match on \(pat)")
+                }
+                if !is_valid_utf8_boundary(data, gm.start)
+                    || !is_valid_utf8_boundary(data, gm.end) {
+                    return Error("POSIX submatch \(gi) splits UTF-8 scalar on \(pat)")
+                }
+            }
+        }
+        // No match starts strictly before m.start.
+        let mut pos: u64 = 0
+        while pos < m.start {
+            if pike_search(pure, mut c_pike, data, pos, width, pure.anchored, 1) != None {
+                return Error(
+                    "POSIX not leftmost on \(pat) hay=\(hay): earlier start \(pos) < \(m.start)",
+                )
+            }
+            pos = next_boundary(data, pos)
+        }
+        // Anchored search at m.start must match exactly m.end.
+        let anc = pike_search(pure, mut c_pike, data, m.start, width, pure.anchored, 1)
+        if anc != Some(m) {
+            return Error("POSIX not longest at start on \(pat) hay=\(hay)")
+        }
+    } else {
+        // When NotFound, no anchored match may exist at any scalar boundary.
+        let mut pos: u64 = 0
+        loop {
+            if pike_search(pure, mut c_pike, data, pos, width, pure.anchored, 1) != None {
+                return Error("POSIX missed match at \(pos) on \(pat) hay=\(hay)")
+            }
+            if pos == width {
+                break
+            }
+            pos = next_boundary(data, pos)
+        }
+    }
+
+    // Cursor & walk progress/non-overlap/termination check under step bound.
+    let c_iter = cache(re)
+    let c_walk = cache(re)
+    let iter_run = bound steps 500000 {
+        let mut ci = take c_iter
+        let mut cw = take c_walk
+        let mut k1 = cursor(0)
+        let mut k2 = walking(0)
+        let mut prev_end: u64 = 0
+        let mut prev_empty = false
+        let mut ok = true
+        loop {
+            let m1 = next(re, mut ci, hay, mut k1)
+            let m2 = next(re, mut cw, hay, mut k2)
+            if m1 != m2 {
+                ok = false
+                break
+            }
+            let Some(m) = m1 else {
+                break
+            }
+            if m.start > m.end
+                || m.end > width
+                || m.start < prev_end
+                || (prev_empty && m.start == prev_end)
+                || !is_valid_utf8_boundary(data, m.start)
+                || !is_valid_utf8_boundary(data, m.end) {
+                ok = false
+                break
+            }
+            prev_end = m.end
+            prev_empty = m.start == m.end
+        }
+        ok
+    }
+    match iter_run {
+        Ok(true) => Ok(()),
+        Ok(false) => Error("POSIX cursor/walk mismatch or invalid span on \(pat) hay=\(hay)"),
+        Error(_) => Error("POSIX cursor/walk exceeded step bound on \(pat) hay=\(hay)"),
+    }
+}
+
+/// POSIX leftmost-longest matches and submatches: nested nullable repetitions,
+/// overlapping alternations, anchors, UTF-8 boundaries, byte-mode.
+@test
+fn differential_posix_longest_and_submatches() -> Result[(), String] {
+    let mut r = rng_new(0x504F5349_58000004)
+
+    // Explicit tricky POSIX nested-nullable & leftmost-longest patterns.
+    let explicit_ere: List[
+        String,
+    ] = [
+        "(a*)*",
+        "(a?|b*)+",
+        "(a*|b*)*",
+        "((a|ab)*)+",
+        "(a|ab)(b|bc)",
+        "(a|ab|abc)(c|bc|)",
+        "((a*)*){0,3}",
+        "(a*|aa)*",
+        "^(a*|b*)$",
+        "(é*|éÉ)+",
+        "([a-c]*|ab)+",
+        "\\b(a|ab|abc)\\b",
+        "\\<(a*|ab)\\>",
+        "(a|b|ab|ba)*",
+        "((a?)*|(b?)*)+",
+    ]
+    let explicit_hays: List[String] = ["", "a", "ab", "abc", "aaabbb", "éÉé", "a\nab\nbc", "字🐑a"]
+    for pat in explicit_ere {
+        let opts = Options(syntax: Extended, longest: true, ignore_case: false, newline: false)
+        let re = result.unwrap(new_with(pat, opts))
+        let bt = Some(result
+            .unwrap(backtrack.new(
+            pat,
+            backtrack.Options(syntax: backtrack.Extended, ignore_case: false, newline: false),
+        )))
+        for hay in explicit_hays {
+            verify_posix_invariants(re, pat, hay, bt)?
+        }
+    }
+
+    // Randomized ERE & BRE patterns (200).
+    let mut checked: u64 = 0
+    for i in 0u64 .. 200u64 {
+        let pat = gen_posix_ere_alt(mut r, 0)
+        let fold = rng_below(mut r, 3) == 0
+        let nl = rng_below(mut r, 3) == 0
+        let syn = if i < 160 {
+            Extended
+        } else {
+            Basic
+        }
+        let bt_syn = if syn == Extended {
+            backtrack.Extended
+        } else {
+            backtrack.Basic
+        }
+        let opts = Options(syntax: syn, longest: true, ignore_case: fold, newline: nl)
+        let Ok(re) = new_with(pat, opts) else {
+            continue
+        }
+        let bt_opt = match backtrack.new(
+            pat,
+            backtrack.Options(syntax: bt_syn, ignore_case: fold, newline: nl),
+        ) {
+            Ok(b) => Some(b),
+            Error(_) => None,
+        }
+        checked += 1
+        let hay = gen_utf8_haystack(mut r, 0, 28)
+        verify_posix_invariants(re, pat, hay, bt_opt)?
+    }
+    if checked < 140 {
+        return Error("too few POSIX patterns checked: \(checked)")
+    }
+
+    // Byte-mode POSIX (Utf8, Ascii, Latin1) including stray bytes: DFA vs backtrack spans.
+    let charsets: List[Charset] = [Utf8, Ascii, Latin1]
+    for _ in 0u64 .. 80u64 {
+        let cs = charsets[rng_below(mut r, 3)]
+        let syn = if rng_below(mut r, 2) == 0 {
+            Extended
+        } else {
+            Basic
+        }
+        let bt_syn = if syn == Extended {
+            backtrack.Extended
+        } else {
+            backtrack.Basic
+        }
+        let fold = rng_below(mut r, 2) == 0
+        let nl = rng_below(mut r, 2) == 0
+        let pat_bytes = if rng_below(mut r, 3) == 0 {
+            gen_raw_haystack(mut r, 1, 14)
+        } else {
+            clone(string.as_bytes(gen_posix_ere_alt(mut r, 1)))
+        }
+        let opts = Options(syntax: syn, longest: true, ignore_case: fold, newline: nl)
+        let Ok(bre) = new_bytes(pat_bytes, opts, cs) else {
+            continue
+        }
+        let mut c_dfa = byte_cache(bre)
+        let hay = gen_raw_haystack(mut r, 0, 32)
+        let got_dfa = byte_find(bre, mut c_dfa, hay, 0)
+        // For byte patterns without empty-match continuation splitting, compare with backtrack.
+        if let Ok(
+            bt_bre,
+        ) = backtrack.new_bytes(
+            pat_bytes,
+            backtrack.Options(syntax: bt_syn, ignore_case: fold, newline: nl),
+            cs,
+        ) {
+            let mut bw = backtrack.byte_scratch(bt_bre, 131072)
+            let bt_out = backtrack.byte_find(bt_bre, mut bw, hay, 0, 100000)
+            if bt_out != backtrack.StepLimit && bt_out != backtrack.MemoryLimit {
+                let bt_m = match bt_out {
+                    backtrack.Found(m) => Some(m),
+                    _ => None,
+                }
+                if bt_m != got_dfa {
+                    return Error(string.from("POSIX byte-mode DFA vs backtrack mismatch"))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn gen_rust_atom(mut r: LawRng, depth: u64, mut named: u64) -> String {
+    let atoms: List[
+        String,
+    ] = [
+        "a",
+        "b",
+        "c",
+        "x",
+        "é",
+        "ß",
+        "k",
+        "σ",
+        "字",
+        "🐑",
+        " ",
+        ".",
+        "\\d",
+        "\\s",
+        "\\w",
+        "\\D",
+        "\\W",
+        "\\S",
+        "\\p{Lu}",
+        "\\p{Ll}",
+        "\\p{Han}",
+        "\\p{Greek}",
+        "\\p{L}",
+        "\\P{L}",
+        "[a-c]",
+        "[^a-c]",
+        "[é-ü]",
+        "[\\w&&[^\\d]]",
+        "[\\p{Greek}a]",
+        "[[:alpha:]]",
+        "\\x{3C3}",
+        "(?:)",
+        "^",
+        "$",
+        "\\A",
+        "\\z",
+        "\\b",
+        "\\B",
+        "\\b{start}",
+        "\\b{end}",
+        "(?-u:\\b)",
+        "(?-u:\\B)",
+        "\\b{start-half}",
+        "\\b{end-half}",
+        "(?-u:\\b{start-half})",
+        "(?-u:\\b{end-half})",
+    ]
+    let choice = rng_below(
+        mut r,
+        if depth >= 3 {
+            3
+        } else {
+            7
+        },
+    )
+    if choice <= 2 {
+        return rng_pick(mut r, atoms)
+    }
+    if choice == 3 {
+        let inner = gen_rust_alt(mut r, depth + 1, mut named)
+        return "(\(inner))"
+    }
+    if choice == 4 {
+        let inner = gen_rust_alt(mut r, depth + 1, mut named)
+        return "(?:\(inner))"
+    }
+    if choice == 5 {
+        named += 1
+        let gname = if named == 1 {
+            string.from("name")
+        } else {
+            "n\(named)"
+        }
+        let inner = gen_rust_alt(mut r, depth + 1, mut named)
+        return "(?<\(gname)>\(inner))"
+    }
+    let flags: List[String] = ["i", "m", "s", "U", "R", "im", "mR", "i-u", "x"]
+    let f = rng_pick(mut r, flags)
+    let inner = gen_rust_alt(mut r, depth + 1, mut named)
+    "(?\(f):\(inner))"
+}
+
+fn gen_rust_seq(mut r: LawRng, depth: u64, mut named: u64) -> String {
+    let quants: List[
+        String,
+    ] = ["*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{0,2}", "{2,}", "{1,2}?"]
+    let len = 1 + rng_below(mut r, 4)
+    let mut out = string.new()
+    for _ in 0u64 .. len {
+        string.push(mut out, gen_rust_atom(mut r, depth, mut named))
+        if rng_below(mut r, 3) == 0 {
+            string.push(mut out, rng_pick(mut r, quants))
+        }
+    }
+    take out
+}
+
+fn gen_rust_alt(mut r: LawRng, depth: u64, mut named: u64) -> String {
+    let mut out = gen_rust_seq(mut r, depth, mut named)
+    while rng_below(mut r, 4) == 0 {
+        string.push(mut out, "|")
+        string.push(mut out, gen_rust_seq(mut r, depth, mut named))
+    }
+    take out
+}
+
+fn manual_replace(
+    re: Regex,
+    hay: String,
+    matches: List[Match],
+    all_groups: List[List[Option[Match]]],
+    template_kind: u64,
+) -> String {
+    let mut out = string.new()
+    let mut at: u64 = 0
+    for idx in 0u64 .. list.len(matches) {
+        let m = matches[idx]
+        if at < m.start {
+            string.push(mut out, string.slice(hay, at, m.start))
+        }
+        if template_kind == 0 {
+            // "[$0]"
+            string.push(mut out, "[")
+            string.push(mut out, string.slice(hay, m.start, m.end))
+            string.push(mut out, "]")
+        } else if template_kind == 1 {
+            // "<$1>$$"
+            string.push(mut out, "<")
+            if group_len(re) > 1 {
+                if let Some(g1) = all_groups[idx][1] {
+                    string.push(mut out, string.slice(hay, g1.start, g1.end))
+                }
+            }
+            string.push(mut out, ">$")
+        } else {
+            // "${name}|"
+            if let Some(ni) = group_index(re, "name") {
+                if let Some(gn) = all_groups[idx][ni] {
+                    string.push(mut out, string.slice(hay, gn.start, gn.end))
+                }
+            }
+            string.push(mut out, "|")
+        }
+        at = m.end
+    }
+    if at < string.byte_len(hay) {
+        string.push(mut out, string.slice(hay, at, string.byte_len(hay)))
+    }
+    take out
+}
+
+/// Randomized cross-engine differential oracle across 300 PRNG patterns and mixed ASCII,
+/// UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
+/// default DFA+prefilter, tiny-cache DFA, pure PikeVM (no prefilter), walk cursor,
+/// find_iter progress/non-overlap, captures, count, split, replace, and find_bytes.
+@test
+fn differential_engines_and_iteration() -> Result[(), String] {
+    let mut r = rng_new(0x44494646_00000006)
+    let mut compiled: u64 = 0
+    for idx in 0u64 .. 340u64 {
+        let mut named: u64 = 0
+        let pat = gen_rust_alt(mut r, 0, mut named)
+        let Ok(re) = new(pat) else {
+            continue
+        }
+        compiled += 1
+        let mut c_dfa = cache(re)
+        let mut c_tiny = cache_with_budget(re, 0)
+        let mut c_pike = cache(re)
+        let mut c_walk = cache(re)
+        let mut g_dfa = groups(re)
+        let mut g_pike = groups(re)
+
+        // Two haystacks per pattern: a compact edge/UTF-8 one, and (every 3rd) a long one
+        // (>140 bytes) to exercise SIMD prefilters, Teddy, DFA acceleration, and cache clears.
+        let hays: List[String] = if idx % 3 == 0 {
+            [gen_utf8_haystack(mut r, 0, 24), gen_utf8_haystack(mut r, 140, 190)]
+        } else {
+            [gen_utf8_haystack(mut r, 0, 36)]
+        }
+        for hay in hays {
+            let data = string.as_bytes(hay)
+            let width = list.len(data)
+            let m_dfa = find(re, mut c_dfa, hay, 0)
+            let m_tiny = find(re, mut c_tiny, hay, 0)
+            let m_pike = pike_captures_oracle(re, mut c_pike, data, 0, mut g_pike)
+            let im = is_match(re, mut c_dfa, hay, 0)
+            let cap = captures(re, mut c_dfa, hay, 0, mut g_dfa)
+            if m_dfa != m_pike
+                || m_tiny != m_pike
+                || im != (m_pike != None)
+                || cap != (m_pike != None) {
+                return Error("cross-engine find mismatch on \(pat) hay=\(hay)")
+            }
+            if cap && !groups_equal(re, g_dfa, g_pike) {
+                return Error("cross-engine captures mismatch on \(pat) hay=\(hay)")
+            }
+
+            // Full find_iter (next / next_captures) vs pure PikeVM iteration vs walk cursor.
+            let mut k_dfa = cursor(0)
+            let mut k_walk = walking(0)
+            let mut at: u64 = 0
+            let mut after = false
+            let mut prev_end: u64 = 0
+            let mut prev_empty = false
+            let mut matches: List[Match] = list.new()
+            let mut all_groups: List[List[Option[Match]]] = list.new()
+            loop {
+                let mut want = pike_captures_oracle(re, mut c_pike, data, at, mut g_pike)
+                if after && want == Some(Match(start: at, end: at)) {
+                    want = match string.next_scalar(hay, at) {
+                        Some(
+                            (_, beyond),
+                        ) => pike_captures_oracle(re, mut c_pike, data, beyond, mut g_pike),
+                        None => None,
+                    }
+                }
+                let got_cap = next_captures(re, mut c_dfa, hay, mut k_dfa, mut g_dfa)
+                let got_walk = next(re, mut c_walk, hay, mut k_walk)
+                if got_walk != want || got_cap != (want != None) {
+                    return Error("cross-engine iter/walk mismatch on \(pat) hay=\(hay) at=\(at)")
+                }
+                let Some(m) = want else {
+                    break
+                }
+                if group(g_dfa, 0) != Some(m) || !groups_equal(re, g_dfa, g_pike) {
+                    return Error(
+                        "cross-engine iter captures mismatch on \(pat) hay=\(hay) at=\(at)",
+                    )
+                }
+                if m.start > m.end
+                    || m.end > width
+                    || m.start < prev_end
+                    || (prev_empty && m.start == prev_end)
+                    || !is_valid_utf8_boundary(data, m.start)
+                    || !is_valid_utf8_boundary(data, m.end) {
+                    return Error("cross-engine iter progress/boundary violation on \(pat)")
+                }
+                list.push(mut matches, m)
+                let mut row: List[Option[Match]] = list.new()
+                for gi in 0u64 .. group_len(re) {
+                    list.push(mut row, group(g_pike, gi))
+                }
+                list.push(mut all_groups, take row)
+                prev_end = m.end
+                prev_empty = m.start == m.end
+                at = m.end
+                after = true
+            }
+
+            // count must equal number of matches yielded by next.
+            if count(re, mut c_dfa, hay) != list.len(matches) {
+                return Error("cross-engine count mismatch on \(pat) hay=\(hay)")
+            }
+
+            // split must produce len(matches) + 1 pieces and reconstruct hay losslessly.
+            let pieces = split(re, mut c_dfa, hay)
+            if list.len(pieces) != list.len(matches) + 1 {
+                return Error("cross-engine split len mismatch on \(pat) hay=\(hay)")
+            }
+            let mut rebuilt = string.new()
+            for pi in 0u64 .. list.len(matches) {
+                string.push(mut rebuilt, pieces[pi])
+                string.push(mut rebuilt, string.slice(hay, matches[pi].start, matches[pi].end))
+            }
+            string.push(mut rebuilt, pieces[list.len(matches)])
+            if rebuilt != hay {
+                return Error("cross-engine split round-trip mismatch on \(pat) hay=\(hay)")
+            }
+
+            // replace must agree with manual capture expansion across multiple templates.
+            let tk = idx % 3
+            let tmpl = if tk == 0 {
+                string.from("[$0]")
+            } else if tk == 1 {
+                string.from("<$1>$$")
+            } else {
+                string.from("${name}|")
+            }
+            let got_rep = replace(re, mut c_dfa, hay, tmpl)
+            let want_rep = manual_replace(re, hay, matches, all_groups, tk)
+            if got_rep != want_rep {
+                return Error("cross-engine replace mismatch on \(pat) tmpl=\(tmpl) hay=\(hay)")
+            }
+            // Literal (no '$') replacement path.
+            let got_lit = replace(re, mut c_dfa, hay, "#")
+            let mut want_lit = string.new()
+            for pi in 0u64 .. list.len(matches) {
+                string.push(mut want_lit, pieces[pi])
+                string.push(mut want_lit, "#")
+            }
+            string.push(mut want_lit, pieces[list.len(matches)])
+            if got_lit != want_lit {
+                return Error("cross-engine literal replace mismatch on \(pat) hay=\(hay)")
+            }
+        }
+
+        // Also exercise find_bytes on raw bytes with invalid UTF-8 sequences (every 2nd pattern).
+        if idx % 2 == 0 {
+            let raw = gen_raw_haystack(mut r, 0, 48)
+            let fb_dfa = find_bytes(re, mut c_dfa, raw, 0)
+            let fb_tiny = find_bytes(re, mut c_tiny, raw, 0)
+            if fb_dfa != fb_tiny {
+                return Error("find_bytes DFA vs tiny-cache mismatch on \(pat)")
+            }
+            if let Some(m) = fb_dfa {
+                if m.start > m.end || m.end > list.len(raw) {
+                    return Error("find_bytes invalid span on \(pat)")
+                }
+            }
+        }
+    }
+    if compiled < 200 {
+        return Error("too few cross-engine patterns compiled: \(compiled)")
+    }
+    Ok(())
+}
