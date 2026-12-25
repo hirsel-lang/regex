@@ -675,12 +675,9 @@ fn regex_start_anchored() -> bool {
 // A string of n binary digits with no period the DFA could settle into.
 fn binary_noise(n: u64) -> String {
     let mut out = string.with_capacity(n)
-    let mut x: u64 = 0x2545F4914F6CDD1D
+    let mut rng = std.rand.new(0x2545F4914F6CDD1D, 1)
     for _ in 0u64 .. n {
-        x = x ^ (x << 13)
-        x = x ^ (x >> 7)
-        x = x ^ (x << 17)
-        if (x & 1) == 0 {
+        if (std.rand.next(mut rng) & 1) == 0 {
             string.push(mut out, "0")
         } else {
             string.push(mut out, "1")

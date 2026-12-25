@@ -18,23 +18,13 @@ pub type Report {
 
 const KEPT_FAILURES: u64 = 40
 
-fn hex_value(b: u8) -> u8 {
-    if b >= b'a' {
-        b - b'a' + 10
-    } else if b >= b'A' {
-        b - b'A' + 10
-    } else {
-        b - b'0'
-    }
-}
-
 fn decoded(field: String) -> Bytes {
     let b = string.as_bytes(field)
     let mut out: Bytes = list.new()
     let mut at: u64 = 0
     while at < list.len(b) {
         if b[at] == b'%' {
-            list.push(mut out, 16 * hex_value(b[at + 1]) + hex_value(b[at + 2]))
+            list.push(mut out, 16 * std.hex.digit(b[at + 1]) + std.hex.digit(b[at + 2]))
             at += 3
         } else {
             list.push(mut out, b[at])
@@ -520,11 +510,6 @@ fn check_byte_row(line: String, mut report: Report) {
     }
 }
 
-fn hex(b: u64) -> String {
-    let digits = "0123456789abcdef"
-    "\(string.slice(digits, b / 16, b / 16 + 1))\(string.slice(digits, b % 16, b % 16 + 1))"
-}
-
 fn matched_bytes(
     re: Option[regex.ByteRegex],
     mut c: Option[regex.Cache],
@@ -547,9 +532,10 @@ fn matched_bytes(
             if string.byte_len(out) != 0 {
                 string.push(mut out, ",")
             }
-            string.push(mut out, hex(from))
+            std.string.push_uint(mut out, from, 16, 2, '0')
             if from + 1 != at {
-                string.push(mut out, "-\(hex(at - 1))")
+                string.push(mut out, "-")
+                std.string.push_uint(mut out, at - 1, 16, 2, '0')
             }
             first = None
         }

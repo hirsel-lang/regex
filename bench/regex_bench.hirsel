@@ -88,21 +88,8 @@ fn error_first() -> String {
     take s
 }
 
-fn sort(mut xs: List[u64]) {
-    let n = list.len(xs)
-    for i in 1u64 .. n {
-        let mut j = i
-        while j > 0 && xs[j - 1] > xs[j] {
-            let t = xs[j]
-            xs[j] = xs[j - 1]
-            xs[j - 1] = t
-            j -= 1
-        }
-    }
-}
-
 fn median(mut xs: List[u64]) -> u64 {
-    sort(mut xs)
+    list.sort_ordered(mut xs)
     xs[list.len(xs) / 2]
 }
 

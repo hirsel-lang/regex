@@ -17,15 +17,6 @@ type Search {
     groups: regex.Groups,
 }
 
-fn hex_value(b: u8) -> Option[u32] {
-    match b {
-        b'0' ..= b'9' => Some(int.widen(b - b'0')),
-        b'a' ..= b'f' => Some(int.widen(b - b'a' + 10)),
-        b'A' ..= b'F' => Some(int.widen(b - b'A' + 10)),
-        _ => None,
-    }
-}
-
 /// The value of a C-quoted line, or None when it is malformed or holds a raw byte.
 fn unquote(line: String) -> Option[String] {
     let b = string.as_bytes(line)
@@ -56,7 +47,9 @@ fn unquote(line: String) -> Option[String] {
                 if at + 2 > n - 1 {
                     return None
                 }
-                let value = hex_value(b[at])? * 16 + hex_value(b[at + 1])?
+                let hi: u32 = int.widen(int.ascii_digit(b[at], 16)?)
+                let lo: u32 = int.widen(int.ascii_digit(b[at + 1], 16)?)
+                let value = hi * 16 + lo
                 if value > 127 {
                     return None
                 }

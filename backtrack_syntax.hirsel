@@ -853,27 +853,16 @@ fn line_break(mut r: Reader, start: u64) -> Result[(), Error] {
     Ok(())
 }
 
-fn hex_digit(c: u8) -> Option[u64] {
-    if int.is_ascii_digit(c) {
-        return Some(int.widen(c - b'0'))
-    }
-    let lower = c | 32
-    if lower >= b'a' && lower <= b'f' {
-        Some(int.widen(lower - b'a') + 10)
-    } else {
-        None
-    }
-}
-
 // Digits of `base` between braces, which blanks may pad.
 fn braced_number(s: String, mut r: Reader, start: u64, base: u64) -> Result[u64, Error] {
     let from = blanks(s, r.p.at)
     let mut at = from
     let mut n: u64 = 0
     while at < r.p.width {
-        let Some(digit) = hex_digit(regex.byte(s, at)) else {
+        let Some(digit) = int.ascii_digit(regex.byte(s, at), 16) else {
             break
         }
+        let digit: u64 = int.widen(digit)
         if digit >= base {
             break
         }
@@ -961,10 +950,10 @@ fn named_scalar(s: String, mut r: Reader, start: u64) -> Result[u64, Error] {
             }
             let mut n: u64 = 0
             while r.p.at < end + 2 && r.p.at < r.p.width {
-                let Some(digit) = hex_digit(regex.byte(s, r.p.at)) else {
+                let Some(digit) = int.ascii_digit(regex.byte(s, r.p.at), 16) else {
                     break
                 }
-                n = 16 * n + digit
+                n = 16 * n + int.widen(digit)
                 r.p.at += 1
             }
             if r.p.at == end {

@@ -22,21 +22,13 @@ const STEPS: u64 = regex.backtrack.DEFAULT_STEPS
 // Said before the first 15 groups when a pattern has more.
 const MANY: String = "Matched, but too many substrings"
 
-fn hex_value(b: u8) -> u8 {
-    if b >= b'a' {
-        b - b'a' + 10
-    } else {
-        b - b'0'
-    }
-}
-
 fn decoded(line: String, end: u64) -> Bytes {
     let b = string.as_bytes(line)
     let mut out: Bytes = list.new()
     let mut at: u64 = 0
     while at < end {
         if b[at] == b'\\' {
-            list.push(mut out, 16 * hex_value(b[at + 2]) + hex_value(b[at + 3]))
+            list.push(mut out, 16 * std.hex.digit(b[at + 2]) + std.hex.digit(b[at + 3]))
             at += 4
         } else {
             list.push(mut out, b[at])
@@ -47,22 +39,8 @@ fn decoded(line: String, end: u64) -> Bytes {
 }
 
 fn push_hex(mut out: String, value: u32) {
-    let digits = string.as_bytes("0123456789abcdef")
-    let mut shift: u32 = 4
-    while shift < 28 && value >> (shift + 4) != 0 {
-        shift += 4
-    }
     string.push(mut out, "\\x{")
-    loop {
-        string.push_char(
-            mut out,
-            option.unwrap(char.from_u32(int.widen(digits[int.widen((value >> shift) & 15)]))),
-        )
-        if shift == 0 {
-            break
-        }
-        shift -= 4
-    }
+    std.string.push_uint(mut out, int.widen(value), 16, 2, '0')
     string.push(mut out, "}")
 }
 
