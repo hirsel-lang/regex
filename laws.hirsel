@@ -2182,30 +2182,7 @@ fn make_teddy_needles(width: u64, count: u64) -> List[Bytes] {
 }
 
 fn pike_no_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match] {
-    let no_pref = Regex(
-        owner: re.owner,
-        forward: clone(re.forward),
-        reverse: clone(re.reverse),
-        edges: clone(re.edges),
-        class_map: clone(re.class_map),
-        names: clone(re.names),
-        name_text: clone(re.name_text),
-        prefilter: list.new(),
-        pref_plan: no_prefilter(),
-        pref_reverse_start: re.pref_reverse_start,
-        charge: re.charge,
-        group_count: re.group_count,
-        capture_offsets: re.capture_offsets,
-        class_count: re.class_count,
-        start: re.start,
-        anchored: re.anchored,
-        reverse_start: re.reverse_start,
-        anchored_start: re.anchored_start,
-        can_empty: re.can_empty,
-        look_mask: re.look_mask,
-        longest: re.longest,
-        anywhere: re.anywhere,
-    )
+    let no_pref = strip_prefilter(re)
     pike_search(no_pref, mut c, data, at, list.len(data), no_pref.start, 1)
 }
 

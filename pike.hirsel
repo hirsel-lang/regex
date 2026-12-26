@@ -243,7 +243,11 @@ fn closure(
             let left: u64 = int.widen(inst.a)
             let right: u64 = int.widen(inst.b)
             let third: u64 = int.widen(inst.c)
-            if inst.op == ByteOp || inst.op == SparseOp || inst.op == MatchOp {
+            let ready = match inst.op {
+                ByteOp | SparseOp | MatchOp => true,
+                _ => false,
+            }
+            if ready {
                 // Keep consuming and match states first in priority order.
                 // The remaining dense entries deduplicate epsilon paths.
                 let position = into.ready

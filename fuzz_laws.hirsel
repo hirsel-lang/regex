@@ -50,7 +50,6 @@ fn strip_prefilter(re: Regex) -> Regex {
         anchored_start: re.anchored_start,
         can_empty: re.can_empty,
         look_mask: re.look_mask,
-        quit_non_ascii: re.quit_non_ascii,
         longest: re.longest,
         anywhere: re.anywhere,
     )
