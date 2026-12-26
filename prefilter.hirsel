@@ -1334,6 +1334,24 @@ fn teddy_confirm_w3(data: Bytes, table: Bytes, literals: u64, pos: u64) -> bool 
 }
 
 fn teddy_confirm_w4(data: Bytes, table: Bytes, literals: u64, pos: u64) -> bool {
+    let want: u32 = list.word_le(data, pos)
+    // At most four vector compares cover a small table of four-byte
+    // prefixes. Overlap the last block so every lane is a real prefix.
+    if literals >= 8 && literals <= 32 {
+        let needle: Simd[u32, 8] = simd.splat(want)
+        let first: Simd[u8, 32] = list.lanes(table, 128)
+        let last: Simd[u8, 32] = list.lanes(table, list.len(table) - 32)
+        let mut hits = simd.eq(simd.cast(first), needle) | simd.eq(simd.cast(last), needle)
+        if literals > 16 {
+            let second: Simd[u8, 32] = list.lanes(table, 160)
+            hits = hits | simd.eq(simd.cast(second), needle)
+            if literals > 24 {
+                let third: Simd[u8, 32] = list.lanes(table, 192)
+                hits = hits | simd.eq(simd.cast(third), needle)
+            }
+        }
+        return simd.bitmask(hits) != 0
+    }
     let mut buckets = teddy_bucket_at(table, 0, data[pos])
         & teddy_bucket_at(table, 1, data[pos + 1])
         & teddy_bucket_at(table, 2, data[pos + 2])
@@ -1341,7 +1359,6 @@ fn teddy_confirm_w4(data: Bytes, table: Bytes, literals: u64, pos: u64) -> bool 
     if buckets == 0 {
         return false
     }
-    let want: u32 = list.word_le(data, pos)
     while buckets != 0 {
         let mut i: u64 = int.widen(int.trailing_zeros(buckets))
         while i < literals {

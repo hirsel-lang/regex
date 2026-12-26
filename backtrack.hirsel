@@ -679,14 +679,19 @@ fn next_begin(p: Program, data: Bytes, from: u64, limit: u64, mut held: Held) ->
                 }
             }
             if start.echo {
-                // The copy of the group begins as the group does.
+                // The group ends at the fence. Its entire suffix must fit
+                // after the gap, and the first two bytes must agree if present.
                 let bar = held.bar - 1
                 let twin = bar + start.gap
                 if twin >= width {
                     return None
                 }
+                at = std.order.max(at, int.saturating_sub(bar, width - twin))
                 let first = data[twin]
-                while at < bar && data[at] != first {
+                while at < bar {
+                    if data[at] == first && (at + 1 == bar || data[at + 1] == data[twin + 1]) {
+                        break
+                    }
                     at += 1
                 }
                 if at == bar {

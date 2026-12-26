@@ -2205,8 +2205,15 @@ fn c5_teddy_widths_and_alignments_differential() -> Result[(), String] {
         (3, 32, false),
         (4, 6, true),
         (4, 8, false),
+        (4, 9, false),
+        (4, 15, false),
+        (4, 16, false),
+        (4, 17, false),
         (4, 20, false),
+        (4, 24, false),
+        (4, 31, false),
         (4, 32, false),
+        (4, 33, false),
         (5, 6, true),
         (6, 6, true),
         (8, 6, true),
@@ -2577,6 +2584,37 @@ fn word_context_dfa_differential() -> Result[(), String] {
             }
             if dfa_fallbacks(hot) != 0 {
                 return Error("valid UTF-8 left the DFA for \(pattern)")
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn cached_terminal_edges() -> Result[(), String] {
+    for pattern in ["ab|abc|abcd", "a+z|a", "foo|bar|quux", "a\\b|b+", "[éa]+", "x*"] {
+        for longest in [false, true] {
+            let re = result.unwrap(new_with(pattern, matching(longest)))
+            let pure = strip_prefilter(re)
+            let mut c = cache(re)
+            let mut oracle = cache(pure)
+            for block in ["abcdaba", "aéébb", "fooquuxbar", "aaaaa!", "xx🙂x"] {
+                let mut text = string.new()
+                string.push_repeat(mut text, block, 8)
+                let data = string.as_bytes(text)
+                let width = list.len(data)
+                for at in 0u64 .. width + 1 {
+                    if at < width && continues(data, at) {
+                        continue
+                    }
+                    let want = pike_search(pure, mut oracle, data, at, width, pure.start, 1)
+                    if find(re, mut c, text, at) != want || find(re, mut c, text, at) != want {
+                        return Error("cached match for \(pattern) on \(block) at \(at)")
+                    }
+                }
+                if count(re, mut c, text) != walk_matches(pure, mut oracle, text) {
+                    return Error("cached count for \(pattern) on \(block)")
+                }
             }
         }
     }

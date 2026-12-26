@@ -2,6 +2,57 @@ fn backtracker(pattern: String, syntax: backtrack.Syntax, ignore_case: bool) -> 
     result.unwrap(backtrack.new(pattern, backtrack.Options(syntax, ignore_case, newline: false)))
 }
 
+@test
+fn backreference_run_suffixes() -> Result[(), String] {
+    for gap in [":", " -> ", "字"] {
+        let re = backtracker("([a-zéê]+)\(gap)\\1", backtrack.Pcre, false)
+        let mut w = backtrack.scratch(re, 65536)
+        for lhs in ["a", "ab", "aaa", "abac", "é", "aê", "éé", "êéa"] {
+            let bar = string.byte_len(lhs)
+            let twin = bar + string.byte_len(gap)
+            for rhs in [
+                "",
+                "a",
+                "b",
+                "ab",
+                "aa",
+                "abax",
+                "abac",
+                "ac",
+                "é",
+                "ê",
+                "êa",
+                "éa",
+                "éé",
+            ] {
+                let text = "\(lhs)\(gap)\(rhs)"
+                let data = string.as_bytes(text)
+                for from in 0u64 .. bar + 1 {
+                    let mut want = backtrack.NotFound
+                    let mut group: Option[Match] = None
+                    for i in from .. bar {
+                        if continues(data, i) {
+                            continue
+                        }
+                        let end = twin + bar - i
+                        if end <= list.len(data)
+                            && list.slice(data, i, bar) == list.slice(data, twin, end) {
+                            want = backtrack.Found(Match(start: i, end))
+                            group = Some(Match(start: i, end: bar))
+                            break
+                        }
+                    }
+                    if backtrack.find(re, mut w, data, from, 10000) != want
+                        || backtrack.group(w, 1) != group {
+                        return Error("backreference suffix on \(text) from \(from)")
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// RE-9. A search that would take exponential time ends with StepLimit after work in proportion
 /// to its steps, and shows no group.
 @test

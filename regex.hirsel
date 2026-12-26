@@ -1094,7 +1094,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
             continue
         }
         at = end
-        after_match = true
+        after_match = re.can_empty
         matches_found += 1
         let excess = take_excess(mut c.work)
         if excess > allowance {

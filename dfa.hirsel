@@ -1759,6 +1759,7 @@ fn dfa_search(
                 state = e3
                 pos += 4
             }
+            let mut terminal = false
             while pos < limit {
                 let col: u64 = int.widen(re.class_map[data[pos]])
                 let edge = work[int.wrapping_add(row_base, int.widen(state)) + col]
@@ -1769,11 +1770,17 @@ fn dfa_search(
                     matched_pos = pos
                     state = edge ^ DFA_MATCH
                 } else {
+                    terminal = edge == DFA_MATCH
                     break
                 }
                 pos += 1
             }
             scanned += pos - begin
+            if terminal {
+                has_match = true
+                matched_pos = pos
+                break
+            }
         }
         let ch: u64 = if reverse {
             if pos == 0 {
