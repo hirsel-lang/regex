@@ -2798,3 +2798,112 @@ fn onepass_split_target_differential() -> Result[(), String] {
     }
     Ok(())
 }
+
+fn oracle_replace(re: Regex, mut c: Cache, s: String, replacement: String) -> String {
+    let mut out = string.new()
+    let mut k = cursor(0)
+    let mut at: u64 = 0
+    while let Some(span) = next(re, mut c, s, mut k) {
+        if at < span.start {
+            string.push(mut out, string.slice(s, at, span.start))
+        }
+        if string.byte_len(replacement) != 0 {
+            string.push(mut out, replacement)
+        }
+        at = span.end
+    }
+    if at < string.byte_len(s) {
+        string.push(mut out, string.slice(s, at, string.byte_len(s)))
+    }
+    out
+}
+
+fn repeat_chunk(chunk: String, target: u64) -> String {
+    let mut s = string.with_capacity(target)
+    let clen = string.byte_len(chunk)
+    if clen != 0 {
+        string.push_repeat(mut s, chunk, target / clen)
+    }
+    if string.byte_len(s) < target {
+        string.push_repeat(mut s, "z", target - string.byte_len(s))
+    }
+    s
+}
+
+@test
+fn lazy_stage_replace_parity() -> Result[(), String] {
+    let patterns: List[
+        String,
+    ] = ["a[NSt]|BY", "ab|ba", ">[^\\n]*\\n|\\n", "\\|[^|]+\\|", "<[^>]*>", "<[^>]+>"]
+    let replacements: List[String] = ["", "#", "12345678", "123456789"]
+    let mut mixed = string.new()
+    string.push_repeat(mut mixed, "z", 640)
+    string.push(mut mixed, "aN")
+    string.push_repeat(mut mixed, "z", 80)
+    string.push(mut mixed, "BY")
+    string.push_repeat(mut mixed, "z", 32)
+    string.push(mut mixed, "aS")
+    string.push_repeat(mut mixed, "z", 33)
+    string.push(mut mixed, "at")
+    string.push_repeat(mut mixed, "z", 64)
+    string.push(mut mixed, "BY")
+    string.push_repeat(mut mixed, "z", 65)
+    string.push(mut mixed, "ababa")
+    string.push(mut mixed, ">hdr\nline1\nline2\n>h2\n")
+    string.push(mut mixed, "||a||b|c|")
+    string.push(mut mixed, "<><x><ab>")
+    string.push_repeat(mut mixed, "q", 32)
+    string.push(mut mixed, "<cd>")
+    string.push_repeat(mut mixed, "q", 33)
+    string.push(mut mixed, "<ef>")
+    string.push_repeat(mut mixed, "q", 64)
+    string.push(mut mixed, "<gh>")
+    string.push_repeat(mut mixed, "q", 65)
+    string.push(mut mixed, "<unclosed")
+    let mut straddle = string.new()
+    string.push_repeat(mut straddle, "z", 63)
+    string.push(mut straddle, "ababa")
+    string.push_repeat(mut straddle, "z", 59)
+    string.push(mut straddle, "BYaN")
+    let big_straddle = repeat_chunk(straddle, 20000)
+    let big_dense_pair = repeat_chunk("zzzzzzBYzzzaNzzz", 20000)
+    let big_dense_ovlp = repeat_chunk("zzababazzbaba", 20000)
+    let big_dense_delim = repeat_chunk("zz<ab>z<>z|xy|z||z>h\nz\n", 20000)
+    let big_nomatch = repeat_chunk("z", 1024)
+    let inputs: List[
+        String,
+    ] = [
+        "",
+        "a",
+        "ab",
+        repeat_chunk("zzBYzzaNzzabazz<x>z|a|z\n", 256),
+        repeat_chunk("zzBYzzaNzzabazz<x>z|a|z\n", 512),
+        big_nomatch,
+        mixed,
+        big_straddle,
+        big_dense_pair,
+        big_dense_ovlp,
+        big_dense_delim,
+    ]
+    for pattern in patterns {
+        let re = result.unwrap(new(pattern))
+        let mut c_fast = cache_with_budget(re, 0)
+        let mut c_ref = cache(re)
+        let mut out = string.new()
+        for text in inputs {
+            for rep in replacements {
+                replace_into(re, mut c_fast, text, rep, mut out)
+                let want = oracle_replace(re, mut c_ref, text, rep)
+                if out != want {
+                    return Error(
+                        "mismatch for \(pattern) rep_len=\(string.byte_len(rep)) len=\(string.byte_len(text))",
+                    )
+                }
+            }
+        }
+        if dfa_misses(c_fast) != 0 {
+            return Error("unexpected dfa misses for \(pattern)")
+        }
+    }
+    Ok(())
+}

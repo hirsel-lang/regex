@@ -3057,24 +3057,7 @@ fn replace_exact_pair2(s: String, p: Prefilter, replacement: String, mut out: St
     let end = len - 1
     let rep = string.as_bytes(replacement)
     let rep_len = list.len(rep)
-    let mut rep_word: u64 = 0
-    if rep_len <= 8 {
-        for i in 0u64 .. rep_len {
-            let b: u64 = int.widen(rep[i])
-            rep_word |= b << (8 * i)
-        }
-    }
-    let mut stage: Bytes = list.new()
-    let has_stage = len >= 512
-        && match list.try_reserve(mut stage, 16384) {
-            Ok(()) => true,
-            Error(_) => false,
-        }
-    if has_stage {
-        let _ = list.fill_within(mut stage, 16384, 0u8)
-    }
-    let can_stage = has_stage && rep_len <= 8
-    let mut used: u64 = 0
+    let can_stage = len >= 512 && rep_len <= 8
     let anchor_col = p.rare_a
     let other_col = 1 - anchor_col
     let a0 = p.scan_bytes[0]
@@ -3089,27 +3072,6 @@ fn replace_exact_pair2(s: String, p: Prefilter, replacement: String, mut out: St
     let p11 = p.scan_bytes[9]
     let p12 = p.scan_bytes[10]
     let p13 = p.scan_bytes[11]
-    let disjoint = p00 != a0
-        && (n0 < 2 || p01 != a0)
-        && (n0 < 3 || p02 != a0)
-        && (n0 < 4 || p03 != a0)
-        && (
-            n1 == 0
-                || (
-                    p00 != a1
-                        && (n0 < 2 || p01 != a1)
-                        && (n0 < 3 || p02 != a1)
-                        && (n0 < 4 || p03 != a1)
-                        && p10 != a0
-                        && (n1 < 2 || p11 != a0)
-                        && (n1 < 3 || p12 != a0)
-                        && (n1 < 4 || p13 != a0)
-                        && p10 != a1
-                        && (n1 < 2 || p11 != a1)
-                        && (n1 < 3 || p12 != a1)
-                        && (n1 < 4 || p13 != a1)
-                )
-        )
     let vs0: Simd[u8, 32] = simd.splat(a0)
     let vp00: Simd[u8, 32] = simd.splat(p00)
     let vp01: Simd[u8, 32] = simd.splat(p01)
@@ -3176,47 +3138,7 @@ fn replace_exact_pair2(s: String, p: Prefilter, replacement: String, mut out: St
             m1 = m1 | (simd.eq(va1, vs1) & h1)
         }
         let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
-        if disjoint && can_stage {
-            while hits != 0 {
-                let offset: u64 = int.widen(int.trailing_zeros(hits))
-                let candidate = pos + offset
-                let gap = candidate - emit_from
-                if used > 16304 {
-                    push_stage(mut out, list.slice(stage, 0, used))
-                    used = 0
-                }
-                if gap <= 32 {
-                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
-                    list.set_lanes(mut stage, used, chunk)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else if gap <= 64 {
-                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
-                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
-                    list.set_lanes(mut stage, used, c0)
-                    list.set_lanes(mut stage, used + 32, c1)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else {
-                    if used != 0 {
-                        push_stage(mut out, list.slice(stage, 0, used))
-                        used = 0
-                    }
-                    string.push(mut out, string.slice(s, emit_from, candidate))
-                    if rep_len != 0 {
-                        string.push(mut out, replacement)
-                    }
-                }
-                emit_from = candidate + 2
-                hits &= int.wrapping_sub(hits, 1)
-            }
-        } else {
+        if hits != 0 {
             if emit_from > pos {
                 hits &= 0xFFFFFFFFFFFFFFFFu64 << (emit_from - pos)
             }
@@ -3224,39 +3146,15 @@ fn replace_exact_pair2(s: String, p: Prefilter, replacement: String, mut out: St
                 let offset: u64 = int.widen(int.trailing_zeros(hits))
                 let candidate = pos + offset
                 let gap = candidate - emit_from
-                if used > 16304 {
-                    push_stage(mut out, list.slice(stage, 0, used))
-                    used = 0
+                if can_stage && gap <= 64 {
+                    replace_exact_pair2_staged(s, p, replacement, mut out, emit_from)
+                    return
                 }
-                if can_stage && gap <= 32 {
-                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
-                    list.set_lanes(mut stage, used, chunk)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else if can_stage && gap <= 64 {
-                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
-                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
-                    list.set_lanes(mut stage, used, c0)
-                    list.set_lanes(mut stage, used + 32, c1)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else {
-                    if used != 0 {
-                        push_stage(mut out, list.slice(stage, 0, used))
-                        used = 0
-                    }
-                    if gap != 0 {
-                        string.push(mut out, string.slice(s, emit_from, candidate))
-                    }
-                    if rep_len != 0 {
-                        string.push(mut out, replacement)
-                    }
+                if gap != 0 {
+                    string.push(mut out, string.slice(s, emit_from, candidate))
+                }
+                if rep_len != 0 {
+                    string.push(mut out, replacement)
                 }
                 emit_from = candidate + 2
                 if offset >= 62 {
@@ -3266,9 +3164,6 @@ fn replace_exact_pair2(s: String, p: Prefilter, replacement: String, mut out: St
             }
         }
         pos += 64
-    }
-    if used != 0 {
-        push_stage(mut out, list.slice(stage, 0, used))
     }
     if emit_from > pos {
         pos = emit_from
@@ -3462,6 +3357,9 @@ fn replace_exact_tuple2(
 }
 
 fn replace_exact_set(s: String, table: Bytes, p: Prefilter, replacement: String, mut out: String) {
+    if string.byte_len(s) == 0 {
+        return
+    }
     match p.scan {
         ScanBytes => replace_exact_bytes(s, table, p, replacement, mut out),
         ScanPair2 => replace_exact_pair2(s, p, replacement, mut out),
@@ -3668,26 +3566,12 @@ fn count_delimited(data: Bytes, d: Delimiter) -> u64 {
 fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: String) {
     let data = string.as_bytes(s)
     let len = list.len(data)
+    if len == 0 {
+        return
+    }
     let rep = string.as_bytes(replacement)
     let rep_len = list.len(rep)
-    let mut rep_word: u64 = 0
-    if rep_len <= 8 {
-        for i in 0u64 .. rep_len {
-            let b: u64 = int.widen(rep[i])
-            rep_word |= b << (8 * i)
-        }
-    }
-    let mut stage: Bytes = list.new()
-    let has_stage = len >= 512
-        && match list.try_reserve(mut stage, 16384) {
-            Ok(()) => true,
-            Error(_) => false,
-        }
-    if has_stage {
-        let _ = list.fill_within(mut stage, 16384, 0u8)
-    }
-    let can_stage = has_stage && rep_len <= 8
-    let mut used: u64 = 0
+    let can_stage = len >= 512 && rep_len <= 8
     let v_open: Simd[u8, 32] = simd.splat(d.open)
     let v_close: Simd[u8, 32] = simd.splat(d.close)
     let mut emit_from: u64 = 0
@@ -3695,7 +3579,7 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
     let mut open_start: u64 = 0
     let mut pos: u64 = 0
     if d.bare {
-        while len - pos >= 128 {
+        while len - pos >= 64 {
             let blk0: Simd[u8, 32] = list.lanes(data, pos)
             let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
             let mo0 = simd.eq(blk0, v_open)
@@ -3706,38 +3590,15 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
                 while closes != 0 {
                     let off: u64 = int.widen(int.trailing_zeros(closes))
                     let hit = pos + off
-                    let gap = hit - emit_from
-                    if used > 16304 {
-                        push_stage(mut out, list.slice(stage, 0, used))
-                        used = 0
+                    if can_stage && len - pos >= 128 && hit - emit_from <= 64 {
+                        replace_delimited_bare_staged(s, d, replacement, mut out, emit_from)
+                        return
                     }
-                    if can_stage && gap <= 64 {
-                        if gap <= 32 {
-                            let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
-                            list.set_lanes(mut stage, used, chunk)
-                            used += gap
-                        } else {
-                            let c0: Simd[u8, 32] = list.lanes(data, emit_from)
-                            let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
-                            list.set_lanes(mut stage, used, c0)
-                            list.set_lanes(mut stage, used + 32, c1)
-                            used += gap
-                        }
-                        if rep_len != 0 {
-                            list.set_word_le(mut stage, used, rep_word)
-                            used += rep_len
-                        }
-                    } else {
-                        if used != 0 {
-                            push_stage(mut out, list.slice(stage, 0, used))
-                            used = 0
-                        }
-                        if gap != 0 {
-                            string.push(mut out, string.slice(s, emit_from, hit))
-                        }
-                        if rep_len != 0 {
-                            string.push(mut out, replacement)
-                        }
+                    if emit_from < hit {
+                        string.push(mut out, string.slice(s, emit_from, hit))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
                     }
                     emit_from = hit + 1
                     closes &= int.wrapping_sub(closes, 1)
@@ -3750,10 +3611,6 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
                             break
                         }
                         let c_off: u64 = int.widen(int.trailing_zeros(closes))
-                        if used != 0 {
-                            push_stage(mut out, list.slice(stage, 0, used))
-                            used = 0
-                        }
                         if emit_from < open_start {
                             string.push(mut out, string.slice(s, emit_from, open_start))
                         }
@@ -3778,10 +3635,6 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
                         }
                         if c_off < o_off {
                             let hit = pos + c_off
-                            if used != 0 {
-                                push_stage(mut out, list.slice(stage, 0, used))
-                                used = 0
-                            }
                             if emit_from < hit {
                                 string.push(mut out, string.slice(s, emit_from, hit))
                             }
@@ -3801,9 +3654,6 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
                 }
             }
             pos += 64
-        }
-        if used != 0 {
-            push_stage(mut out, list.slice(stage, 0, used))
         }
         while pos < len {
             let b = data[pos]
@@ -3843,41 +3693,19 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
             let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
             let mut hits = simd.bitmask(simd.eq(blk0, v_open))
                 | (simd.bitmask(simd.eq(blk1, v_open)) << 32)
-            while hits != 0 {
-                let off: u64 = int.widen(int.trailing_zeros(hits))
-                let at = pos + off
-                hits &= int.wrapping_sub(hits, 1)
-                if !in_open {
-                    in_open = true
-                    open_start = at
-                } else if !d.nonempty || at > open_start + 1 {
-                    let gap = open_start - emit_from
-                    if used > 16304 {
-                        push_stage(mut out, list.slice(stage, 0, used))
-                        used = 0
-                    }
-                    if can_stage && gap <= 32 {
-                        let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
-                        list.set_lanes(mut stage, used, chunk)
-                        used += gap
-                        if rep_len != 0 {
-                            list.set_word_le(mut stage, used, rep_word)
-                            used += rep_len
-                        }
-                    } else if can_stage && gap <= 64 {
-                        let c0: Simd[u8, 32] = list.lanes(data, emit_from)
-                        let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
-                        list.set_lanes(mut stage, used, c0)
-                        list.set_lanes(mut stage, used + 32, c1)
-                        used += gap
-                        if rep_len != 0 {
-                            list.set_word_le(mut stage, used, rep_word)
-                            used += rep_len
-                        }
-                    } else {
-                        if used != 0 {
-                            push_stage(mut out, list.slice(stage, 0, used))
-                            used = 0
+            if hits != 0 {
+                while hits != 0 {
+                    let off: u64 = int.widen(int.trailing_zeros(hits))
+                    let at = pos + off
+                    hits &= int.wrapping_sub(hits, 1)
+                    if !in_open {
+                        in_open = true
+                        open_start = at
+                    } else if !d.nonempty || at > open_start + 1 {
+                        let gap = open_start - emit_from
+                        if can_stage && gap <= 64 {
+                            replace_delimited_same_staged(s, d, replacement, mut out, emit_from)
+                            return
                         }
                         if gap != 0 {
                             string.push(mut out, string.slice(s, emit_from, open_start))
@@ -3885,17 +3713,14 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
                         if rep_len != 0 {
                             string.push(mut out, replacement)
                         }
+                        emit_from = at + 1
+                        in_open = false
+                    } else {
+                        open_start = at
                     }
-                    emit_from = at + 1
-                    in_open = false
-                } else {
-                    open_start = at
                 }
             }
             pos += 64
-        }
-        if used != 0 {
-            push_stage(mut out, list.slice(stage, 0, used))
         }
         while pos < len {
             if data[pos] == d.open {
@@ -3951,39 +3776,15 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
             let stop = pos + c_off
             if !d.nonempty || stop > open_start + 1 {
                 let gap = open_start - emit_from
-                if used > 16304 {
-                    push_stage(mut out, list.slice(stage, 0, used))
-                    used = 0
+                if can_stage && gap <= 64 {
+                    replace_delimited_pair_staged(s, d, replacement, mut out, emit_from)
+                    return
                 }
-                if can_stage && gap <= 32 {
-                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
-                    list.set_lanes(mut stage, used, chunk)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else if can_stage && gap <= 64 {
-                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
-                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
-                    list.set_lanes(mut stage, used, c0)
-                    list.set_lanes(mut stage, used + 32, c1)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else {
-                    if used != 0 {
-                        push_stage(mut out, list.slice(stage, 0, used))
-                        used = 0
-                    }
-                    if gap != 0 {
-                        string.push(mut out, string.slice(s, emit_from, open_start))
-                    }
-                    if rep_len != 0 {
-                        string.push(mut out, replacement)
-                    }
+                if gap != 0 {
+                    string.push(mut out, string.slice(s, emit_from, open_start))
+                }
+                if rep_len != 0 {
+                    string.push(mut out, replacement)
                 }
                 emit_from = stop + 1
             }
@@ -4004,39 +3805,15 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
             let stop = pos + c_off
             if !d.nonempty || stop > open_start + 1 {
                 let gap = open_start - emit_from
-                if used > 16304 {
-                    push_stage(mut out, list.slice(stage, 0, used))
-                    used = 0
+                if can_stage && gap <= 64 {
+                    replace_delimited_pair_staged(s, d, replacement, mut out, emit_from)
+                    return
                 }
-                if can_stage && gap <= 32 {
-                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
-                    list.set_lanes(mut stage, used, chunk)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else if can_stage && gap <= 64 {
-                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
-                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
-                    list.set_lanes(mut stage, used, c0)
-                    list.set_lanes(mut stage, used + 32, c1)
-                    used += gap
-                    if rep_len != 0 {
-                        list.set_word_le(mut stage, used, rep_word)
-                        used += rep_len
-                    }
-                } else {
-                    if used != 0 {
-                        push_stage(mut out, list.slice(stage, 0, used))
-                        used = 0
-                    }
-                    if gap != 0 {
-                        string.push(mut out, string.slice(s, emit_from, open_start))
-                    }
-                    if rep_len != 0 {
-                        string.push(mut out, replacement)
-                    }
+                if gap != 0 {
+                    string.push(mut out, string.slice(s, emit_from, open_start))
+                }
+                if rep_len != 0 {
+                    string.push(mut out, replacement)
                 }
                 emit_from = stop + 1
             }
@@ -4045,9 +3822,6 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
             closes &= keep
         }
         pos += 64
-    }
-    if used != 0 {
-        push_stage(mut out, list.slice(stage, 0, used))
     }
     while pos < len {
         let b = data[pos]
@@ -4091,6 +3865,832 @@ fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option
         },
         None => memchr_at(data, table, 1, at),
     }
+}
+
+cold fn init_stage(mut stage: Bytes, rem: u64, rep_len: u64, min_match: u64) {
+    let cap: u64 = if rem >= 16304 {
+        16384
+    } else {
+        let max_out = if rep_len <= min_match {
+            rem
+        } else if min_match == 1 {
+            rem * rep_len
+        } else {
+            rem + (rem / 2) * (rep_len - 2)
+        }
+        let bound = max_out + 80
+        if bound < 16384 {
+            bound
+        } else {
+            16384
+        }
+    }
+    match list.try_reserve(mut stage, cap) {
+        Ok(()) => {
+            if !list.fill_within(mut stage, cap, 0u8) {
+                list.clear(mut stage)
+            }
+        }
+        Error(_) => {}
+    }
+}
+
+cold fn replace_exact_pair2_tail(
+    s: String,
+    p: Prefilter,
+    replacement: String,
+    mut out: String,
+    start_pos: u64,
+    start_emit: u64,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let end = len - 1
+    let rep_len = string.byte_len(replacement)
+    let anchor_col = p.rare_a
+    let other_col = 1 - anchor_col
+    let a0 = p.scan_bytes[0]
+    let n0 = p.scan_bytes[1]
+    let p00 = p.scan_bytes[2]
+    let p01 = p.scan_bytes[3]
+    let p02 = p.scan_bytes[4]
+    let p03 = p.scan_bytes[5]
+    let a1 = p.scan_bytes[6]
+    let n1 = p.scan_bytes[7]
+    let p10 = p.scan_bytes[8]
+    let p11 = p.scan_bytes[9]
+    let p12 = p.scan_bytes[10]
+    let p13 = p.scan_bytes[11]
+    let mut emit_from = start_emit
+    let mut pos = if emit_from > start_pos {
+        emit_from
+    } else {
+        start_pos
+    }
+    while pos < end {
+        let a = data[pos + anchor_col]
+        let b = data[pos + other_col]
+        let hit = (
+            a == a0
+                && (
+                    b == p00
+                        || (n0 >= 2 && b == p01)
+                        || (n0 >= 3 && b == p02)
+                        || (n0 == 4 && b == p03)
+                )
+        )
+            || (
+                n1 != 0
+                    && a == a1
+                    && (
+                        b == p10
+                            || (n1 >= 2 && b == p11)
+                            || (n1 >= 3 && b == p12)
+                            || (n1 == 4 && b == p13)
+                    )
+            )
+        if hit {
+            if emit_from < pos {
+                string.push(mut out, string.slice(s, emit_from, pos))
+            }
+            if rep_len != 0 {
+                string.push(mut out, replacement)
+            }
+            emit_from = pos + 2
+            pos = emit_from
+        } else {
+            pos += 1
+        }
+    }
+    if emit_from < len {
+        string.push(mut out, string.slice(s, emit_from, len))
+    }
+}
+
+fn replace_exact_pair2_staged(
+    s: String,
+    p: Prefilter,
+    replacement: String,
+    mut out: String,
+    start: u64,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let rep = string.as_bytes(replacement)
+    let rep_len = list.len(rep)
+    let mut rep_word: u64 = 0
+    if rep_len != 0 {
+        for i in 0u64 .. rep_len {
+            let b: u64 = int.widen(rep[i])
+            rep_word |= b << (8 * i)
+        }
+    }
+    let mut stage: Bytes = list.new()
+    init_stage(mut stage, len - start, rep_len, 2)
+    if list.len(stage) == 0 {
+        replace_exact_pair2_tail(s, p, replacement, mut out, start, start)
+        return
+    }
+    let mut emit_from: u64 = start
+    let mut pos: u64 = start
+    let anchor_col = p.rare_a
+    let other_col = 1 - anchor_col
+    let a0 = p.scan_bytes[0]
+    let n0 = p.scan_bytes[1]
+    let p00 = p.scan_bytes[2]
+    let p01 = p.scan_bytes[3]
+    let p02 = p.scan_bytes[4]
+    let p03 = p.scan_bytes[5]
+    let a1 = p.scan_bytes[6]
+    let n1 = p.scan_bytes[7]
+    let p10 = p.scan_bytes[8]
+    let p11 = p.scan_bytes[9]
+    let p12 = p.scan_bytes[10]
+    let p13 = p.scan_bytes[11]
+    let disjoint = p00 != a0
+        && (n0 < 2 || p01 != a0)
+        && (n0 < 3 || p02 != a0)
+        && (n0 < 4 || p03 != a0)
+        && (
+            n1 == 0
+                || (
+                    p00 != a1
+                        && (n0 < 2 || p01 != a1)
+                        && (n0 < 3 || p02 != a1)
+                        && (n0 < 4 || p03 != a1)
+                        && p10 != a0
+                        && (n1 < 2 || p11 != a0)
+                        && (n1 < 3 || p12 != a0)
+                        && (n1 < 4 || p13 != a0)
+                        && p10 != a1
+                        && (n1 < 2 || p11 != a1)
+                        && (n1 < 3 || p12 != a1)
+                        && (n1 < 4 || p13 != a1)
+                )
+        )
+    let vs0: Simd[u8, 32] = simd.splat(a0)
+    let vp00: Simd[u8, 32] = simd.splat(p00)
+    let vp01: Simd[u8, 32] = simd.splat(p01)
+    let vp02: Simd[u8, 32] = simd.splat(p02)
+    let vp03: Simd[u8, 32] = simd.splat(p03)
+    let vs1: Simd[u8, 32] = simd.splat(a1)
+    let vp10: Simd[u8, 32] = simd.splat(p10)
+    let vp11: Simd[u8, 32] = simd.splat(p11)
+    let vp12: Simd[u8, 32] = simd.splat(p12)
+    let vp13: Simd[u8, 32] = simd.splat(p13)
+    let mut used: u64 = 0
+    while len - pos >= 128 {
+        let va0: Simd[u8, 32] = list.lanes(data, pos + anchor_col)
+        let vb0: Simd[u8, 32] = list.lanes(data, pos + other_col)
+        let mut g0 = simd.eq(vb0, vp00)
+        if n0 >= 2 {
+            g0 = g0 | simd.eq(vb0, vp01)
+            if n0 >= 3 {
+                g0 = g0 | simd.eq(vb0, vp02)
+                if n0 == 4 {
+                    g0 = g0 | simd.eq(vb0, vp03)
+                }
+            }
+        }
+        let mut m0 = simd.eq(va0, vs0) & g0
+        if n1 != 0 {
+            let mut h0 = simd.eq(vb0, vp10)
+            if n1 >= 2 {
+                h0 = h0 | simd.eq(vb0, vp11)
+                if n1 >= 3 {
+                    h0 = h0 | simd.eq(vb0, vp12)
+                    if n1 == 4 {
+                        h0 = h0 | simd.eq(vb0, vp13)
+                    }
+                }
+            }
+            m0 = m0 | (simd.eq(va0, vs1) & h0)
+        }
+        let va1: Simd[u8, 32] = list.lanes(data, pos + 32 + anchor_col)
+        let vb1: Simd[u8, 32] = list.lanes(data, pos + 32 + other_col)
+        let mut g1 = simd.eq(vb1, vp00)
+        if n0 >= 2 {
+            g1 = g1 | simd.eq(vb1, vp01)
+            if n0 >= 3 {
+                g1 = g1 | simd.eq(vb1, vp02)
+                if n0 == 4 {
+                    g1 = g1 | simd.eq(vb1, vp03)
+                }
+            }
+        }
+        let mut m1 = simd.eq(va1, vs0) & g1
+        if n1 != 0 {
+            let mut h1 = simd.eq(vb1, vp10)
+            if n1 >= 2 {
+                h1 = h1 | simd.eq(vb1, vp11)
+                if n1 >= 3 {
+                    h1 = h1 | simd.eq(vb1, vp12)
+                    if n1 == 4 {
+                        h1 = h1 | simd.eq(vb1, vp13)
+                    }
+                }
+            }
+            m1 = m1 | (simd.eq(va1, vs1) & h1)
+        }
+        let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+        if disjoint {
+            while hits != 0 {
+                if used > 16304 {
+                    push_stage(mut out, list.slice(stage, 0, used))
+                    used = 0
+                }
+                let offset: u64 = int.widen(int.trailing_zeros(hits))
+                let candidate = pos + offset
+                let gap = candidate - emit_from
+                if gap <= 32 {
+                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
+                    list.set_lanes(mut stage, used, chunk)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else if gap <= 64 {
+                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
+                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                    list.set_lanes(mut stage, used, c0)
+                    list.set_lanes(mut stage, used + 32, c1)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else {
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    string.push(mut out, string.slice(s, emit_from, candidate))
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                }
+                emit_from = candidate + 2
+                hits &= int.wrapping_sub(hits, 1)
+            }
+        } else {
+            if emit_from > pos {
+                hits &= 0xFFFFFFFFFFFFFFFFu64 << (emit_from - pos)
+            }
+            while hits != 0 {
+                if used > 16304 {
+                    push_stage(mut out, list.slice(stage, 0, used))
+                    used = 0
+                }
+                let offset: u64 = int.widen(int.trailing_zeros(hits))
+                let candidate = pos + offset
+                let gap = candidate - emit_from
+                if gap <= 32 {
+                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
+                    list.set_lanes(mut stage, used, chunk)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else if gap <= 64 {
+                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
+                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                    list.set_lanes(mut stage, used, c0)
+                    list.set_lanes(mut stage, used + 32, c1)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else {
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if gap != 0 {
+                        string.push(mut out, string.slice(s, emit_from, candidate))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                }
+                emit_from = candidate + 2
+                if offset >= 62 {
+                    break
+                }
+                hits &= 0xFFFFFFFFFFFFFFFCu64 << offset
+            }
+        }
+        pos += 64
+    }
+    if used != 0 {
+        push_stage(mut out, list.slice(stage, 0, used))
+    }
+    replace_exact_pair2_tail(s, p, replacement, mut out, pos, emit_from)
+}
+
+cold fn replace_delimited_tail(
+    s: String,
+    d: Delimiter,
+    replacement: String,
+    mut out: String,
+    start_pos: u64,
+    start_emit: u64,
+    start_open: bool,
+    start_open_at: u64,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let rep_len = string.byte_len(replacement)
+    let mut pos = start_pos
+    let mut emit_from = start_emit
+    let mut in_open = start_open
+    let mut open_start = start_open_at
+    if d.bare {
+        while pos < len {
+            let b = data[pos]
+            if in_open {
+                if b == d.close {
+                    if emit_from < open_start {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = pos + 1
+                    in_open = false
+                }
+            } else if b == d.close {
+                if emit_from < pos {
+                    string.push(mut out, string.slice(s, emit_from, pos))
+                }
+                if rep_len != 0 {
+                    string.push(mut out, replacement)
+                }
+                emit_from = pos + 1
+            } else if b == d.open {
+                in_open = true
+                open_start = pos
+            }
+            pos += 1
+        }
+    } else if d.open == d.close {
+        while pos < len {
+            if data[pos] == d.open {
+                if !in_open {
+                    in_open = true
+                    open_start = pos
+                } else if !d.nonempty || pos > open_start + 1 {
+                    if emit_from < open_start {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = pos + 1
+                    in_open = false
+                } else {
+                    open_start = pos
+                }
+            }
+            pos += 1
+        }
+    } else {
+        while pos < len {
+            let b = data[pos]
+            if in_open {
+                if b == d.close {
+                    if !d.nonempty || pos > open_start + 1 {
+                        if emit_from < open_start {
+                            string.push(mut out, string.slice(s, emit_from, open_start))
+                        }
+                        if rep_len != 0 {
+                            string.push(mut out, replacement)
+                        }
+                        emit_from = pos + 1
+                    }
+                    in_open = false
+                }
+            } else if b == d.open {
+                in_open = true
+                open_start = pos
+            }
+            pos += 1
+        }
+    }
+    if emit_from < len {
+        string.push(mut out, string.slice(s, emit_from, len))
+    }
+}
+
+fn replace_delimited_bare_staged(
+    s: String,
+    d: Delimiter,
+    replacement: String,
+    mut out: String,
+    start: u64,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let rep = string.as_bytes(replacement)
+    let rep_len = list.len(rep)
+    let mut stage: Bytes = list.new()
+    init_stage(mut stage, len - start, rep_len, 1)
+    if list.len(stage) == 0 {
+        replace_delimited_tail(s, d, replacement, mut out, start, start, false, 0)
+        return
+    }
+    let mut rep_word: u64 = 0
+    if rep_len != 0 {
+        for i in 0u64 .. rep_len {
+            let b: u64 = int.widen(rep[i])
+            rep_word |= b << (8 * i)
+        }
+    }
+    let v_open: Simd[u8, 32] = simd.splat(d.open)
+    let v_close: Simd[u8, 32] = simd.splat(d.close)
+    let mut emit_from: u64 = start
+    let mut in_open = false
+    let mut open_start: u64 = 0
+    let mut pos: u64 = start
+    let mut used: u64 = 0
+    while len - pos >= 128 {
+        let blk0: Simd[u8, 32] = list.lanes(data, pos)
+        let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
+        let mo0 = simd.eq(blk0, v_open)
+        let mo1 = simd.eq(blk1, v_open)
+        let mut closes = simd.bitmask(simd.eq(blk0, v_close))
+            | (simd.bitmask(simd.eq(blk1, v_close)) << 32)
+        if !in_open && !simd.any(mo0 | mo1) {
+            while closes != 0 {
+                if used > 16304 {
+                    push_stage(mut out, list.slice(stage, 0, used))
+                    used = 0
+                }
+                let off: u64 = int.widen(int.trailing_zeros(closes))
+                let hit = pos + off
+                let gap = hit - emit_from
+                if gap <= 64 {
+                    if gap <= 32 {
+                        let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
+                        list.set_lanes(mut stage, used, chunk)
+                        used += gap
+                    } else {
+                        let c0: Simd[u8, 32] = list.lanes(data, emit_from)
+                        let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                        list.set_lanes(mut stage, used, c0)
+                        list.set_lanes(mut stage, used + 32, c1)
+                        used += gap
+                    }
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else {
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if gap != 0 {
+                        string.push(mut out, string.slice(s, emit_from, hit))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                }
+                emit_from = hit + 1
+                closes &= int.wrapping_sub(closes, 1)
+            }
+        } else {
+            let mut opens = simd.bitmask(mo0) | (simd.bitmask(mo1) << 32)
+            while opens != 0 || closes != 0 {
+                if in_open {
+                    if closes == 0 {
+                        break
+                    }
+                    let c_off: u64 = int.widen(int.trailing_zeros(closes))
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if emit_from < open_start {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                    emit_from = pos + c_off + 1
+                    in_open = false
+                    let keep = 0xFFFFFFFFFFFFFFFEu64 << c_off
+                    opens &= keep
+                    closes &= keep
+                } else {
+                    let o_off: u64 = if opens != 0 {
+                        int.widen(int.trailing_zeros(opens))
+                    } else {
+                        64
+                    }
+                    let c_off: u64 = if closes != 0 {
+                        int.widen(int.trailing_zeros(closes))
+                    } else {
+                        64
+                    }
+                    if c_off < o_off {
+                        let hit = pos + c_off
+                        if used != 0 {
+                            push_stage(mut out, list.slice(stage, 0, used))
+                            used = 0
+                        }
+                        if emit_from < hit {
+                            string.push(mut out, string.slice(s, emit_from, hit))
+                        }
+                        if rep_len != 0 {
+                            string.push(mut out, replacement)
+                        }
+                        emit_from = hit + 1
+                        closes &= int.wrapping_sub(closes, 1)
+                    } else {
+                        in_open = true
+                        open_start = pos + o_off
+                        let keep = 0xFFFFFFFFFFFFFFFEu64 << o_off
+                        opens &= keep
+                        closes &= keep
+                    }
+                }
+            }
+        }
+        pos += 64
+    }
+    if used != 0 {
+        push_stage(mut out, list.slice(stage, 0, used))
+    }
+    replace_delimited_tail(s, d, replacement, mut out, pos, emit_from, in_open, open_start)
+}
+
+fn replace_delimited_same_staged(
+    s: String,
+    d: Delimiter,
+    replacement: String,
+    mut out: String,
+    start: u64,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let rep = string.as_bytes(replacement)
+    let rep_len = list.len(rep)
+    let mut stage: Bytes = list.new()
+    init_stage(mut stage, len - start, rep_len, 2)
+    if list.len(stage) == 0 {
+        replace_delimited_tail(s, d, replacement, mut out, start, start, false, 0)
+        return
+    }
+    let mut rep_word: u64 = 0
+    if rep_len != 0 {
+        for i in 0u64 .. rep_len {
+            let b: u64 = int.widen(rep[i])
+            rep_word |= b << (8 * i)
+        }
+    }
+    let min_delta: u64 = if d.nonempty {
+        1
+    } else {
+        0
+    }
+    let v_open: Simd[u8, 32] = simd.splat(d.open)
+    let mut emit_from: u64 = start
+    let mut in_open = false
+    let mut open_start: u64 = 0
+    let mut pos: u64 = start
+    let mut used: u64 = 0
+    while len - pos >= 128 {
+        let blk0: Simd[u8, 32] = list.lanes(data, pos)
+        let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
+        let mut hits = simd.bitmask(simd.eq(blk0, v_open))
+            | (simd.bitmask(simd.eq(blk1, v_open)) << 32)
+        while hits != 0 {
+            if !in_open {
+                let o_off: u64 = int.widen(int.trailing_zeros(hits))
+                open_start = pos + o_off
+                hits &= int.wrapping_sub(hits, 1)
+                if hits == 0 {
+                    in_open = true
+                    break
+                }
+            }
+            let c_off: u64 = int.widen(int.trailing_zeros(hits))
+            let at = pos + c_off
+            hits &= int.wrapping_sub(hits, 1)
+            if at - open_start > min_delta {
+                if used > 16304 {
+                    push_stage(mut out, list.slice(stage, 0, used))
+                    used = 0
+                }
+                let gap = open_start - emit_from
+                if gap <= 32 {
+                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
+                    list.set_lanes(mut stage, used, chunk)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else if gap <= 64 {
+                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
+                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                    list.set_lanes(mut stage, used, c0)
+                    list.set_lanes(mut stage, used + 32, c1)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else {
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if gap != 0 {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                }
+                emit_from = at + 1
+                in_open = false
+            } else {
+                open_start = at
+                in_open = true
+            }
+        }
+        pos += 64
+    }
+    if used != 0 {
+        push_stage(mut out, list.slice(stage, 0, used))
+    }
+    replace_delimited_tail(s, d, replacement, mut out, pos, emit_from, in_open, open_start)
+}
+
+fn replace_delimited_pair_staged(
+    s: String,
+    d: Delimiter,
+    replacement: String,
+    mut out: String,
+    start: u64,
+) {
+    let data = string.as_bytes(s)
+    let len = list.len(data)
+    let rep = string.as_bytes(replacement)
+    let rep_len = list.len(rep)
+    let mut stage: Bytes = list.new()
+    init_stage(mut stage, len - start, rep_len, 2)
+    if list.len(stage) == 0 {
+        replace_delimited_tail(s, d, replacement, mut out, start, start, false, 0)
+        return
+    }
+    let mut rep_word: u64 = 0
+    if rep_len != 0 {
+        for i in 0u64 .. rep_len {
+            let b: u64 = int.widen(rep[i])
+            rep_word |= b << (8 * i)
+        }
+    }
+    let v_open: Simd[u8, 32] = simd.splat(d.open)
+    let v_close: Simd[u8, 32] = simd.splat(d.close)
+    let mut emit_from: u64 = start
+    let mut in_open = false
+    let mut open_start: u64 = 0
+    let mut pos: u64 = start
+    let mut used: u64 = 0
+    while len - pos >= 128 {
+        let blk0: Simd[u8, 32] = list.lanes(data, pos)
+        let blk1: Simd[u8, 32] = list.lanes(data, pos + 32)
+        let mut opens: u64 = 0
+        let mut closes: u64 = 0
+        if !in_open {
+            let mo0 = simd.eq(blk0, v_open)
+            let mo1 = simd.eq(blk1, v_open)
+            if !simd.any(mo0 | mo1) {
+                pos += 64
+                continue
+            }
+            opens = simd.bitmask(mo0) | (simd.bitmask(mo1) << 32)
+            closes = simd.bitmask(simd.eq(blk0, v_close))
+                | (simd.bitmask(simd.eq(blk1, v_close)) << 32)
+        } else {
+            let mc0 = simd.eq(blk0, v_close)
+            let mc1 = simd.eq(blk1, v_close)
+            if !simd.any(mc0 | mc1) {
+                pos += 64
+                continue
+            }
+            closes = simd.bitmask(mc0) | (simd.bitmask(mc1) << 32)
+            opens = simd.bitmask(simd.eq(blk0, v_open))
+                | (simd.bitmask(simd.eq(blk1, v_open)) << 32)
+            let c_off: u64 = int.widen(int.trailing_zeros(closes))
+            let stop = pos + c_off
+            if !d.nonempty || stop > open_start + 1 {
+                if used > 16304 {
+                    push_stage(mut out, list.slice(stage, 0, used))
+                    used = 0
+                }
+                let gap = open_start - emit_from
+                if gap <= 32 {
+                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
+                    list.set_lanes(mut stage, used, chunk)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else if gap <= 64 {
+                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
+                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                    list.set_lanes(mut stage, used, c0)
+                    list.set_lanes(mut stage, used + 32, c1)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else {
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if gap != 0 {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                }
+                emit_from = stop + 1
+            }
+            in_open = false
+            let keep = 0xFFFFFFFFFFFFFFFEu64 << c_off
+            opens &= keep
+            closes &= keep
+        }
+        while opens != 0 {
+            if used > 16304 {
+                push_stage(mut out, list.slice(stage, 0, used))
+                used = 0
+            }
+            let o_off: u64 = int.widen(int.trailing_zeros(opens))
+            open_start = pos + o_off
+            closes &= 0xFFFFFFFFFFFFFFFEu64 << o_off
+            if closes == 0 {
+                in_open = true
+                break
+            }
+            let c_off: u64 = int.widen(int.trailing_zeros(closes))
+            let stop = pos + c_off
+            if !d.nonempty || stop > open_start + 1 {
+                let gap = open_start - emit_from
+                if gap <= 32 {
+                    let chunk: Simd[u8, 32] = list.lanes(data, emit_from)
+                    list.set_lanes(mut stage, used, chunk)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else if gap <= 64 {
+                    let c0: Simd[u8, 32] = list.lanes(data, emit_from)
+                    let c1: Simd[u8, 32] = list.lanes(data, emit_from + 32)
+                    list.set_lanes(mut stage, used, c0)
+                    list.set_lanes(mut stage, used + 32, c1)
+                    used += gap
+                    if rep_len != 0 {
+                        list.set_word_le(mut stage, used, rep_word)
+                        used += rep_len
+                    }
+                } else {
+                    if used != 0 {
+                        push_stage(mut out, list.slice(stage, 0, used))
+                        used = 0
+                    }
+                    if gap != 0 {
+                        string.push(mut out, string.slice(s, emit_from, open_start))
+                    }
+                    if rep_len != 0 {
+                        string.push(mut out, replacement)
+                    }
+                }
+                emit_from = stop + 1
+            }
+            let keep = 0xFFFFFFFFFFFFFFFEu64 << c_off
+            opens &= keep
+            closes &= keep
+        }
+        pos += 64
+    }
+    if used != 0 {
+        push_stage(mut out, list.slice(stage, 0, used))
+    }
+    replace_delimited_tail(s, d, replacement, mut out, pos, emit_from, in_open, open_start)
 }
 
 // A byte's rank in ordinary text, 0 the rarest, eight ranks to a word from the low byte up.
