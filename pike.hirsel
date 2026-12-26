@@ -230,100 +230,93 @@ fn closure(
 ) {
     let words = 2 * flow.slots
     let slot_base = into.offset + 2 * flow.width
-    let mut filled: u64 = 1
-    work[flow.stack] = 0
-    work[flow.stack + 1] = int.narrow(entry)
-    while filled != 0 {
-        filled -= 1
-        let head = flow.stack + 4 * filled
-        let mode = work[head]
-        if mode != 0 {
+    let mut state = entry
+    let mut filled: u64 = 0
+    loop {
+        loop {
+            let rank: u64 = int.widen(work[into.offset + flow.width + state])
+            let id: u32 = int.narrow(state)
+            if rank < into.extent && work[into.offset + rank] == id {
+                break
+            }
+            let inst = re.forward[state]
+            let left: u64 = int.widen(inst.a)
+            let right: u64 = int.widen(inst.b)
+            let third: u64 = int.widen(inst.c)
+            if inst.op == ByteOp || inst.op == SparseOp || inst.op == MatchOp {
+                // Keep consuming and match states first in priority order.
+                // The remaining dense entries deduplicate epsilon paths.
+                let position = into.ready
+                if position < into.extent {
+                    let displaced = work[into.offset + position]
+                    let displaced_id: u64 = int.widen(displaced)
+                    work[into.offset + into.extent] = displaced
+                    work[into.offset + flow.width + displaced_id] = int.narrow(into.extent)
+                }
+                work[into.offset + position] = id
+                work[into.offset + flow.width + state] = int.narrow(position)
+                into.ready += 1
+                into.extent += 1
+                let dest = slot_base + words * position
+                if words == 4 {
+                    list.copy_within(mut work, flow.row, dest, 4)
+                } else {
+                    list.copy_within(mut work, flow.row, dest, words)
+                }
+                break
+            }
+            work[into.offset + into.extent] = id
+            work[into.offset + flow.width + state] = int.narrow(into.extent)
+            into.extent += 1
+            match inst.op {
+                SplitOp => {
+                    let pending = flow.stack + 4 * filled
+                    work[pending] = 0
+                    work[pending + 1] = int.narrow(right)
+                    filled += 1
+                    state = left
+                },
+                SaveOp => {
+                    let slot = 2 * left + third
+                    if slot < flow.slots {
+                        let pending = flow.stack + 4 * filled
+                        work[pending] = int.narrow((slot >> 32) + 1)
+                        work[pending + 1] = int.narrow(slot & OFFSET_LIMIT)
+                        let src = flow.row + 2 * slot
+                        work[pending + 2] = work[src]
+                        work[pending + 3] = work[src + 1]
+                        work[src] = int.narrow(at & OFFSET_LIMIT)
+                        work[src + 1] = int.narrow(at >> 32)
+                        filled += 1
+                    }
+                    state = right
+                },
+                AssertOp => {
+                    if assertion(assert_kind(left), right, data, at) {
+                        state = third
+                    } else {
+                        break
+                    }
+                },
+                _ => break,
+            }
+        }
+        loop {
+            if filled == 0 {
+                return
+            }
+            filled -= 1
+            let head = flow.stack + 4 * filled
+            let mode = work[head]
+            if mode == 0 {
+                state = int.widen(work[head + 1])
+                break
+            }
             let hi: u64 = int.widen(mode - 1)
             let lo: u64 = int.widen(work[head + 1])
             let dst = flow.row + 2 * ((hi << 32) | lo)
             work[dst] = work[head + 2]
             work[dst + 1] = work[head + 3]
-        } else {
-            let mut state: u64 = int.widen(work[head + 1])
-            loop {
-                let rank: u64 = int.widen(work[into.offset + flow.width + state])
-                let id: u32 = int.narrow(state)
-                if rank < into.extent && work[into.offset + rank] == id {
-                    break
-                }
-                let inst = re.forward[state]
-                let left: u64 = int.widen(inst.a)
-                let right: u64 = int.widen(inst.b)
-                let third: u64 = int.widen(inst.c)
-                match inst.op {
-                    ByteOp | SparseOp | MatchOp => {
-                        // Keep consuming and match states first in priority order.
-                        // The remaining dense entries deduplicate epsilon paths.
-                        let position = into.ready
-                        if position < into.extent {
-                            let displaced = work[into.offset + position]
-                            let displaced_id: u64 = int.widen(displaced)
-                            work[into.offset + into.extent] = displaced
-                            work[into.offset + flow.width + displaced_id] = int.narrow(into.extent)
-                        }
-                        work[into.offset + position] = id
-                        work[into.offset + flow.width + state] = int.narrow(position)
-                        into.ready += 1
-                        into.extent += 1
-                        let dest = slot_base + words * position
-                        let mut k: u64 = 0
-                        while k < words {
-                            work[dest + k] = work[flow.row + k]
-                            k += 1
-                        }
-                        break
-                    },
-                    SplitOp => {
-                        work[into.offset + into.extent] = id
-                        work[into.offset + flow.width + state] = int.narrow(into.extent)
-                        into.extent += 1
-                        let pending = flow.stack + 4 * filled
-                        work[pending] = 0
-                        work[pending + 1] = int.narrow(right)
-                        filled += 1
-                        state = left
-                    },
-                    SaveOp => {
-                        work[into.offset + into.extent] = id
-                        work[into.offset + flow.width + state] = int.narrow(into.extent)
-                        into.extent += 1
-                        let slot = 2 * left + third
-                        if slot < flow.slots {
-                            let pending = flow.stack + 4 * filled
-                            work[pending] = int.narrow((slot >> 32) + 1)
-                            work[pending + 1] = int.narrow(slot & OFFSET_LIMIT)
-                            let src = flow.row + 2 * slot
-                            work[pending + 2] = work[src]
-                            work[pending + 3] = work[src + 1]
-                            work[src] = int.narrow(at & OFFSET_LIMIT)
-                            work[src + 1] = int.narrow(at >> 32)
-                            filled += 1
-                        }
-                        state = right
-                    },
-                    AssertOp => {
-                        work[into.offset + into.extent] = id
-                        work[into.offset + flow.width + state] = int.narrow(into.extent)
-                        into.extent += 1
-                        if assertion(assert_kind(left), right, data, at) {
-                            state = third
-                        } else {
-                            break
-                        }
-                    },
-                    DeadOp => {
-                        work[into.offset + into.extent] = id
-                        work[into.offset + flow.width + state] = int.narrow(into.extent)
-                        into.extent += 1
-                        break
-                    },
-                }
-            }
         }
     }
 }
@@ -339,10 +332,9 @@ fn pike_onepass(
     data: Bytes,
     at: u64,
     width: u64,
-    entry: u64,
 ) -> bool {
     let words = 2 * slots
-    let mut k: u64 = 0
+    let mut k: u64 = 4
     while k + 4 <= words {
         work[saved + k] = 0xFFFFFFFF
         work[saved + k + 1] = 0xFFFFFFFF
@@ -350,12 +342,8 @@ fn pike_onepass(
         work[saved + k + 3] = 0xFFFFFFFF
         k += 4
     }
-    while k < words {
-        work[saved + k] = 0xFFFFFFFF
-        k += 1
-    }
     let mut pos = at
-    let mut state = entry
+    let mut state: u64 = int.widen(re.forward[re.anchored].b)
     loop {
         let inst = re.forward[state]
         match inst.op {
@@ -376,7 +364,7 @@ fn pike_onepass(
                 let left: u64 = int.widen(inst.a)
                 let third: u64 = int.widen(inst.c)
                 let slot = 2 * left + third
-                if slot < slots {
+                if left != 0 && slot < slots {
                     let idx = saved + 2 * slot
                     work[idx] = int.narrow(pos & OFFSET_LIMIT)
                     work[idx + 1] = int.narrow(pos >> 32)
@@ -412,6 +400,7 @@ fn pike_onepass(
                 }
                 let a_state: u64 = int.widen(inst.a)
                 let b_state: u64 = int.widen(inst.b)
+                let mut consume: u64 = ABSENT
                 let mut ra: u64 = 2
                 let mut probe = a_state
                 let mut hops: u64 = 0
@@ -420,6 +409,9 @@ fn pike_onepass(
                     match p.op {
                         ByteOp => {
                             ra = if pos < width && (p.a & 255) <= ch && ch <= (p.a >> 8) {
+                                if hops == 0 {
+                                    consume = int.widen(p.b)
+                                }
                                 1
                             } else {
                                 0
@@ -448,6 +440,9 @@ fn pike_onepass(
                                 for j in lo .. hi {
                                     let edge = re.edges[j]
                                     if edge.lo <= ch && ch <= edge.hi {
+                                        if hops == 0 {
+                                            consume = int.widen(edge.target)
+                                        }
                                         ra = 1
                                         break
                                     }
@@ -473,6 +468,9 @@ fn pike_onepass(
                     match p.op {
                         ByteOp => {
                             rb = if pos < width && (p.a & 255) <= ch && ch <= (p.a >> 8) {
+                                if hops == 0 {
+                                    consume = int.widen(p.b)
+                                }
                                 1
                             } else {
                                 0
@@ -501,6 +499,9 @@ fn pike_onepass(
                                 for j in lo .. hi {
                                     let edge = re.edges[j]
                                     if edge.lo <= ch && ch <= edge.hi {
+                                        if hops == 0 {
+                                            consume = int.widen(edge.target)
+                                        }
                                         rb = 1
                                         break
                                     }
@@ -518,7 +519,10 @@ fn pike_onepass(
                 if rb == 2 || ra == rb {
                     return false
                 }
-                state = if ra == 1 {
+                state = if consume != ABSENT {
+                    pos += 1
+                    consume
+                } else if ra == 1 {
                     a_state
                 } else {
                     b_state
@@ -695,10 +699,10 @@ fn pike_run(
                                         later.extent = 0
                                     }
                                 }
-                                let mut k: u64 = 0
-                                while k < words {
-                                    c.work[flow.row + k] = c.work[row + k]
-                                    k += 1
+                                if words == 4 {
+                                    list.copy_within(mut c.work, row, flow.row, 4)
+                                } else {
+                                    list.copy_within(mut c.work, row, flow.row, words)
                                 }
                                 closure(re, flow, mut c.work, mut later, data, next_pos, successor)
                             }
@@ -730,10 +734,10 @@ fn pike_run(
                                         later.extent = 0
                                     }
                                 }
-                                let mut k: u64 = 0
-                                while k < words {
-                                    c.work[flow.row + k] = c.work[row + k]
-                                    k += 1
+                                if words == 4 {
+                                    list.copy_within(mut c.work, row, flow.row, 4)
+                                } else {
+                                    list.copy_within(mut c.work, row, flow.row, words)
                                 }
                                 closure(re, flow, mut c.work, mut later, data, next_pos, successor)
                             }

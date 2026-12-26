@@ -1,17 +1,68 @@
-# Benchmarks
+# Regex benchmarks
 
-`regex_bench.hirsel` times eight workloads: compile time and search time on 1 MiB texts.
-Each figure is the median of seven timed runs after one warm run that uses the same cache,
-read from `host.mono_ns`. The search answer printed next to each time (match count, match
-end or output length) must be the same in every version compared.
+Build the runner from the repository root. The path dependency selects this checkout.
+The runner and fixture generator use only Hirsel.
 
 ```sh
-hirsel build bench --frozen --release --package-store vendor --grant Clock --grant Stdout -o regex-bench
-./regex-bench
+hirsel build bench --frozen --release --package-store vendor \
+    --grant Args --grant Clock --grant Stdout --grant Stderr -o regex-bench
+./regex-bench --json
+./regex-bench --json fields 31
+./regex-bench --inputs > inputs
 ```
 
-Run it from the repository root. It times the library in the same checkout, so compare two
-versions by building it in a `git worktree` of each. The 1.0.0 figures below came from a checkout that predates `hirsel.hdata`.
+The default output is one JSON document. Select an exact workload name to isolate it
+under a profiler. The optional search sample count must be odd, between 1 and 100001.
+The runner exits unsuccessfully on an unknown name, pattern error, search limit or
+inconsistent answer. It writes the document only after all selected cases finish.
+
+Each `results` entry includes the name, pattern, operation, input size in bytes,
+calls per sample (`batch`), search median in nanoseconds per call (`median_ns`),
+integer decimal MB/s (`mb_s`), answer and median compilation time (`compile_ns`).
+Times use a monotonic clock. The initial compilation and one search batch warm up
+each case. Seven timed batches reuse its compiled pattern and scratch space.
+Separate compile timings cover seven fresh compilations. Throughput divides the
+**whole input length** by time. Use latency for anchored queries, which can return
+after inspecting a few bytes. They batch 4,096 calls per sample.
+
+| Operation | Answer |
+|---|---|
+| `count` | Number of non-overlapping matches |
+| `find`, `backtrack_find` | First match end in bytes, or zero on a miss |
+| `is_match` | 0 or 1 |
+| `resume_captures` | First match end, resuming every 4,096 work units |
+| `captures` | Sum of `(i + 1) * (1 + start + 3 * end)` over all present groups of all matches, including group 0 |
+| `replace` | Byte length after replacing every match with `[$0]` |
+
+## Comparing engines
+
+`--inputs [NAME]` emits the fixtures without timing. Read a tab-separated header
+(`name`, `op`, `pattern`, `bytes`, `batch`) up to LF, then exactly `bytes` bytes of UTF-8.
+The next header immediately follows the text. Patterns contain no literal tab or LF.
+Compare answers before times. The data consists of whole repeated blocks with space
+padding and an optional final match. The regular scans use exactly 1 MiB.
+
+- Literal hits, misses, rare bytes, folded literals, equal-width sets, differing
+  alternatives and sets with a nonliteral tail exercise the prefilter choices.
+- Line and character classes, late dates and anchored queries exercise DFA searches.
+  The three stream rows drive resumable capture searches. For engines without pause
+  support, use a single search for the first span and compare its end. One scan
+  crosses Unicode word boundaries. Another uses a seeded 4 KiB binary block and
+  an 18-place lookback to overflow the lazy DFA and continue with the PikeVM.
+- Mixed UTF-8 word classes, Han, Cyrillic folding, named log fields and replacements
+  exercise different character and capture costs. RE2 uses ASCII `\w` and `\b`;
+  omit `word` and `utf8-boundary` for RE2. The numeric run in `stream-unicode` is
+  separated by spaces and has the same boundaries in both modes.
+- The optional, nested and lazy cases stress repeated work. For parsers rejecting
+  `a?{25}a{25}`, use the equivalent `(?:a?){25}a{25}`. The empty-match scan uses
+  ASCII text with no `x`, so each byte boundary contributes one match.
+- Look-around and backreferences use the separate bounded backtracking engine.
+  Rust regex and RE2 lack these features. A limit is a failed run.
+
+## Historical fixtures
+
+The version comparisons below used the earlier word generator and its numbered
+workloads. Their inputs and answers differ from the current receipt suite.
 
 | # | Workload | Pattern | Text |
 |---|---|---|---|

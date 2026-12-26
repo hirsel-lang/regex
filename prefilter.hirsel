@@ -619,7 +619,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
     let width = needle_width(needles.values[0])
     let literals = needles.end
     let (has_col, col, col_k, col_bytes, col_w) = best_byte_column(needles, width)
-    if has_col && col_w <= 50 {
+    if has_col && (literals == 1 || col_w <= 50) {
         let mut p = no_prefilter()
         p.kind = ExactSet
         p.scan = ScanBytes
@@ -632,6 +632,24 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
         p.scan_bytes[1] = col_bytes[1]
         p.scan_bytes[2] = col_bytes[2]
         p.scan_bytes[3] = col_bytes[3]
+        if literals == 1 {
+            let items = needles.values[0].items
+            let mut other: u64 = if col == 0 {
+                1
+            } else {
+                0
+            }
+            for i in 0u64 .. width {
+                if items[i] != items[col]
+                    && (
+                        items[other] == items[col] || byte_rank(items[i]) < byte_rank(items[other])
+                    ) {
+                    other = i
+                }
+            }
+            p.scan_cols[0] = int.narrow(other)
+            p.scan_bytes[1] = items[other]
+        }
         return p
     }
     if width == 2 {
@@ -1119,7 +1137,7 @@ fn delimited_at(data: Bytes, d: Delimiter, at: u64) -> Option[Match] {
 fn exact_set(needles: Needles) -> bool {
     if needles.has_assertion
         || needles.full
-        || needles.end < 2
+        || needles.end == 0
         || needles.end > 8
         || needles.values[0].width < 2 {
         return false
@@ -2332,6 +2350,9 @@ fn scan_tuple2_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u6
 }
 
 fn scan_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    if p.literals == 1 {
+        return memmem_at(data, table, p, at)
+    }
     match p.scan {
         ScanBytes => scan_bytes_at(data, table, p, at),
         ScanPair2 => scan_pair2_at(data, p, at),
@@ -2372,7 +2393,14 @@ fn count_exact_bytes(data: Bytes, table: Bytes, p: Prefilter) -> u64 {
         let mut mb = simd.eq(b, v0)
         let mut mc = simd.eq(c, v0)
         let mut md = simd.eq(d, v0)
-        if count >= 2 {
+        if p.literals == 1 {
+            let other = pos + int.widen(p.scan_cols[0])
+            let second = list.slice(data, other, other + 128)
+            ma = ma & simd.eq(list.lanes(second, 0), v1)
+            mb = mb & simd.eq(list.lanes(second, 32), v1)
+            mc = mc & simd.eq(list.lanes(second, 64), v1)
+            md = md & simd.eq(list.lanes(second, 96), v1)
+        } else if count >= 2 {
             ma = ma | simd.eq(a, v1)
             mb = mb | simd.eq(b, v1)
             mc = mc | simd.eq(c, v1)

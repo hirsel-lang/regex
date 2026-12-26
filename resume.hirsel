@@ -283,16 +283,12 @@ fn enter_state(
     data: Bytes,
     mut s: CaptureSearch,
 ) -> bool {
-    let behind = byte_behind(data, s.pos, d.reverse)
-    if d.quit && behind >= 128 && behind != DFA_INPUT_END {
-        return false
-    }
     let entry = if d.reverse {
         re.reverse_start
     } else {
         re.start
     }
-    let state = dfa_start(mut work, d, re.look_mask, entry, behind, true, mut s.clears)
+    let state = dfa_start(mut work, d, re.look_mask, entry, data, s.pos, true, mut s.clears)
     s.state = int.widen(state)
     state != DFA_UNKNOWN
 }
@@ -310,6 +306,7 @@ fn step_half(
     let d = dfa_layout(re, c, reverse)
     let width = list.len(data)
     let limit = s.limit
+    let mut last = ScalarContext(lo: 0, hi: 0, kind: 0)
     let row_base = int.wrapping_sub(d.transitions, d.columns)
     loop {
         if left == 0 {
@@ -402,12 +399,14 @@ fn step_half(
             edge = dfa_transition(
                 re,
                 program,
-                re.edges,
                 mut c.work,
                 d,
                 int.narrow(state),
                 col,
                 ch,
+                data,
+                pos,
+                mut last,
                 mut s.clears,
             )
         }
@@ -649,8 +648,10 @@ fn step_threads(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut 
                 ByteOp | SparseOp => {
                     if more {
                         if let Some(target) = target_of(re, inst, ch) {
-                            for k in 0u64 .. words {
-                                c.work[flow.row + k] = c.work[row + k]
+                            if words == 4 {
+                                list.copy_within(mut c.work, row, flow.row, 4)
+                            } else {
+                                list.copy_within(mut c.work, row, flow.row, words)
                             }
                             closure(re, flow, mut c.work, mut s.later, data, pos + 1, target)
                         }

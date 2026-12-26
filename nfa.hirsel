@@ -288,6 +288,10 @@ const LOOK_CR: u8 = 4
 
 const LOOK_WORD: u8 = 8
 
+const LOOK_UNICODE: u8 = 16
+
+const LOOK_BYTE_WORD: u8 = 32
+
 type Assembler {
     dag: DagPool,
     dag_states: List[u32],
@@ -299,7 +303,6 @@ type Assembler {
     ops_used: u64,
     edges_used: u64,
     look_mask: u8,
-    quit_non_ascii: bool,
     pref_node: u64,
     pref_start: u64
 }
@@ -467,7 +470,11 @@ fn emit_assert(mut a: Assembler, n: Node, following: u64) -> u64 {
         edge_bounds(mut a, 97, 122)
         if (modes & (UNICODE | LATIN1)) != 0 {
             edge_bounds(mut a, 128, 255)
-            a.quit_non_ascii = true
+            a.look_mask |= if (modes & (LATIN1 | POSIX)) == 0 {
+                LOOK_UNICODE
+            } else {
+                LOOK_BYTE_WORD
+            }
         }
     }
     emit(mut a, AssertOp, n.a, modes, following)
@@ -773,7 +780,6 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         ops_used: 0,
         edges_used: 0,
         look_mask: 0,
-        quit_non_ascii: false,
         pref_node: plan.node_id,
         pref_start: 0,
     )
@@ -804,12 +810,14 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         map[b] = int.narrow(classes - 1)
         b += 1
     }
+    if (a.look_mask & LOOK_UNICODE) != 0 && !anywhere {
+        classes += 2 * (classes - int.widen(map[128]))
+    }
     let Assembler(
         fw: take f_program,
         rv: take r_program,
         sparse_edges: take transitions,
         look_mask,
-        quit_non_ascii: quit,
         pref_start: pre_reverse,
         ..,
     ) = take a
@@ -835,7 +843,6 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         anchored_start,
         can_empty: f.can_empty,
         look_mask,
-        quit_non_ascii: quit,
         longest,
         anywhere,
     ))

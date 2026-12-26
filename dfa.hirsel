@@ -44,6 +44,8 @@ const DFA_LF: u32 = 3
 
 const DFA_CR: u32 = 4
 
+const DFA_UNICODE_WORD: u32 = 5
+
 // The second word of a key: the context, and whether the key is packed.
 const DFA_CONTEXT: u32 = 0xFF
 
@@ -135,7 +137,7 @@ type DfaLayout: key {
     scratch: u64,
     width: u64,
     has_look: bool,
-    quit: bool,
+    wide_word: bool,
     start_bit: u32,
     start_entry: u32,
     anchored: u32,
@@ -184,7 +186,7 @@ fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
             nf
         },
         has_look: re.look_mask != 0,
-        quit: re.quit_non_ascii,
+        wide_word: (re.look_mask & (LOOK_UNICODE | LOOK_BYTE_WORD)) != 0,
         start_bit: if !reverse && scans_prefix(re.pref_plan.kind) {
             DFA_START
         } else {
@@ -244,7 +246,14 @@ fn dfa_look(kind: AssertKind, mode: u64, left: u32, right: u32) -> bool {
                         )
                 )
         },
-        _ => word_assertion(kind, left == DFA_WORD, right == DFA_WORD),
+        _ => {
+            let unicode = (mode & UNICODE) != 0
+            word_assertion(
+                kind,
+                left == DFA_WORD || (unicode && left == DFA_UNICODE_WORD),
+                right == DFA_WORD || (unicode && right == DFA_UNICODE_WORD),
+            )
+        },
     }
 }
 
@@ -470,16 +479,64 @@ fn dfa_intern(
     (from, DFA_UNKNOWN)
 }
 
+type ScalarContext: key {
+    lo: u64,
+    hi: u64,
+    kind: u32,
+}
+
+fn wide_context(d: DfaLayout, mask: u8, data: Bytes, i: u64, mut last: ScalarContext) -> u32 {
+    if d.anywhere || (mask & LOOK_BYTE_WORD) != 0 {
+        return DFA_QUIT
+    }
+    if last.lo <= i && i < last.hi {
+        return last.kind
+    }
+    let Some((c, hi)) = scalar_before(data, i + 1) else {
+        return DFA_QUIT
+    }
+    if hi <= i {
+        return DFA_QUIT
+    }
+    let kind = if word_char(c) {
+        DFA_UNICODE_WORD
+    } else {
+        DFA_OTHER
+    }
+    last = ScalarContext(lo: hi - char.utf8_len(c), hi, kind)
+    kind
+}
+
 fn dfa_start(
     mut work: List[u32],
     d: DfaLayout,
     look_mask: u8,
     entry: u64,
-    ch: u64,
+    data: Bytes,
+    pos: u64,
     ordinary: bool,
     mut clears: u64,
 ) -> u32 {
-    let context = dfa_beside(look_mask, ch)
+    let ch = byte_behind(data, pos, d.reverse)
+    let context = if d.wide_word && ch >= 128 && ch != DFA_INPUT_END {
+        let mut last = ScalarContext(lo: 0, hi: 0, kind: 0)
+        wide_context(
+            d,
+            look_mask,
+            data,
+            if d.reverse {
+                pos
+            } else {
+                pos - 1
+            },
+            mut last,
+        )
+    } else {
+        dfa_beside(look_mask, ch)
+    }
+    if context == DFA_QUIT {
+        return DFA_UNKNOWN
+    }
     // Without look assertions, the anchored prefilter entry can use an
     // otherwise unused context slot. There is one such entry per direction.
     let kind: u64 = if !d.has_look && !ordinary {
@@ -740,31 +797,56 @@ fn dfa_pack(mut work: List[u32], d: DfaLayout, len_out: u64) -> u64 {
     words
 }
 
-// Builds and caches the transition of state over the bytes of class col, of which ch
-// is one. Whether an empty match may be reported is the same for every byte of the class:
-// a forward state stands at a scalar boundary unless ch is a continuation byte, and some patterns
-// match at any byte.
+// A raw non-ASCII column stays unknown for a wide word assertion. Two columns
+// per class distinguish the scalar's word property, including on reverse scans.
 fn dfa_transition(
     re: Regex,
     program: List[NfaState],
-    edges: List[NfaEdge],
     mut work: List[u32],
     d: DfaLayout,
     state: u32,
-    col: u64,
+    raw: u64,
     ch: u64,
+    data: Bytes,
+    pos: u64,
+    mut last: ScalarContext,
     mut clears: u64,
 ) -> u32 {
-    work[H_MISSES] = int.wrapping_add(work[H_MISSES], 1)
-    if d.quit && ch >= 128 && ch != DFA_INPUT_END {
-        work[dfa_row(d, state) + col] = DFA_QUIT
-        return DFA_QUIT
+    let mut col = raw
+    let ahead = if d.wide_word && ch >= 128 && ch != DFA_INPUT_END {
+        let kind = wide_context(
+            d,
+            re.look_mask,
+            data,
+            if d.reverse {
+                pos - 1
+            } else {
+                pos
+            },
+            mut last,
+        )
+        if kind == DFA_QUIT {
+            return DFA_QUIT
+        }
+        let count: u64 = int.widen(re.class_map[255] - re.class_map[128]) + 1
+        col += if kind == DFA_UNICODE_WORD {
+            2 * count
+        } else {
+            count
+        }
+        let cached = work[dfa_row(d, state) + col]
+        if cached != DFA_UNKNOWN {
+            return cached
+        }
+        kind
+    } else {
+        dfa_beside(re.look_mask, ch)
     }
+    work[H_MISSES] = int.wrapping_add(work[H_MISSES], 1)
     let key = dfa_key(work, d, state)
     let len: u64 = int.widen(work[key])
     let behind = work[key + 1] & DFA_CONTEXT
     let packed = (work[key + 1] & DFA_PACKED) != 0
-    let ahead = dfa_beside(re.look_mask, ch)
     let at_boundary = d.reverse || d.anywhere || (ch & 0xC0) != 0x80
     let (left, right) = if d.reverse {
         (ahead, behind)
@@ -773,7 +855,7 @@ fn dfa_transition(
     }
     let found = dfa_walk(
         program,
-        edges,
+        re.edges,
         mut work,
         d,
         key + 2,
@@ -845,7 +927,7 @@ fn dfa_class_self_loops(
     packed: bool,
     ch: u64,
 ) -> bool {
-    if d.quit && ch >= 128 {
+    if d.wide_word && ch >= 128 {
         return false
     }
     let ahead = dfa_beside(look_mask, ch)
@@ -956,7 +1038,7 @@ fn dfa_compute_accel(
         }
         b = hi
     }
-    let mut full_ok = !d.quit
+    let mut full_ok = !d.wide_word
     let mut full_count = ascii_count
     let mut fb0 = ab0
     let mut fb1 = ab1
@@ -1535,20 +1617,7 @@ fn dfa_search(
         return dfa_retry(mut work, query.begin, pos)
     }
     let skip_enabled = query.skip_enabled && d.start_bit != 0
-    let mut behind: u64 = if reverse {
-        if pos == width {
-            DFA_INPUT_END
-        } else {
-            int.widen(data[pos])
-        }
-    } else if pos == 0 {
-        DFA_INPUT_END
-    } else {
-        int.widen(data[pos - 1])
-    }
-    if d.quit && behind >= 128 && behind != DFA_INPUT_END {
-        return dfa_retry(mut work, query.begin, pos)
-    }
+    let mut last = ScalarContext(lo: 0, hi: 0, kind: 0)
     let mut clears: u64 = 0
     let mut state: u32 = 0
     if !d.has_look && query.ordinary_entry {
@@ -1560,7 +1629,8 @@ fn dfa_search(
             d,
             re.look_mask,
             query.entry,
-            behind,
+            data,
+            pos,
             query.ordinary_entry,
             mut clears,
         )
@@ -1589,22 +1659,15 @@ fn dfa_search(
                         scanned += hit - pos
                         pos = hit
                         if d.has_look {
-                            behind = if pos == 0 {
-                                DFA_INPUT_END
-                            } else {
-                                int.widen(data[pos - 1])
-                            }
                             dfa_bytes(mut work, d, scanned)
                             scanned = 0
-                            if d.quit && behind >= 128 && behind != DFA_INPUT_END {
-                                return dfa_retry(mut work, query.begin, pos)
-                            }
                             state = dfa_start(
                                 mut work,
                                 d,
                                 re.look_mask,
                                 query.entry,
-                                behind,
+                                data,
+                                pos,
                                 true,
                                 mut clears,
                             )
@@ -1732,7 +1795,19 @@ fn dfa_search(
         if edge == DFA_UNKNOWN {
             dfa_bytes(mut work, d, scanned)
             scanned = 0
-            edge = dfa_transition(re, program, re.edges, mut work, d, state, col, ch, mut clears)
+            edge = dfa_transition(
+                re,
+                program,
+                mut work,
+                d,
+                state,
+                col,
+                ch,
+                data,
+                pos,
+                mut last,
+                mut clears,
+            )
             if edge == DFA_UNKNOWN {
                 return dfa_retry(mut work, query.begin, pos)
             }

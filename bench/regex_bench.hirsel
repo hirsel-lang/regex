@@ -1,205 +1,356 @@
-// Six workloads of hirsel.ai/regex: compile time and throughput, the median of seven
-// timed runs after one warm run with the same cache. See bench/README.md.
 const RUNS: u64 = 7
 
 const MIB: u64 = 1048576
 
-fn line(out: Stdout, row: String) waits {
-    result.unwrap(stdout.write(out, row))
+type Op: key = Count | Find | IsMatch | Resume | Captures | Replace | Backtrack
+
+type Case {
+    name: String,
+    pattern: String,
+    op: Op,
+    block: String,
+    suffix: String,
+    size: u64,
+    batch: u64,
 }
 
-// The words of spec, which separates them with `|`.
-fn words(spec: String) -> List[String] {
-    let mut w: List[String] = list.new()
-    let mut cur = string.new()
-    let mut at: u64 = 0
-    loop {
-        match string.next_scalar(spec, at) {
-            Some((c, next)) => {
-                if c == '|' {
-                    list.push(mut w, take cur)
-                    cur = string.new()
-                } else {
-                    string.push_char(mut cur, c)
-                }
-                at = next
-            },
-            None => {
-                break
-            },
-        }
-    }
-    list.push(mut w, take cur)
-    take w
-}
-
-// Repeats the words of spec in a fixed order until the text holds n bytes.
-fn text(spec: String, n: u64) -> String {
-    let ws = words(spec)
-    let mut s = string.new()
-    let mut i: u64 = 0
-    while string.byte_len(s) < n {
-        string.push(mut s, ws[(i * 7 + i / 5) % list.len(ws)])
-        string.push(
-            mut s,
-            if i % 13 == 12 {
-                "\n"
-            } else {
-                " "
-            },
-        )
-        i += 1
-    }
-    take s
-}
-
-fn prose() -> String {
-    text(
-        "the|detective|said|that|Sherlock|was|in|London|with|a|pipe|and|Watson|wrote|it|all|down|while|rain|fell|on|Baker|Street|Holmes|smiled|Moriarty|waited",
-        MIB,
+fn sample(
+    name: String,
+    pattern: String,
+    op: Op,
+    block: String,
+    suffix: String,
+    size: u64,
+    batch: u64,
+) -> Case {
+    Case(
+        name: clone(name),
+        pattern: clone(pattern),
+        op: op,
+        block: clone(block),
+        suffix: clone(suffix),
+        size: size,
+        batch: batch,
     )
 }
 
-fn mixed() -> String {
-    text("word|naïve|café|привет|мир|字|漢字です|λόγος|مرحبا|🐑|Straße|x1", MIB)
+fn scan(name: String, pattern: String, op: Op, block: String) -> Case {
+    sample(name, pattern, op, block, "", MIB, 1)
 }
 
-fn han() -> String {
-    text("漢字|中文文本|日本語|かな|東京都|、|。", MIB)
-}
-
-fn cyrillic() -> String {
-    text("привет|Здравствуй|мир|дом|ПРИВЕТ|книга|здравствуйте", MIB)
-}
-
-fn logs() -> String {
-    text("ERROR: 42|WARN: 7|INFO: 1003|request|id=17|path=/api|INFO: 5|took|12ms", MIB)
-}
-
-fn dated() -> String {
-    let mut s = string.from("x")
-    string.push(mut s, text("2024-01-02|level|ok|line", MIB))
-    take s
-}
-
-fn error_first() -> String {
-    let mut s = string.from("ERROR: boot")
-    string.push(mut s, text("2024-01-02|level|ok|line", MIB))
-    take s
-}
-
-fn median(mut xs: List[u64]) -> u64 {
-    list.sort_ordered(mut xs)
-    xs[list.len(xs) / 2]
-}
-
-fn report(out: Stdout, name: String, op: String, len: u64, ns: u64, answer: u64) waits {
-    let mut row = string.from(name)
-    string.push(mut row, "\t")
-    string.push(mut row, op)
-    string.push(mut row, "\tns=")
-    string.push(mut row, "\(ns)")
-    if len > 0 {
-        string.push(mut row, "\tMB/s=")
-        string.push(mut row, "\(if ns == 0 { 0 } else { len * 1000 / ns })")
+fn binary_block() -> String {
+    let mut rng = std.rand.new(0x2545F4914F6CDD1D, 1)
+    let mut block = string.with_capacity(4096)
+    for _ in 0u64 .. 4096 {
+        string.push_char(
+            mut block,
+            if (std.rand.next(mut rng) & 1) == 0 {
+                '0'
+            } else {
+                '1'
+            },
+        )
     }
-    string.push(mut row, "\tanswer=")
-    string.push(mut row, "\(answer)")
-    string.push(mut row, "\n")
-    line(out, row)
+    take block
 }
 
-fn compile_ns(clock: Clock, pattern: String) -> u64 {
-    let mut times: List[u64] = list.new()
-    for _ in 0u64 .. RUNS {
-        let start = host.mono_ns(clock)
-        let compiled = regex.new(pattern)
-        let elapsed = host.mono_ns(clock) - start
-        if let Error(_) = compiled {
-            return 0
-        }
-        list.push(mut times, elapsed)
-    }
-    median(mut times)
-}
-
-// op 0 counts matches, 1 finds from 0, 2 walks captures, 3 replaces with [$0].
-fn timed(clock: Clock, re: regex.Regex, s: String, op: u64) -> (u64, u64) {
-    let mut c = regex.cache(re)
-    let mut g = regex.groups(re)
-    let mut times: List[u64] = list.new()
-    let mut answer: u64 = 0
-    for run in 0u64 .. RUNS + 1 {
-        let start = host.mono_ns(clock)
-        answer = if op == 0 {
-            regex.count(re, mut c, s)
-        } else if op == 1 {
-            match regex.find(re, mut c, s, 0) {
-                Some(m) => m.end,
-                None => 0,
-            }
-        } else if op == 2 {
-            let mut k = regex.cursor(0)
-            let mut n: u64 = 0
-            while regex.next_captures(re, mut c, s, mut k, mut g) {
-                n += 1
-            }
-            n
-        } else {
-            string.byte_len(regex.replace(re, mut c, s, "[$0]"))
-        }
-        let elapsed = host.mono_ns(clock) - start
-        if run > 0 {
-            list.push(mut times, elapsed)
-        }
-    }
-    (median(mut times), answer)
-}
-
-fn workload(clock: Clock, out: Stdout, name: String, pattern: String, s: String, op: u64) waits {
-    let ops: Inline[String, 4] = ["count", "find", "captures", "replace"]
-    match regex.new(pattern) {
-        Ok(re) => {
-            report(out, name, "compile", 0, compile_ns(clock, pattern), regex.size(re))
-            let (ns, answer) = timed(clock, re, s, op)
-            report(out, name, ops[op], string.byte_len(s), ns, answer)
-        },
-        Error(_) => {
-            let mut row = string.from(name)
-            string.push(mut row, "\trefused\n")
-            line(out, row)
-        },
-    }
-}
-
-pub fn main(clock: Clock, out: Stdout) -> Result[(), Exit] waits {
-    let english = prose()
-    workload(clock, out, "1 literals", "Sherlock|Holmes|Watson|Moriarty", english, 0)
-    let utf8 = mixed()
-    workload(clock, out, "2 word", "\\w+", utf8, 0)
-    let cjk = han()
-    workload(clock, out, "3a han", "\\p{Han}+", cjk, 0)
-    workload(clock, out, "3b han-range", "[\\x{4E00}-\\x{9FFF}]+", cjk, 0)
-    let ru = cyrillic()
-    workload(clock, out, "3c cyrillic", "(?i)привет|здравствуй", ru, 0)
-    workload(clock, out, "4a date-miss", "^\\d{4}-\\d{2}-\\d{2}", dated(), 1)
-    workload(clock, out, "4b error-hit", "\\AERROR:", error_first(), 1)
-    let structured = logs()
+fn suite() -> List[Case] {
+    let prose = "the detective said Sherlock Holmes was in London with Watson and Moriarty.\n"
+    let noise = "the detective looked through the papers in the library at Baker Street.\n"
+    let codes = "alpha bravo delta tango hotel samba omega zulu! on the radio.\n"
+    let set = "alpha|bravo|delta|tango|hotel|samba|omega|zulu!"
+    let logs = "INFO: 1003 path=/api took 12ms\nERROR: 42 request id=17\nWARN: 7 retry\n"
     let levels = "(?P<lvl>ERROR|WARN|INFO): ([0-9]+)"
-    workload(clock, out, "5a levels", levels, structured, 0)
-    workload(clock, out, "5b levels", levels, structured, 2)
-    workload(clock, out, "5c levels", levels, structured, 3)
-    let mut a = string.new()
-    string.push_repeat(mut a, "a", 10240)
-    workload(clock, out, "6a optional", "a?{25}a{25}", a, 0)
-    workload(clock, out, "6b nested", "(a+)+b", a, 0)
-    let mut short = string.new()
-    string.push_repeat(mut short, "a", 16384)
-    workload(clock, out, "7a lazy", "a*?b|a", short, 0)
-    workload(clock, out, "7b lazy", "a*?b|a", short, 2)
-    workload(clock, out, "7c lazy", "a*?b|a", short, 3)
-    workload(clock, out, "8a dot", "(?m)^.*:|[a-z]+", structured, 0)
-    workload(clock, out, "8b word-captures", "([a-zA-Z]+)[:=] ?(\\w+)", structured, 2)
-    workload(clock, out, "8c empty", "x*", english, 0)
+    let mixed = "word naïve café привет мир 字 漢字です λόγος مرحبا 🐑 Straße x1\n"
+    let cjk = "漢字 中文文本 日本語 かな 東京都 、 。\n"
+    let dates = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    [
+        scan("literal-hit", "Sherlock", Count, prose),
+        scan("literal-miss", "Sherlock", Count, noise),
+        scan("byte-miss", "#", Count, noise),
+        scan("rare-byte", "the quick #fox", Count, noise),
+        scan("literal-fold", "(?i)sherlock", Count, prose),
+        scan("memmem", "detective [a-z]+", Count, noise),
+        scan("teddy-hit", set, Count, codes),
+        scan("teddy-miss", set, Count, noise),
+        scan("alternation", "Sherlock|Holmes|Watson|Moriarty", Count, prose),
+        scan(
+            "prefix-set",
+            "(?:alpha|bravo|delta|tango|hotel|samba|omega|zulu!) [a-z]+",
+            Count,
+            codes,
+        ),
+        scan("dfa-lines", "(?m)^.*:|[a-z]+", Count, logs),
+        scan("dfa-classes", "[A-Za-z]+[0-9]*|[0-9]+", Count, logs),
+        sample("find-late", dates, Find, logs, "2024-01-02", MIB, 1),
+        sample("is-match-late", dates, IsMatch, logs, "2024-01-02", MIB, 1),
+        sample("stream-dfa", dates, Resume, logs, "2024-01-02", MIB, 1),
+        sample("stream-thrash", "[01]*1[01]{18}", Resume, binary_block(), "", 65536, 1),
+        sample("stream-unicode", "\\b[0-9]{4}\\b", Resume, mixed, " 2024", MIB, 1),
+        sample("anchored-miss", "^\\d{4}-\\d{2}-\\d{2}", Find, logs, "", MIB, 4096),
+        sample("anchored-hit", "\\AINFO:", IsMatch, logs, "", MIB, 4096),
+        scan("word", "\\w+", Count, mixed),
+        scan("word-ascii", "\\w+", Count, prose),
+        scan("han", "\\p{Han}+", Count, cjk),
+        scan("han-range", "[\\x{4E00}-\\x{9FFF}]+", Count, cjk),
+        scan(
+            "cyrillic",
+            "(?i)привет|здравствуй",
+            Count,
+            "привет Здравствуй мир дом ПРИВЕТ книга здравствуйте\n",
+        ),
+        scan("utf8-boundary", "\\b\\w+\\b", Count, mixed),
+        scan("levels", levels, Count, logs),
+        scan("captures", levels, Captures, logs),
+        scan("fields", "(?P<key>[a-zA-Z]+)[:=] ?(\\w+)", Captures, logs),
+        scan("replace", levels, Replace, logs),
+        sample("optional", "a?{25}a{25}", Count, "a", "", 10000, 1),
+        sample("nested", "(a+)+b", Count, "a", "", 10240, 1),
+        sample("lazy", "a*?b|a", Count, "a", "", 16384, 1),
+        sample("lazy-captures", "a*?b|a", Captures, "a", "", 16384, 1),
+        sample("lazy-replace", "a*?b|a", Replace, "a", "", 16384, 1),
+        scan("empty", "x*", Count, prose),
+        sample(
+            "look-around",
+            "(?<=id=)[0-9]+(?=;)",
+            Backtrack,
+            "id=123, size=48 ",
+            "id=987;",
+            65536,
+            1,
+        ),
+        sample("backref", "([a-z]+):\\1\\b", Backtrack, "foo:bar zip:zap ", "key:key ", 65536, 1),
+    ]
+}
+
+fn haystack(c: Case) -> String {
+    let mut s = string.new()
+    let n = c.size - string.byte_len(c.suffix)
+    string.push_repeat(mut s, c.block, n / string.byte_len(c.block))
+    string.push_repeat(mut s, " ", n - string.byte_len(s))
+    string.push(mut s, c.suffix)
+    take s
+}
+
+fn label(op: Op) -> String {
+    match op {
+        Count => "count",
+        Find => "find",
+        IsMatch => "is_match",
+        Resume => "resume_captures",
+        Captures => "captures",
+        Replace => "replace",
+        Backtrack => "backtrack_find",
+    }
+}
+
+fn search(
+    re: regex.Regex,
+    mut cache: regex.Cache,
+    mut groups: regex.Groups,
+    text: String,
+    op: Op,
+) -> u64 {
+    match op {
+        Count => regex.count(re, mut cache, text),
+        Find => match regex.find(re, mut cache, text, 0) {
+            Some(m) => m.end,
+            None => 0,
+        },
+        IsMatch => if regex.is_match(re, mut cache, text, 0) {
+            1
+        } else {
+            0
+        },
+        Resume => {
+            let mut k = regex.capture_search(0)
+            let mut spent: u64 = 0
+            loop {
+                match regex.resume_captures(
+                    re,
+                    mut cache,
+                    string.as_bytes(text),
+                    mut k,
+                    mut groups,
+                    4096,
+                    mut spent,
+                ) {
+                    Found => return option.unwrap(regex.group(groups, 0)).end,
+                    NotFound => return 0,
+                    Paused => {},
+                }
+            }
+        },
+        Captures => {
+            let mut k = regex.cursor(0)
+            let mut sum: u64 = 0
+            while regex.next_captures(re, mut cache, text, mut k, mut groups) {
+                for i in 0u64 .. regex.group_len(re) {
+                    if let Some(m) = regex.group(groups, i) {
+                        sum += (i + 1) * (1 + m.start + 3 * m.end)
+                    }
+                }
+            }
+            sum
+        },
+        Replace => string.byte_len(regex.replace(re, mut cache, text, "[$0]")),
+        Backtrack => fail("expected a regular search"),
+    }
+}
+
+type Measurement: key {
+    ns: u64,
+    compile_ns: u64,
+    answer: u64,
+}
+
+fn median(mut times: List[u64]) -> u64 {
+    list.sort_ordered(mut times)
+    times[list.len(times) / 2]
+}
+
+fn measure(clock: Clock, c: Case, text: String, runs: u64) -> Option[Measurement] {
+    let mut times: List[u64] = list.new()
+    let mut compile: List[u64] = list.new()
+    let mut answer: u64 = 0
+    if c.op == Backtrack {
+        let options = regex.backtrack.Options(
+            syntax: regex.backtrack.Pcre,
+            ignore_case: false,
+            newline: false,
+        )
+        let Ok(re) = regex.backtrack.new(c.pattern, options) else {
+            return None
+        }
+        let mut scratch = regex.backtrack.scratch(re, regex.backtrack.DEFAULT_BYTES)
+        let data = string.as_bytes(text)
+        for run in 0u64 .. runs + 1 {
+            let start = host.mono_ns(clock)
+            let value = match regex.backtrack.find(
+                re,
+                mut scratch,
+                data,
+                0,
+                regex.backtrack.DEFAULT_STEPS,
+            ) {
+                Found(m) => m.end,
+                NotFound => 0,
+                StepLimit | MemoryLimit => return None,
+            }
+            let elapsed = host.mono_ns(clock) - start
+            if run > 0 {
+                if value != answer {
+                    return None
+                }
+                list.push(mut times, elapsed)
+            }
+            answer = value
+        }
+        for _ in 0u64 .. RUNS {
+            let start = host.mono_ns(clock)
+            let Ok(_) = regex.backtrack.new(c.pattern, options) else {
+                return None
+            }
+            list.push(mut compile, host.mono_ns(clock) - start)
+        }
+    } else {
+        let Ok(re) = regex.new(c.pattern) else {
+            return None
+        }
+        let mut cache = regex.cache(re)
+        let mut groups = regex.groups(re)
+        for run in 0u64 .. runs + 1 {
+            let mut total: u64 = 0
+            let start = host.mono_ns(clock)
+            for _ in 0u64 .. c.batch {
+                total += search(re, mut cache, mut groups, text, c.op)
+            }
+            let elapsed = host.mono_ns(clock) - start
+            if run > 0 {
+                if total != answer {
+                    return None
+                }
+                list.push(mut times, elapsed / c.batch)
+            }
+            answer = total
+        }
+        answer /= c.batch
+        for _ in 0u64 .. RUNS {
+            let start = host.mono_ns(clock)
+            let Ok(_) = regex.new(c.pattern) else {
+                return None
+            }
+            list.push(mut compile, host.mono_ns(clock) - start)
+        }
+    }
+    Some(Measurement(ns: median(mut times), compile_ns: median(mut compile), answer: answer))
+}
+
+fn receipt(c: Case, m: Measurement) -> String {
+    let mb_s = if m.ns == 0 {
+        0
+    } else {
+        c.size * 1000 / m.ns
+    }
+    let mut s = string.from(
+        "{\"name\":\(std.json.quote(c.name)),\"op\":\"\(label(c.op))\",\"pattern\":\(std.json.quote(c.pattern))",
+    )
+    string.push(
+        mut s, ",\"bytes\":\(c.size),\"batch\":\(c.batch),\"median_ns\":\(m.ns),\"mb_s\":\(mb_s),\"answer\":\(m.answer),\"compile_ns\":\(m.compile_ns)}",
+    )
+    take s
+}
+
+pub fn main(clock: Clock, argv: Args, out: Stdout, err: Stderr) -> Result[(), Exit] waits {
+    let mode = match args.get(argv, 0) {
+        Some(s) => string.from(s),
+        None => "--json",
+    }
+    let name = args.get(argv, 1)
+    let runs = match args.get(argv, 2) {
+        Some(n) => result.unwrap_or(int.parse::[u64](n), 0),
+        None => RUNS,
+    }
+    if args.len(argv) > 3
+        || (mode == "--inputs" && args.len(argv) > 2)
+        || runs % 2 == 0
+        || runs > 100001
+        || !(mode == "--json" || mode == "--inputs") {
+        let _ = stderr.write_line(err, "usage: regex-bench [--json | --inputs] [NAME [ODD_RUNS]]")
+        return Error(Exit(status: 2))
+    }
+    let mut results = string.new()
+    let mut matched = false
+    for c in suite() {
+        if let Some(want) = name {
+            if want != c.name {
+                continue
+            }
+        }
+        let text = haystack(c)
+        if mode == "--inputs" {
+            let header = "\(c.name)\t\(label(c.op))\t\(c.pattern)\t\(c.size)\t\(c.batch)\n"
+            result.unwrap(stdout.write(out, header))
+            result.unwrap(stdout.write(out, text))
+        } else {
+            let Some(m) = measure(clock, c, text, runs) else {
+                let _ = stderr.write_line(err, "failed to benchmark \(c.name)")
+                return Error(Exit(status: 1))
+            }
+            if matched {
+                string.push(mut results, ",\n")
+            }
+            string.push(mut results, receipt(c, m))
+        }
+        matched = true
+    }
+    if !matched {
+        let _ = stderr.write_line(err, "unknown workload")
+        return Error(Exit(status: 2))
+    }
+    if mode == "--json" {
+        let json = "{\"engine\":\"hirsel.ai/regex@2\",\"warmup\":1,\"runs\":\(runs),\"compile_runs\":\(RUNS),\"results\":[\n\(results)]}\n"
+        result.unwrap(stdout.write(out, json))
+    }
     Ok(())
 }

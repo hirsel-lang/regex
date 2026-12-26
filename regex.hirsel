@@ -24,7 +24,6 @@ pub opaque type Regex: shareable + cross {
     anchored_start: bool,
     can_empty: bool,
     look_mask: u8,
-    quit_non_ascii: bool,
     longest: bool,
     // A match may begin and end at any byte.
     anywhere: bool
@@ -448,7 +447,6 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
                 data,
                 span.start,
                 span.end,
-                re.anchored,
             ) {
                 return Some(span)
             }
@@ -464,16 +462,7 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
             Found(end) => {
                 let span = Match(start: 0, end)
                 if vm_groups > 1 {
-                    if pike_onepass(
-                        re,
-                        mut c.work,
-                        c.slices.saved,
-                        2 * vm_groups,
-                        data,
-                        0,
-                        end,
-                        re.anchored,
-                    ) {
+                    if pike_onepass(re, mut c.work, c.slices.saved, 2 * vm_groups, data, 0, end) {
                         return Some(span)
                     }
                     return pike_search(re, mut c, data, 0, end, re.anchored, vm_groups)
@@ -497,7 +486,6 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
                         data,
                         span.start,
                         span.end,
-                        re.anchored,
                     ) {
                         return Some(span)
                     }
@@ -528,7 +516,6 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
                     data,
                     fwd.hit_at,
                     end,
-                    re.anchored,
                 ) {
                 return Some(Match(start: fwd.hit_at, end))
             }
@@ -544,7 +531,6 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
                             data,
                             start,
                             end,
-                            re.anchored,
                         ) {
                             return Some(span)
                         }
@@ -764,7 +750,6 @@ fn search_with_layouts(
                 data,
                 span.start,
                 span.end,
-                re.anchored,
             ) {
                 return Some(span)
             }
@@ -787,16 +772,7 @@ fn search_with_layouts(
             Found(end) => {
                 let span = Match(start: 0, end)
                 if vm_groups > 1 {
-                    if pike_onepass(
-                        re,
-                        mut c.work,
-                        c.slices.saved,
-                        2 * vm_groups,
-                        data,
-                        0,
-                        end,
-                        re.anchored,
-                    ) {
+                    if pike_onepass(re, mut c.work, c.slices.saved, 2 * vm_groups, data, 0, end) {
                         return Some(span)
                     }
                     return pike_search(re, mut c, data, 0, end, re.anchored, vm_groups)
@@ -820,7 +796,6 @@ fn search_with_layouts(
                         data,
                         span.start,
                         span.end,
-                        re.anchored,
                     ) {
                         return Some(span)
                     }
@@ -858,7 +833,6 @@ fn search_with_layouts(
                     data,
                     fwd.hit_at,
                     end,
-                    re.anchored,
                 ) {
                 return Some(Match(start: fwd.hit_at, end))
             }
@@ -881,7 +855,6 @@ fn search_with_layouts(
                             data,
                             start,
                             end,
-                            re.anchored,
                         ) {
                             return Some(span)
                         }
@@ -1000,7 +973,6 @@ fn walk_search(
             data,
             span.start,
             span.end,
-            re.anchored,
         ) {
         return pike_search(re, mut c, data, span.start, span.end, re.anchored, groups_wanted)
     }
@@ -1095,23 +1067,34 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     let d = dfa_layout(re, c, false)
     let mut at: u64 = 0
     let mut matches_found: u64 = 0
-    while let Some(end) = search_end_with_layout(re, mut c, d, data, at, width) {
-        if re.can_empty && matches_found != 0 && end == at {
+    let mut after_match = false
+    loop {
+        if re.can_empty && !d.has_look && c.work[d.header + H_COOLDOWN] == 0 {
+            let start = c.work[d.starts]
+            if start != 0 {
+                let row = dfa_row(d, start)
+                while at < width && c.work[row + int.widen(re.class_map[data[at]])] == DFA_MATCH {
+                    if !after_match {
+                        matches_found += 1
+                    }
+                    after_match = false
+                    at = next_boundary(data, at)
+                }
+            }
+        }
+        let Some(end) = search_end_with_layout(re, mut c, d, data, at, width) else {
+            break
+        }
+        if after_match && end == at {
             if at == width {
                 break
             }
-            let boundary_at = next_boundary(data, at)
-            match search_end_with_layout(re, mut c, d, data, boundary_at, width) {
-                Some(new_end) => {
-                    at = new_end
-                },
-                None => {
-                    break
-                },
-            }
-        } else {
-            at = end
+            at = next_boundary(data, at)
+            after_match = false
+            continue
         }
+        at = end
+        after_match = true
         matches_found += 1
         let excess = take_excess(mut c.work)
         if excess > allowance {
