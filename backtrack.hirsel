@@ -69,7 +69,7 @@ pub opaque type Scratch: send {
     // The spans of the last match, two words a group.
     spans: List[u64],
     found: bool,
-    stack: List[u64],
+    stack: List[Frame],
     // The most words the stack may hold. It has the room from the start.
     room: u64,
     // States the longest search has been in, under the number of the search that saw them.
@@ -87,7 +87,13 @@ pub opaque type Scratch: send {
 
 const UNSET: u64 = regex.ABSENT
 
-const FRAME: u64 = 3
+type Frame: key {
+    head: u64,
+    a: u64,
+    b: u64,
+}
+
+const FRAME_WORDS: u64 = 3
 
 const LEAST_FRAMES: u64 = 64
 
@@ -317,7 +323,7 @@ pub fn scratch(re: Regex, budget: u64) -> Scratch {
         }
     }
     let frames = std.order.max(
-        int.saturating_sub(room, entries * seen_width(re)) / FRAME,
+        int.saturating_sub(room, entries * seen_width(re)) / FRAME_WORDS,
         LEAST_FRAMES,
     )
     let mut w = Scratch(
@@ -325,8 +331,8 @@ pub fn scratch(re: Regex, budget: u64) -> Scratch {
         registers: list.with_capacity(registers),
         spans: list.with_capacity(spans),
         found: false,
-        stack: list.with_capacity(FRAME * frames),
-        room: FRAME * frames,
+        stack: list.with_capacity(frames),
+        room: frames,
         seen: list.with_capacity(entries * seen_width(re)),
         mask: int.saturating_sub(entries, 1),
         search: 0,
@@ -931,20 +937,16 @@ fn step_back(p: Program, data: Bytes, at: u64) -> u64 {
 type End: key = Matched | Failed | OutOfSteps | OutOfMemory
 
 fn push(mut w: Scratch, mut top: u64, head: u64, a: u64, b: u64) -> bool {
+    let item = Frame(head, a, b)
     if top == list.len(w.stack) {
         if top == w.room {
             return false
         }
-        list.push(mut w.stack, head)
-        list.push(mut w.stack, a)
-        list.push(mut w.stack, b)
-        top += FRAME
-        return true
+        list.push(mut w.stack, item)
+    } else {
+        w.stack[top] = item
     }
-    w.stack[top] = head
-    w.stack[top + 1] = a
-    w.stack[top + 2] = b
-    top += FRAME
+    top += 1
     true
 }
 
@@ -967,15 +969,13 @@ fn cut(mut w: Scratch, bottom: u64, top: u64) -> u64 {
     let mut kept = bottom
     let mut i = bottom
     while i < top {
-        if w.stack[i] == UNDO {
+        if w.stack[i].head == UNDO {
             if kept != i {
-                w.stack[kept] = UNDO
-                w.stack[kept + 1] = w.stack[i + 1]
-                w.stack[kept + 2] = w.stack[i + 2]
+                w.stack[kept] = w.stack[i]
             }
-            kept += FRAME
+            kept += 1
         }
-        i += FRAME
+        i += 1
     }
     kept
 }
@@ -1481,7 +1481,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                 if b >= BEHIND && pos != w.registers[a + 1] {
                     stuck = true
                 } else {
-                    let frames = (top - bottom) / FRAME
+                    let frames = top - bottom
                     if budget < frames {
                         return OutOfSteps
                     }
@@ -1492,9 +1492,9 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                         pc += 1
                     } else {
                         while top > bottom {
-                            top -= FRAME
-                            if w.stack[top] == UNDO {
-                                w.registers[w.stack[top + 1]] = w.stack[top + 2]
+                            top -= 1
+                            if w.stack[top].head == UNDO {
+                                w.registers[w.stack[top].a] = w.stack[top].b
                             }
                         }
                         stuck = true
@@ -1508,7 +1508,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             },
             AtomicEnd => {
                 let bottom = w.registers[a]
-                let frames = (top - bottom) / FRAME
+                let frames = top - bottom
                 if budget < frames {
                     return OutOfSteps
                 }
@@ -1642,10 +1642,10 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     Matched
                 }
             }
-            top -= FRAME
-            let head = w.stack[top]
+            top -= 1
+            let head = w.stack[top].head
             if head == UNDO {
-                w.registers[w.stack[top + 1]] = w.stack[top + 2]
+                w.registers[w.stack[top].a] = w.stack[top].b
                 continue
             }
             if budget == 0 {
@@ -1653,13 +1653,13 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             }
             budget -= 1
             pc = (head >> 3) & 0x1FFFFFFF
-            pos = w.stack[top + 1]
+            pos = w.stack[top].a
             let kind = head & 7
             if kind == BRANCH {
                 stuck = false
             } else if kind == RUN {
                 let least = pos
-                pos = w.stack[top + 2]
+                pos = w.stack[top].b
                 let mut peek = re.program.code[pc].peek
                 if peek & COPY != 0 {
                     let r: u64 = int.widen(peek ^ COPY)
@@ -1681,15 +1681,15 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     budget -= 1
                 }
                 if pos != least {
-                    w.stack[top + 2] = pos
-                    top += FRAME
+                    w.stack[top].b = pos
+                    top += 1
                 }
                 pc += 1
                 stuck = false
             } else if kind == LAZY_RUN {
                 let inst = re.program.code[pc]
                 let set = re.program.sets[int.widen(inst.a)]
-                let mut count = w.stack[top + 2]
+                let mut count = w.stack[top].b
                 loop {
                     let n = if inst.c != NO_LIMIT && count >= int.widen(inst.c) {
                         0
@@ -1712,9 +1712,9 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     budget -= 1
                 }
                 if !stuck {
-                    w.stack[top + 1] = pos
-                    w.stack[top + 2] = count
-                    top += FRAME
+                    w.stack[top].a = pos
+                    w.stack[top].b = count
+                    top += 1
                     pc += 1
                 }
             } else {
@@ -1724,9 +1724,9 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     pos = end
                 }
                 if left != 0 {
-                    w.stack[top] = frame(REACH, pc, left)
-                    w.stack[top + 1] = pos
-                    top += FRAME
+                    w.stack[top].head = frame(REACH, pc, left)
+                    w.stack[top].a = pos
+                    top += 1
                 }
                 pc += 1
                 stuck = false
