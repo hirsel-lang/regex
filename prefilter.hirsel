@@ -1965,6 +1965,8 @@ fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
 // `teddy_votes_wN` finds the first block of 32 starts from `at` where some start's first N bytes
 // share a bucket, and leaves the block's buckets in `votes`. Past `last` there is none. The votes
 // leave through memory because a vector mask in the loop would keep it out of 256-bit registers.
+// A compared word is all ones or all zeros. The shuffle gives each word half of two verdicts, so
+// one read inside a word tests both; a read across two words waits for the store on some cores.
 fn teddy_votes_w1(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inline[u8, 64]) -> u64 {
     let low0: Simd[u8, 16] = list.lanes(table, 0)
     let high0: Simd[u8, 16] = list.lanes(table, 16)
@@ -1977,13 +1979,13 @@ fn teddy_votes_w1(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inli
         let h0: Simd[u8, 32] = simd.cast(p0 >> 4)
         let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, h0 & mask)
         let words: Simd[u64, 4] = simd.cast(v0)
-        let none: Simd[u8, 32] = simd.cast(simd.eq(words, nil))
-        inline.set_lanes(mut votes, 0, v0)
+        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
+        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
         inline.set_lanes(mut votes, 32, none)
-        // Each read takes half of two compared words, and those are all ones or all zeros.
-        let lower: u64 = inline.word_le(votes, 36)
-        let upper: u64 = inline.word_le(votes, 52)
-        if lower & upper != 0xFFFFFFFFFFFFFFFF {
+        let lower: u32 = inline.word_le(votes, 34)
+        let upper: u32 = inline.word_le(votes, 50)
+        if lower & upper != 0xFFFFFFFF {
+            inline.set_lanes(mut votes, 0, v0)
             return pos
         }
         pos += 32
@@ -2009,13 +2011,13 @@ fn teddy_votes_w2(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inli
         let h1: Simd[u8, 32] = simd.cast(p1 >> 4)
         let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, h1 & mask)
         let words: Simd[u64, 4] = simd.cast(v1)
-        let none: Simd[u8, 32] = simd.cast(simd.eq(words, nil))
-        inline.set_lanes(mut votes, 0, v1)
+        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
+        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
         inline.set_lanes(mut votes, 32, none)
-        // Each read takes half of two compared words, and those are all ones or all zeros.
-        let lower: u64 = inline.word_le(votes, 36)
-        let upper: u64 = inline.word_le(votes, 52)
-        if lower & upper != 0xFFFFFFFFFFFFFFFF {
+        let lower: u32 = inline.word_le(votes, 34)
+        let upper: u32 = inline.word_le(votes, 50)
+        if lower & upper != 0xFFFFFFFF {
+            inline.set_lanes(mut votes, 0, v1)
             return pos
         }
         pos += 32
@@ -2047,13 +2049,13 @@ fn teddy_votes_w3(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inli
         let h2: Simd[u8, 32] = simd.cast(p2 >> 4)
         let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, h2 & mask)
         let words: Simd[u64, 4] = simd.cast(v2)
-        let none: Simd[u8, 32] = simd.cast(simd.eq(words, nil))
-        inline.set_lanes(mut votes, 0, v2)
+        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
+        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
         inline.set_lanes(mut votes, 32, none)
-        // Each read takes half of two compared words, and those are all ones or all zeros.
-        let lower: u64 = inline.word_le(votes, 36)
-        let upper: u64 = inline.word_le(votes, 52)
-        if lower & upper != 0xFFFFFFFFFFFFFFFF {
+        let lower: u32 = inline.word_le(votes, 34)
+        let upper: u32 = inline.word_le(votes, 50)
+        if lower & upper != 0xFFFFFFFF {
+            inline.set_lanes(mut votes, 0, v2)
             return pos
         }
         pos += 32
@@ -2091,13 +2093,13 @@ fn teddy_votes_w4(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inli
         let h3: Simd[u8, 32] = simd.cast(p3 >> 4)
         let v3 = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, h3 & mask)
         let words: Simd[u64, 4] = simd.cast(v3)
-        let none: Simd[u8, 32] = simd.cast(simd.eq(words, nil))
-        inline.set_lanes(mut votes, 0, v3)
+        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
+        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
         inline.set_lanes(mut votes, 32, none)
-        // Each read takes half of two compared words, and those are all ones or all zeros.
-        let lower: u64 = inline.word_le(votes, 36)
-        let upper: u64 = inline.word_le(votes, 52)
-        if lower & upper != 0xFFFFFFFFFFFFFFFF {
+        let lower: u32 = inline.word_le(votes, 34)
+        let upper: u32 = inline.word_le(votes, 50)
+        if lower & upper != 0xFFFFFFFF {
+            inline.set_lanes(mut votes, 0, v3)
             return pos
         }
         pos += 32
@@ -4191,7 +4193,7 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
 
 fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     match p.kind {
-        Memmem => memmem_at(data, table, p, at),
+        Memmem => list.find_bytes(data, at, list.slice(table, 0, p.width)),
         Teddy => scan_at(data, table, p, at),
         regex.NoPrefilter
             | regex.Memchr
@@ -4208,7 +4210,7 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
 // The first needle at or after at.
 fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     if p.width > 1 {
-        return memmem_at(data, table, p, at)
+        return list.find_bytes(data, at, list.slice(table, 0, p.width))
     }
     match p.reverse_prev {
         // The prefix ends with the left byte, so at is past the start of the search.

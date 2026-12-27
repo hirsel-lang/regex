@@ -395,17 +395,33 @@ fn re3_resumed_out_of_turn() -> Result[(), ()] {
     holds(resumed(0, 0))
 }
 
-/// RE-3. A start offset inside a UTF-8 scalar fails with Bounds.
+/// RE-3. A start offset inside a UTF-8 scalar or past the end fails with Bounds.
 @test
-fn re3_inside_scalar() -> Result[(), ()] {
-    holds(raised(
-        isolate(
-            fn() -> bool {
-                regex_inside_scalar()
-            },
-        ),
-        RAISED_BOUNDS,
-    ))
+fn re3_inside_scalar() -> Result[(), String] {
+    for pattern in ["", "bc", "b[c-e]+"] {
+        for at in [1u64, 5u64] {
+            let tested = raised(
+                isolate(
+                    fn() -> bool {
+                        regex_starts_at(pattern, at, false)
+                    },
+                ),
+                RAISED_BOUNDS,
+            )
+            let found = raised(
+                isolate(
+                    fn() -> bool {
+                        regex_starts_at(pattern, at, true)
+                    },
+                ),
+                RAISED_BOUNDS,
+            )
+            if !tested || !found {
+                return Error("'\(pattern)' at \(at): \(tested) \(found)")
+            }
+        }
+    }
+    Ok(())
 }
 
 /// RE-3. A stray byte is no word scalar, whether or not it could continue one.
@@ -999,10 +1015,13 @@ fn regex_wrong_cache_finished() -> bool {
     next(re, mut c, "a", mut k) != None
 }
 
-fn regex_inside_scalar() -> bool {
-    let re = result.unwrap(new(""))
+fn regex_starts_at(pattern: String, at: u64, spans: bool) -> bool {
+    let re = result.unwrap(new(pattern))
     let mut c = cache(re)
-    is_match(re, mut c, "é", 1)
+    if spans {
+        return find(re, mut c, "ébc", at) != None
+    }
+    is_match(re, mut c, "ébc", at)
 }
 
 fn too_big(p: String) -> bool {

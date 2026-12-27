@@ -571,12 +571,24 @@ pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool {
 }
 
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
-    check_cache(re, mut c)
-    check_start(string.as_bytes(s), at)
-    if re.pref_plan.complete {
-        return direct_match(re, string.as_bytes(s), at)
+    let data = string.as_bytes(s)
+    // Both checks are written out: most calls pass them on one test each.
+    if re.owner != c.owner {
+        end_pause(re, mut c)
     }
-    search(re, mut c, string.as_bytes(s), at, 1)
+    if at >= list.len(data) || (data[at] & 0xC0) == 0x80 {
+        check_start(data, at)
+    }
+    if !re.pref_plan.complete {
+        return search(re, mut c, data, at, 1)
+    }
+    if re.pref_plan.literals == 1
+        && (re.pref_plan.kind == Memmem || re.pref_plan.kind == ExactSet) {
+        let width = re.pref_plan.width
+        let start = list.find_bytes(data, at, list.slice(re.prefilter, 0, width))?
+        return Some(Match(start, end: start + width))
+    }
+    direct_match(re, data, at)
 }
 
 fn holds_invalid(data: Bytes, span: Match) -> bool {
