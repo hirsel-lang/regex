@@ -1,5 +1,5 @@
 // ExactSet and Delimited decide spans directly. Memchr, Memmem and Teddy find a literal
-// every match starts with. ReverseSuffix and ReverseInner find a literal byte every
+// every match starts with. ReverseSuffix and ReverseInner find a literal every
 // match ends with or contains, and the reverse DFA walks back from it.
 type PrefilterKind: key =
     NoPrefilter
@@ -962,6 +962,8 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
     }
     let mut seen: Inline[bool, 128] = [false; 128]
     let mut last: u64 = 0
+    let mut width: u64 = 0
+    let mut ends = false
     let mut previous: Option[u8] = None
     let mut needle_previous: Option[u8] = None
     let mut freq: u8 = 255
@@ -969,9 +971,12 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
     while node_id != 0 {
         let n = read(h.nodes, node_id)
         if node_id != root.first && n.kind == Literal && n.a < 128 && !seen[n.a] {
-            let value = byte_rank(int.narrow(n.a))
-            if last == 0 || value < freq || n.successor == 0 {
+            let (value, wide, whole) = literal_tail(h, node_id)
+            // A run that ends the pattern needs no search for the end of the match.
+            if last == 0 || (whole && !ends) || (whole == ends && value < freq) {
                 last = node_id
+                width = wide
+                ends = whole
                 needle_previous = previous
                 freq = value
             }
@@ -987,22 +992,48 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
     if last == 0 {
         return no_prefilter()
     }
-    let n = read(h.nodes, last)
     needles.values[0] = blank_needle()
-    append_scalar(mut needles.values[0], n.a)
     needles.end = 1
+    let mut at = last
+    let mut filled = 0u64
+    while filled < width {
+        let n = read(h.nodes, at)
+        append_scalar(mut needles.values[0], n.a)
+        let _ = linear_atom(h, at, mut needles.linear, mut filled, 0)
+        at = n.successor
+    }
     let mut p = no_prefilter()
-    p.kind = if n.successor == 0 {
+    p.kind = if ends {
         ReverseSuffix
     } else {
         ReverseInner
     }
-    p.width = 1
+    p.width = width
     p.literals = 1
-    p.bytes_count = 1
+    p.bytes_count = width
     p.reverse_prev = needle_previous
     p.node_id = last
     p
+}
+
+// The literals from id up to the next other node: the rank of their rarest byte, their
+// width and whether they end the pattern.
+fn literal_tail(h: Hir, id: u64) -> (u8, u64, bool) {
+    let mut rank: u8 = 255
+    let mut width: u64 = 0
+    let mut at = id
+    while at != 0 {
+        let n = read(h.nodes, at)
+        if n.kind != Literal || width + unit_width(n.a) > MAX_LITERAL_WIDTH {
+            break
+        }
+        for i in 0u64 .. unit_width(n.a) {
+            rank = order.min(rank, byte_rank(unit_byte(n.a, i)))
+        }
+        width += unit_width(n.a)
+        at = n.successor
+    }
+    (rank, width, at == 0)
 }
 
 // A single mandatory prefix can keep the extractor's full width. Multiple
@@ -4297,6 +4328,9 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
 }
 
 fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    if p.width > 1 {
+        return memmem_at(data, table, p, at)
+    }
     match p.reverse_prev {
         Some(left) => match pair_at(data, left, table[0], at) {
             Some(start) => Some(start + 1),
