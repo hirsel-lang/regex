@@ -2947,3 +2947,24 @@ fn trimming_prefixes_retains_the_first_representative() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn literal_arms_preserve_priority_and_confirm_every_bucket() -> Result[(), String] {
+    let re = new("abcdx|abcd|bcdef|ccdef|dcdef|ecdef|fcdef|gcdef|hcdef|icdef|jcdef")
+        ?=> |_| "compile"
+    let mut c = cache_with_budget(re, 0)
+    let text = "xabcdx-abcdy-hcdef-icdef-jcdef"
+    assert(find(re, mut c, text, 0) == Some(Match(start: 1, end: 6)))
+    assert(find(re, mut c, text, 6) == Some(Match(start: 7, end: 11)))
+    assert(count(re, mut c, text) == 5)
+    assert(replace(re, mut c, text, ".") == "x.-.y-.-.-.")
+    let shorter = new("abcd|abcdx|bcdef|ccdef|dcdef|ecdef|fcdef|gcdef|hcdef|icdef|jcdef")
+        ?=> |_| "compile"
+    let mut s = cache(shorter)
+    assert(find(shorter, mut s, text, 0) == Some(Match(start: 1, end: 5)))
+    let partial = new("abcdx|abcd$|bcdef|ccdef|dcdef|ecdef|fcdef|gcdef|hcdef|icdef|jcdef")
+        ?=> |_| "compile"
+    let mut p = cache(partial)
+    assert(find(partial, mut p, "abcdy-icdef", 0) == Some(Match(start: 6, end: 11)))
+    Ok(())
+}

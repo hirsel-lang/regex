@@ -417,6 +417,9 @@ fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Op
 }
 
 fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
+    if let Alternatives(base) = re.pref_plan.kind {
+        return alternatives_at(data, re.prefilter, re.pref_plan, base, at)
+    }
     if let Delimited(d) = re.pref_plan.kind {
         return delimited_at(data, d, at)
     }
@@ -428,7 +431,7 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
 
 fn direct(kind: PrefilterKind) -> bool {
     match kind {
-        ExactSet | Delimited(_) => true,
+        ExactSet | Delimited(_) | Alternatives(_) => true,
         _ => false,
     }
 }
@@ -1041,7 +1044,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     let width = list.len(data)
     let mut allowance = EXCESS_PER_BYTE * width
     let _ = take_excess(mut c.work)
-    if scans_reverse(re.pref_plan.kind) {
+    if scans_reverse(re.pref_plan.kind) || direct(re.pref_plan.kind) {
         let mut at: u64 = 0
         let mut matches_found: u64 = 0
         while let Some(end) = search_end(re, mut c, data, at) {

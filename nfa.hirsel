@@ -749,22 +749,33 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         full: false,
         has_assertion: false,
     )
-    let plan = if anchored_start {
+    let mut plan = if anchored_start {
         no_prefilter()
     } else {
         choose_prefilter(hir, mut candidates)
     }
     let mut ns = NameLayout(total_count: 0, length: 0)
     names_size(hir, 0, mut ns)
-    let charge = check_size(nf, nr, f.edges + r.edges, ns.total_count, ns.length, plan.bytes_count)?
+    let extra = if !longest && plan.kind == Teddy && read(hir.nodes, 0).more != 0 {
+        alternatives_size(hir)
+    } else {
+        0
+    }
+    let size = plan.bytes_count + extra
+    let charge = check_size(nf, nr, f.edges + r.edges, ns.total_count, ns.length, size)?
     let forward = admit_states(nf)?
     let reverse = admit_states(nr)?
     let edges = admit_edges(f.edges + r.edges)?
     let mut map = admit_u8(256)?
     let index = admit_u32(2 * ns.total_count)?
     let text = admit_u8(ns.length)?
-    let mut pref = admit_u8(plan.bytes_count)?
+    let mut pref = admit_u8(size)?
     write_prefilter(mut pref, plan, candidates)
+    if extra != 0 {
+        write_alternatives(hir, mut pref, plan.bytes_count)
+        plan.kind = Alternatives(plan.bytes_count)
+        plan.bytes_count = size
+    }
     let mut metadata = NameTable(index: take index, text: take text, pos: 0, slot: 0)
     write_names(pattern, hir, 0, mut metadata)
     link_backwards(mut hir.nodes)

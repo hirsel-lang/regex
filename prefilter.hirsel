@@ -7,6 +7,7 @@ type PrefilterKind: key =
     | Memmem
     | Teddy
     | ExactSet
+    | Alternatives(u64)
     | Delimited(Delimiter)
     | ReverseSuffix
     | ReverseInner
@@ -1231,6 +1232,122 @@ fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
             table[i] = needles.values[0].items[i]
         }
     }
+}
+
+// Keep first-byte chains in source order. The prefix scanner may discard
+// candidates, but only a complete arm can decide the end of a match.
+cold fn alternatives_size(h: Hir) -> u64 {
+    let mut arm = 0u64
+    let mut count = 0u64
+    let mut total = 512u64
+    loop {
+        let n = read(h.nodes, arm)
+        let mut at = n.first
+        let mut width = 0u64
+        while at != 0 {
+            let item = read(h.nodes, at)
+            if item.kind != Literal {
+                return 0
+            }
+            width += unit_width(item.a)
+            at = item.successor
+        }
+        count += 1
+        if width == 0 || width > MAX_LITERAL_WIDTH || count > MAX_LITERALS {
+            return 0
+        }
+        total += 3 + width
+        if n.more == 0 {
+            break
+        }
+        arm = n.more
+    }
+    if count > 8 {
+        total
+    } else {
+        0
+    }
+}
+
+cold fn write_alternatives(h: Hir, mut table: Bytes, base: u64) {
+    // The limit of 250 arms of at most 100 bytes keeps relative links within u16.
+    let mut links = [0u64; 256]
+    let mut next = base + 512
+    let mut arm = 0u64
+    loop {
+        let n = read(h.nodes, arm)
+        let mut at = n.first
+        let first = unit_byte(read(h.nodes, at).a, 0)
+        let head = if links[first] == 0 {
+            base + 2 * int.widen(first)
+        } else {
+            links[first]
+        }
+        let offset: u16 = int.narrow(next - base)
+        list.set_word_le(mut table, head, offset)
+        links[first] = next
+        let len_at = next + 2
+        next += 3
+        while at != 0 {
+            let item = read(h.nodes, at)
+            for i in 0u64 .. unit_width(item.a) {
+                table[next] = unit_byte(item.a, i)
+                next += 1
+            }
+            at = item.successor
+        }
+        table[len_at] = int.narrow(next - len_at - 1)
+        if n.more == 0 {
+            break
+        }
+        arm = n.more
+    }
+}
+
+fn alternative_candidate(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    if p.scan != ScanTeddy {
+        return scan_at(data, table, p, at)
+    }
+    if list.len(data) - at < p.width {
+        return None
+    }
+    let end = list.len(data) - p.width + 1
+    if p.width == 4 {
+        teddy_exact_w4(data, table, at, end)
+    } else if p.width == 3 {
+        teddy_exact_w3(data, table, at, end)
+    } else {
+        teddy_exact_w2(data, table, at, end)
+    }
+}
+
+fn alternatives_at(data: Bytes, table: Bytes, p: Prefilter, base: u64, at: u64) -> Option[Match] {
+    let mut from = at
+    // Some scanners address their last vector relative to the end of the prefix table.
+    let prefix = list.slice(table, 0, base)
+    while let Some(pos) = alternative_candidate(data, prefix, p, from) {
+        let mut link = base + 2 * int.widen(data[pos])
+        loop {
+            let offset: u16 = list.word_le(table, link)
+            if offset == 0 {
+                break
+            }
+            link = base + int.widen(offset)
+            let width: u64 = int.widen(table[link + 2])
+            if (
+                width < 8
+                    || (
+                        list.len(data) - pos >= 8
+                            && (list.word_le(data, pos) : u64) == list.word_le(table, link + 3)
+                    )
+            )
+                && literal_at(data, table, pos, link + 3, width) {
+                return Some(Match(start: pos, end: pos + width))
+            }
+        }
+        from = pos + 1
+    }
+    None
 }
 
 fn literal_at(data: Bytes, table: Bytes, pos: u64, first: u64, width: u64) -> bool {
