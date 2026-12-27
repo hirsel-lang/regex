@@ -32,9 +32,12 @@ type Op: key =
     | Visit
     | Accept
 
-// peek is 256 plus the first byte of the text that must follow, where that is known: after a
-// Split's preferred branch or a run. A RunAll has one where the run cannot match that byte. A
-// RunGreedy before a back-reference has COPY plus the first register of its group.
+// peek is 256 plus the first byte of the text that must follow a run, where that is known. A RunAll
+// has one where the run cannot match that byte. A RunGreedy before a back-reference has COPY plus
+// the first register of its group. Another run that can give back or go on has WAYS plus the number
+// of a column of `ways`. The `c` of a Split has the column of the arm it prefers and 256 times that
+// of the other one, and the `c` of a Count that of one more round and 256 times that of leaving.
+// Where a RunGreedy or a RunAll is all of a group, `group` is the first register of that group.
 // A Char and a LookText hold up to eight bytes, the first four in `a` and the rest in `c`. Their
 // number is `b`, and a LookText adds 16 times the kind of its Look. A CharFolded holds small letters,
 // and bit i of its `peek` says that byte i is an ASCII letter of either case.
@@ -43,7 +46,8 @@ type Inst: key {
     a: u32,
     b: u32,
     c: u32,
-    peek: u32
+    peek: u32,
+    group: u32
 }
 
 // The scalars below 128 as two words and the pairs lo .. hi of `ranges` that hold the others.
@@ -116,6 +120,9 @@ type Program: shareable + cross {
     sets: List[Set],
     loops: List[Loop],
     ranges: List[u32],
+    // Which instructions may go on at a place: a row for the byte that stands there, the last one
+    // for the end of the text, and a bit for each column. Column 0 is always set.
+    ways: List[u64],
     // The registers that decide what an instruction can still match.
     keys: List[u32],
     registers: u64,
@@ -178,6 +185,25 @@ const GROUP_WORDS: u64 = 3
 const NO_LIMIT: u32 = 0xFFFFFFFF
 
 const COPY: u32 = 0x80000000
+
+const WAYS: u32 = 0x40000000
+
+// The row of `ways` for the end of the text.
+const AT_END: u64 = 256
+
+const COLUMNS: u64 = 64
+
+// The instructions looked at before any byte is taken for possible.
+const FIRST_VISITS: u64 = 64
+
+// The bytes that can stand where an instruction begins if it and what follows it is to match,
+// and whether the text can end there.
+type First: key {
+    bytes: Inline[u64, 4],
+    end: bool
+}
+
+const ANY_FIRST: First = First(bytes: [ALL; 4], end: true)
 
 // The most scalars of a leading group whose copy a search looks for.
 const TWIN_REACH: u64 = 8
@@ -264,21 +290,45 @@ cold fn build(
     if let Some(i) = leading_run(b) {
         start.run = 1 + set_index(mut b, i)
     }
+    let mut columns: List[First] = list.new()
     for i in 0u64 .. list.len(b.code) {
         let inst = b.code[i]
-        if inst.op == Split {
-            b.code[i].peek = peek(b, int.widen(inst.a))
+        if inst.op == Split || inst.op == Count {
+            let preferred = if inst.op == Split {
+                int.widen(inst.a)
+            } else {
+                i + 1
+            }
+            let one = column(mut columns, first_of(b, preferred))
+            let other = column(mut columns, first_of(b, int.widen(inst.b)))
+            b.code[i].c = int.narrow(one | (other << 8))
         } else if inst.op == RunGreedy || inst.op == RunLazy {
+            let set = b.sets[int.widen(inst.a)]
             let next = peek(b, i + 1)
+            let first = first_of(b, i + 1)
             b.code[i].peek = next
-            if next != 0
-                && next < 256 + 128
-                && !holds_ascii(b.sets[int.widen(inst.a)], int.widen(next & 0xFF)) {
+            if apart(set, first) {
                 b.code[i].op = RunAll
-            } else if next == 0 && parted(b, b.sets[int.widen(inst.a)], follower(b, i + 1)) {
-                b.code[i].op = RunAll
-            } else if next == 0 && inst.op == RunGreedy {
-                b.code[i].peek = copied(b, i + 1)
+                if next >= 256 + 128 {
+                    b.code[i].peek = 0
+                }
+            } else if next == 0 {
+                let mut mark = if inst.op == RunGreedy {
+                    copied(b, i + 1)
+                } else {
+                    0
+                }
+                if inst.group != 0 && mark == COPY | inst.group {
+                    mark = 0
+                }
+                let known = column(mut columns, first)
+                b.code[i].peek = if mark != 0 {
+                    mark
+                } else if known != 0 {
+                    WAYS | int.narrow(known)
+                } else {
+                    0
+                }
             }
         }
     }
@@ -291,6 +341,7 @@ cold fn build(
     }
     let solo = !longest
         && (b.code[0].op == RunGreedy || b.code[0].op == RunAll)
+        && b.code[0].group == 0
         && b.code[1].op == Accept
     let mut lead = lead
     let mut sieve = choose_sieve(b, start, lead, sieve_of(possible.sets, known))
@@ -327,6 +378,7 @@ cold fn build(
         sets: take sets,
         loops: take loops,
         ranges: take ranges,
+        ways: rows_of(columns),
         keys: take keys,
         registers,
         start,
@@ -368,7 +420,7 @@ fn last_byte(b: Compiler) -> u32 {
 fn emit(mut b: Compiler, op: Op, a: u64, second: u64, third: u64) {
     list.push(
         mut b.code,
-        Inst(op, a: int.narrow(a), b: int.narrow(second), c: int.narrow(third), peek: 0),
+        Inst(op, a: int.narrow(a), b: int.narrow(second), c: int.narrow(third), peek: 0, group: 0),
     )
 }
 
@@ -511,6 +563,10 @@ fn find_twin(b: Compiler, mut start: Start) {
             RunAll if open && size == 0 && !run && start.fence != 0 && !start.loose => {
                 run = true
             },
+            RunAll if group == None && inst.group != 0 && start.fence != 0 && !start.loose => {
+                group = Some(inst.group)
+                run = true
+            },
             OneOf if open && !run => {
                 size += 1
             },
@@ -638,18 +694,145 @@ fn peek(b: Compiler, from: u64) -> u32 {
     }
 }
 
-// Whether the instruction can only go on with an ASCII character that the set does not have.
-fn parted(b: Compiler, set: Set, pc: u64) -> bool {
-    let inst = b.code[pc]
-    if inst.op == CharFolded {
-        let c = int.widen::[u32, u64](inst.a & 0xFF)
-        return c < 128 && !holds_ascii(set, c) && !holds_ascii(set, c ^ 32)
+// Whether no scalar of the set can stand where `next` begins.
+fn apart(set: Set, next: First) -> bool {
+    set.low & next.bytes[0] == 0
+        && set.high & next.bytes[1] == 0
+        && (set.lo == set.hi || next.bytes[2] | next.bytes[3] == 0)
+}
+
+fn add_first(mut f: First, byte: u64) {
+    f.bytes[byte / 64] |= 1 << int.narrow(byte % 64)
+}
+
+fn add_set(mut f: First, set: Set) {
+    f.bytes[0] |= set.low
+    f.bytes[1] |= set.high
+    if set.lo != set.hi {
+        f.bytes[2] = ALL
+        f.bytes[3] = ALL
     }
-    if inst.op != OneOf {
-        return false
+}
+
+// What can stand where the instruction at `from` begins. As for `follower`, nothing is known beyond
+// an AtomicEnd or a LookEnd.
+fn first_of(b: Compiler, from: u64) -> First {
+    let mut f = First(bytes: [0; 4], end: false)
+    let mut seen: List[u64] = [from]
+    let mut next: u64 = 0
+    while next < list.len(seen) {
+        if next == FIRST_VISITS {
+            return ANY_FIRST
+        }
+        let pc = seen[next]
+        next += 1
+        let inst = b.code[pc]
+        let a: u64 = int.widen(inst.a)
+        match inst.op {
+            Char => add_first(mut f, a & 0xFF),
+            CharFolded => {
+                add_first(mut f, a & 0xFF)
+                if inst.peek & 1 != 0 {
+                    add_first(mut f, (a & 0xFF) ^ 32)
+                }
+            },
+            OneOf => add_set(mut f, b.sets[a]),
+            RunGreedy | RunLazy | RunAll => {
+                add_set(mut f, b.sets[a])
+                if inst.b == 0 {
+                    also(mut seen, pc + 1)
+                }
+            },
+            Split => {
+                also(mut seen, a)
+                also(mut seen, int.widen(inst.b))
+            },
+            Count => {
+                also(mut seen, pc + 1)
+                also(mut seen, int.widen(inst.b))
+            },
+            Again | Leave => {
+                also(mut seen, pc + 1)
+                also(mut seen, a)
+            },
+            Jump => also(mut seen, a),
+            Check if a == TEXT_END => {
+                f.end = true
+            },
+            Check if a == FINAL_END || a == LINE_END => {
+                f.end = true
+                add_first(mut f, 10)
+            },
+            LookText if int.widen::[u32, u64](inst.b >> 4) == AHEAD => add_first(mut f, a & 0xFF),
+            LookStart => {
+                also(
+                    mut seen,
+                    if int.widen(inst.b) == AHEAD {
+                        pc + 1
+                    } else {
+                        int.widen(inst.c)
+                    },
+                )
+            },
+            GroupStart
+                | GroupEnd
+                | GroupLast
+                | Check
+                | PosixCheck
+                | LookText
+                | AtomicStart
+                | Zero
+                | Enter
+                | Mark
+                | Keep
+                | Visit => also(mut seen, pc + 1),
+            Same | SameFolded | LookEnd | AtomicEnd | StepBack | Accept => return ANY_FIRST,
+        }
     }
-    let next = b.sets[int.widen(inst.a)]
-    next.lo == next.hi && set.low & next.low == 0 && set.high & next.high == 0
+    f
+}
+
+fn also(mut seen: List[u64], pc: u64) {
+    if !list.contains(seen, pc) {
+        list.push(mut seen, pc)
+    }
+}
+
+// The column that holds these bytes, 0 where they are all or there is no room for another.
+fn column(mut columns: List[First], f: First) -> u64 {
+    if f == ANY_FIRST {
+        return 0
+    }
+    for i in 0u64 .. list.len(columns) {
+        if columns[i] == f {
+            return i + 1
+        }
+    }
+    if list.len(columns) + 1 == COLUMNS {
+        return 0
+    }
+    list.push(mut columns, f)
+    list.len(columns)
+}
+
+fn rows_of(columns: List[First]) -> List[u64] {
+    let mut rows: List[u64] = list.with_capacity(AT_END + 1)
+    for c in 0u64 ..= AT_END {
+        let mut row: u64 = 1
+        for i in 0u64 .. list.len(columns) {
+            let f = columns[i]
+            let held = if c == AT_END {
+                f.end
+            } else {
+                (f.bytes[c / 64] >> int.narrow(c % 64)) & 1 != 0
+            }
+            if held {
+                row |= 1 << int.narrow(i + 1)
+            }
+        }
+        list.push(mut rows, row)
+    }
+    rows
 }
 
 // Where the instruction is that must match the text that comes next, from `from` on, or one that
@@ -972,6 +1155,19 @@ fn captured_single(b: Compiler, i: u64) -> Option[u64] {
     single(b, n.first)
 }
 
+// Whether a group is one run that takes all it can first, which can then set the group too.
+fn encloses_run(b: Compiler, group: regex.Node) -> bool {
+    if b.longest || group.more != 0 || group.first == 0 {
+        return false
+    }
+    let n = b.nodes[group.first]
+    n.kind == regex.Repeat
+        && n.successor == 0
+        && n.more != regex.REPEAT_LAZY
+        && n.b != 0
+        && single(b, n.first) != None
+}
+
 fn emit_arms(mut b: Compiler, i: u64, behind: bool) -> Result[(), Error] {
     let mut arm = i
     let mut jumps: u64 = 0
@@ -1048,6 +1244,11 @@ fn emit_node(mut b: Compiler, i: u64) -> Result[(), Error] {
             0,
         ),
         regex.KeepStart => emit(mut b, Keep, 0, 0, 0),
+        regex.Capture if encloses_run(b, n) => {
+            emit_node(mut b, n.first)?
+            let last = list.len(b.code) - 1
+            b.code[last].group = int.narrow(GROUP_WORDS * n.a)
+        },
         regex.Capture => {
             emit(mut b, GroupStart, GROUP_WORDS * n.a, 0, 0)
             emit_arms(mut b, i, false)?
@@ -1089,7 +1290,7 @@ fn emit_node(mut b: Compiler, i: u64) -> Result[(), Error] {
             | regex.Ascii
             | regex.Empty => {},
     }
-    if 20 * list.len(b.code) + 4 * list.len(b.ranges) > regex.SIZE_LIMIT {
+    if 24 * list.len(b.code) + 4 * list.len(b.ranges) > regex.SIZE_LIMIT {
         return Error(TooBig(regex.SIZE_LIMIT))
     }
     Ok(())

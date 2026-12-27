@@ -128,6 +128,9 @@ const LAZY_RUN: u64 = 3
 
 const REACH: u64 = 4
 
+// Restores both ends of the group whose first register stands in place of the program counter.
+const UNDO_GROUP: u64 = 5
+
 /// Reads and compiles a pattern.
 pub fn new(pattern: String, options: Options) -> Result[Regex, Error] {
     if options.syntax == Pcre {
@@ -1016,6 +1019,33 @@ fn put_register(mut w: Scratch, top: u64, r: u64, value: u64) -> u64 {
     push(mut w, top, UNDO, r, old)
 }
 
+// The same for both ends of a group, in one frame.
+fn put_group(mut w: Scratch, top: u64, r: u64, start: u64, end: u64) -> u64 {
+    let old_start = w.registers[r]
+    let old_end = w.registers[r + 1]
+    if old_start == start && old_end == end {
+        return top
+    }
+    w.registers[r] = start
+    w.registers[r + 1] = end
+    push(mut w, top, UNDO_GROUP | (r << 3), old_start, old_end)
+}
+
+fn restores(head: u64) -> bool {
+    head == UNDO || head & 7 == UNDO_GROUP
+}
+
+// Restores what a frame holds for which `restores` is true.
+fn restore(mut w: Scratch, item: Frame) {
+    if item.head == UNDO {
+        w.registers[item.a] = item.b
+    } else {
+        let r = item.head >> 3
+        w.registers[r] = item.a
+        w.registers[r + 1] = item.b
+    }
+}
+
 fn frame(kind: u64, pc: u64, count: u64) -> u64 {
     kind | (pc << 3) | (count << 32)
 }
@@ -1025,7 +1055,7 @@ fn cut(mut w: Scratch, bottom: u64, top: u64) -> u64 {
     let mut kept = bottom
     let mut i = bottom
     while i < top {
-        if w.stack[i].head == UNDO {
+        if restores(w.stack[i].head) {
             if kept != i {
                 w.stack[kept] = w.stack[i]
             }
@@ -1260,6 +1290,43 @@ fn folded_text_at(inst: Inst, size: u64, data: Bytes, at: u64) -> bool {
     true
 }
 
+// The row of `ways` for the place `pos`.
+fn way_row(data: Bytes, pos: u64) -> u64 {
+    if pos < list.len(data) {
+        int.widen(data[pos])
+    } else {
+        AT_END
+    }
+}
+
+// The peek a COPY stands for: the first byte of the group.
+fn first_of_copy(peek: u32, w: Scratch, data: Bytes) -> u32 {
+    let r: u64 = int.widen(peek ^ COPY)
+    let copied = w.registers[r]
+    if copied != UNSET && copied < w.registers[r + 1] {
+        256 | int.widen(data[copied])
+    } else {
+        0
+    }
+}
+
+fn most_of(c: u32) -> u64 {
+    if c == NO_LIMIT {
+        0xFFFFFFFFFFFFFFFF
+    } else {
+        int.widen(c)
+    }
+}
+
+// Whether what follows a run may begin at `pos`.
+fn may_follow(p: Program, peek: u32, data: Bytes, pos: u64) -> bool {
+    if peek & WAYS != 0 {
+        (p.ways[way_row(data, pos)] >> int.widen(peek & 63)) & 1 != 0
+    } else {
+        peek == 0 || (pos < list.len(data) && int.widen::[u8, u32](data[pos]) == peek & 0xFF)
+    }
+}
+
 fn looks(inst: Inst, data: Bytes, pos: u64) -> bool {
     let size: u64 = int.widen(inst.b & 15)
     let kind: u64 = int.widen(inst.b >> 4)
@@ -1361,7 +1428,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             due = look_up(mut w, budget)
         }
         budget -= 1
-        let inst = re.program.code[pc]
+        let inst = view re.program.code[pc]
         // A step that succeeds goes on with the loop. One that fails, or finds no room on
         // the stack, leaves the match for the way back below.
         match inst.op {
@@ -1393,14 +1460,18 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             Split => {
                 let a: u64 = int.widen(inst.a)
                 let b: u64 = int.widen(inst.b)
-                if inst.peek != 0
-                    && (pos == width || int.widen::[u8, u32](data[pos]) != inst.peek & 0xFF) {
+                let ways = re.program.ways[way_row(data, pos)]
+                let other = (ways >> int.widen(inst.c >> 8)) & 1 != 0
+                if (ways >> int.widen(inst.c & 63)) & 1 != 0 {
+                    if other {
+                        top = push(mut w, top, frame(BRANCH, b, 0), pos, 0)
+                    }
+                    if top != FULL {
+                        pc = a
+                        continue
+                    }
+                } else if other {
                     pc = b
-                    continue
-                }
-                top = push(mut w, top, frame(BRANCH, b, 0), pos, 0)
-                if top != FULL {
-                    pc = a
                     continue
                 }
             },
@@ -1420,8 +1491,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             GroupEnd => {
                 let a: u64 = int.widen(inst.a)
                 let opened = w.registers[a + 2]
-                top = put_register(mut w, top, a, opened)
-                top = put_register(mut w, top, a + 1, pos)
+                top = put_group(mut w, top, a, opened, pos)
                 if re.longest {
                     top = put_register(mut w, top, a + 2, UNSET)
                 }
@@ -1433,8 +1503,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             GroupLast => {
                 let a: u64 = int.widen(inst.a)
                 let opened = step_back(re.program, data, pos)
-                top = put_register(mut w, top, a, opened)
-                top = put_register(mut w, top, a + 1, pos)
+                top = put_group(mut w, top, a, opened, pos)
                 if top != FULL {
                     pc += 1
                     continue
@@ -1565,8 +1634,9 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     }
                     while top > bottom {
                         top -= 1
-                        if w.stack[top].head == UNDO {
-                            w.registers[w.stack[top].a] = w.stack[top].b
+                        let item = w.stack[top]
+                        if restores(item.head) {
+                            restore(mut w, item)
                         }
                     }
                 }
@@ -1649,14 +1719,23 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     pc = b
                     continue
                 }
-                if l.lazy {
-                    top = push(mut w, top, frame(BRANCH, pc + 1, 0), pos, 0)
-                    pc = b
-                } else {
-                    top = push(mut w, top, frame(BRANCH, b, 0), pos, 0)
+                let ways = re.program.ways[way_row(data, pos)]
+                let more = (ways >> int.widen(inst.c & 63)) & 1 != 0
+                let done = (ways >> int.widen(inst.c >> 8)) & 1 != 0
+                if more && done {
+                    let (now, later) = if l.lazy {
+                        (b, pc + 1)
+                    } else {
+                        (pc + 1, b)
+                    }
+                    top = push(mut w, top, frame(BRANCH, later, 0), pos, 0)
+                    pc = now
+                } else if more {
                     pc += 1
+                } else if done {
+                    pc = b
                 }
-                if top != FULL {
+                if (more || done) && top != FULL {
                     continue
                 }
             },
@@ -1735,57 +1814,105 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     }
                 }
             },
-            RunGreedy | RunLazy | RunAll => {
-                let a: u64 = int.widen(inst.a)
+            RunAll => {
                 let b: u64 = int.widen(inst.b)
-                let set = re.program.sets[a]
-                let most: u64 = if inst.op == RunLazy {
-                    b
-                } else if inst.c == NO_LIMIT {
-                    0xFFFFFFFFFFFFFFFF
-                } else {
-                    int.widen(inst.c)
-                }
-                let end = if inst.op == RunGreedy {
-                    stop
-                } else {
-                    width
-                }
-                let limit = std.order.min(most, budget)
+                let set = re.program.sets[int.widen(inst.a)]
+                let most = most_of(inst.c)
+                let start = pos
                 let mut count: u64 = 0
-                if inst.op == RunGreedy && b == 1 && pos < end && limit != 0 {
-                    let size = member(re.program, set, data, pos)
-                    pos += size
-                    count = std.order.min(size, 1)
-                } else if inst.op == RunGreedy && b != 0 {
-                    run_on(re.program, set, data, end, std.order.min(b, limit), mut pos, mut count)
-                }
-                let least = pos
-                if inst.op != RunGreedy || count >= b {
-                    run_on(re.program, set, data, end, limit, mut pos, mut count)
-                }
+                run_on(
+                    re.program,
+                    set,
+                    data,
+                    width,
+                    std.order.min(most, budget),
+                    mut pos,
+                    mut count,
+                )
                 budget -= count
                 if budget == 0
                     && count < most
-                    && pos < end
+                    && pos < width
                     && member(re.program, set, data, pos) != 0 {
                     return OutOfSteps
                 }
-                let held = count >= b
-                    && !(
-                        inst.op == RunAll
-                            && inst.peek != 0
-                            && (pos == width || int.widen::[u8, u32](data[pos]) != inst.peek & 0xFF)
-                    )
-                if held {
-                    if inst.op == RunLazy {
-                        top = push(mut w, top, frame(LAZY_RUN, pc, 0), pos, count)
-                    } else if inst.op == RunGreedy && pos != least {
-                        top = push(mut w, top, frame(RUN, pc, 0), least, pos)
+                if count >= b && (inst.peek == 0 || may_follow(re.program, inst.peek, data, pos)) {
+                    if inst.group != 0 {
+                        top = put_group(mut w, top, int.widen(inst.group), start, pos)
                     }
                     if top != FULL {
                         pc += 1
                         continue
+                    }
+                }
+            },
+            RunLazy => {
+                let b: u64 = int.widen(inst.b)
+                let set = re.program.sets[int.widen(inst.a)]
+                let mut count: u64 = 0
+                run_on(re.program, set, data, width, std.order.min(b, budget), mut pos, mut count)
+                budget -= count
+                if budget == 0
+                    && count < b
+                    && pos < width
+                    && member(re.program, set, data, pos) != 0 {
+                    return OutOfSteps
+                }
+                if count >= b {
+                    // Where what follows cannot begin here, the way back takes this frame to go on.
+                    top = push(mut w, top, frame(LAZY_RUN, pc, 0), pos, count)
+                    if top != FULL && may_follow(re.program, inst.peek, data, pos) {
+                        pc += 1
+                        continue
+                    }
+                }
+            },
+            RunGreedy => {
+                let b: u64 = int.widen(inst.b)
+                let set = re.program.sets[int.widen(inst.a)]
+                let most = most_of(inst.c)
+                let start = pos
+                let mut count: u64 = 0
+                run_on(re.program, set, data, stop, std.order.min(most, budget), mut pos, mut count)
+                budget -= count
+                if budget == 0
+                    && count < most
+                    && pos < stop
+                    && member(re.program, set, data, pos) != 0 {
+                    return OutOfSteps
+                }
+                if count >= b {
+                    let mut least = start + b
+                    if pos - start != count {
+                        least = start
+                        let mut again: u64 = 0
+                        run_on(re.program, set, data, stop, b, mut least, mut again)
+                    }
+                    let peek = if inst.peek & COPY != 0 {
+                        first_of_copy(inst.peek, w, data)
+                    } else {
+                        inst.peek
+                    }
+                    let mut held = peek == 0 || may_follow(re.program, peek, data, pos)
+                    while !held && pos != least {
+                        if budget == 0 {
+                            return OutOfSteps
+                        }
+                        budget -= 1
+                        pos = step_back(re.program, data, pos)
+                        held = may_follow(re.program, peek, data, pos)
+                    }
+                    if held {
+                        if pos != least {
+                            top = push(mut w, top, frame(RUN, pc, least - start), least, pos)
+                        }
+                        if inst.group != 0 {
+                            top = put_group(mut w, top, int.widen(inst.group), start, pos)
+                        }
+                        if top != FULL {
+                            pc += 1
+                            continue
+                        }
                     }
                 }
             },
@@ -1804,9 +1931,10 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                 }
             }
             top -= 1
-            let head = w.stack[top].head
-            if head == UNDO {
-                w.registers[w.stack[top].a] = w.stack[top].b
+            let item = w.stack[top]
+            let head = item.head
+            if restores(head) {
+                restore(mut w, item)
                 continue
             }
             if budget == 0 {
@@ -1814,37 +1942,43 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
             }
             budget -= 1
             pc = (head >> 3) & 0x1FFFFFFF
-            pos = w.stack[top].a
+            pos = item.a
             let kind = head & 7
             if kind == BRANCH {
                 break
             }
             if kind == RUN {
+                let inst = view re.program.code[pc]
                 let least = pos
-                pos = w.stack[top].b
-                let mut peek = re.program.code[pc].peek
-                if peek & COPY != 0 {
-                    let r: u64 = int.widen(peek ^ COPY)
-                    let copied = w.registers[r]
-                    peek = if copied != UNSET && copied < w.registers[r + 1] {
-                        256 | int.widen(data[copied])
-                    } else {
-                        0
-                    }
+                pos = item.b
+                let peek = if inst.peek & COPY != 0 {
+                    first_of_copy(inst.peek, w, data)
+                } else {
+                    inst.peek
                 }
-                loop {
-                    pos = step_back(re.program, data, pos)
-                    if pos == least || peek == 0 || int.widen::[u8, u32](data[pos]) == peek & 0xFF {
-                        break
-                    }
+                pos = step_back(re.program, data, pos)
+                let mut held = peek == 0 || may_follow(re.program, peek, data, pos)
+                while !held && pos != least {
                     if budget == 0 {
                         return OutOfSteps
                     }
                     budget -= 1
+                    pos = step_back(re.program, data, pos)
+                    held = may_follow(re.program, peek, data, pos)
+                }
+                if !held {
+                    continue
                 }
                 if pos != least {
                     w.stack[top].b = pos
                     top += 1
+                }
+                if inst.group != 0 {
+                    top = put_group(mut w, top, int.widen(inst.group), least - (head >> 32), pos)
+                    if top == FULL {
+                        w.budget = budget
+                        return OutOfMemory
+                    }
                 }
                 pc += 1
                 break
@@ -1865,8 +1999,7 @@ fn attempt(re: Regex, mut w: Scratch, data: Bytes, at: u64, begin: u64, stop: u6
                     }
                     pos += n
                     count += 1
-                    if inst.peek == 0
-                        || (pos != width && int.widen::[u8, u32](data[pos]) == inst.peek & 0xFF) {
+                    if may_follow(re.program, inst.peek, data, pos) {
                         held = true
                         break
                     }

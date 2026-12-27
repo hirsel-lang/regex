@@ -793,3 +793,21 @@ ab\=allaftertext,allcaptures
 XYab ab\=allaftertext,allcaptures
 xyAB\=allaftertext,allcaptures
 yab\=allaftertext,allcaptures
+
+~(a+)[ab]b~
+aaab\=allaftertext,allcaptures
+
+~(é{2,})[éb]b~
+aéééb\=allaftertext,allcaptures
+
+~(?=(a+))ab~
+aab\=allaftertext,allcaptures
+
+~(?:ab)*$~
+ab\x0a\=allaftertext,allcaptures
+
+~(?:ab){2,}(?m:$)~
+ababab\x0ab\=allaftertext,allcaptures
+
+~(?:([ab]+)\1|c)+d~
+aacbbd\=allaftertext,allcaptures
