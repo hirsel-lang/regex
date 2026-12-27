@@ -264,7 +264,7 @@ Outside `backtrack`, one search takes time linear in the text for any pattern, a
 pattern keeps looking far past each match, as `a+z|a` does on a run of `a`, where the Rust
 crate, RE2 and Go take quadratic time. The factor grows with the square of the pattern's
 size, so limit steps or pattern length when the pattern comes from someone you do not trust.
-Use one cursor for one text, and one cache for each cursor that is still walking.
+Use one cursor for one regex and one text, and one cache for each cursor that is still walking.
 
 [SPEC.md](SPEC.md) lists where POSIX patterns differ from the GNU C library's answers, and
 which Perl constructs are refused or mean something else (RE-2).

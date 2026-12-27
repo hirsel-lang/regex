@@ -595,9 +595,10 @@ fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
     // Where a match that has its literal at or after `from` can start.
     let mut floor = at
     let mut read = at
+    let mut hits = re.pref_plan.hits
     loop {
         let found = if single {
-            list.find_bytes(data, from, re.prefilter)
+            list.next_hit(data, re.prefilter, mut hits, from)
         } else {
             prefilter_at(data, re.prefilter, re.pref_plan, from)
         }

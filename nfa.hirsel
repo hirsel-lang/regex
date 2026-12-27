@@ -793,6 +793,9 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     } else {
         write_prefilter(mut pref, plan, candidates)
     }
+    if plan.literals == 1 {
+        plan.hits = list.byte_hits(list.slice(pref, 0, order.min(plan.width, list.len(pref))))
+    }
     if extra != 0 {
         write_alternatives(hir, mut pref, plan.bytes_count)
         plan.kind = Alternatives(plan.bytes_count)

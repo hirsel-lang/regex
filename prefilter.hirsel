@@ -63,7 +63,9 @@ type Prefilter: key {
     scan_bytes: Inline[u8, 12],
     reverse_prev: Option[u8],
     gap: u64,
-    node_id: u64
+    node_id: u64,
+    // A new search for the literal, where literals is 1.
+    hits: list.ByteHits
 }
 
 fn no_prefilter() -> Prefilter {
@@ -82,6 +84,7 @@ fn no_prefilter() -> Prefilter {
         reverse_prev: None,
         gap: 0,
         node_id: 0,
+        hits: list.byte_hits(b""),
     )
 }
 
@@ -1314,6 +1317,7 @@ cold fn finish_literal(h: Hir, mut p: Prefilter) {
 
 fn literal_run(data: Bytes, table: Bytes, p: Prefilter, r: ByteRun, at: u64) -> Option[Match] {
     let mut from = at
+    let mut hits = p.hits
     let width = list.len(data)
     while width - from >= p.width {
         let start = if width - from <= 32 {
@@ -1324,7 +1328,7 @@ fn literal_run(data: Bytes, table: Bytes, p: Prefilter, r: ByteRun, at: u64) -> 
             }
             pos
         } else {
-            list.find_bytes(data, from, table)?
+            list.next_hit(data, table, mut hits, from)?
         }
         let begin = start + p.width
         let mut end = begin
@@ -1807,10 +1811,11 @@ fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     list.find_bytes(data, at, list.slice(table, 0, p.width))
 }
 
-fn count_literal(data: Bytes, literal: Bytes) -> u64 {
+fn count_literal(data: Bytes, literal: Bytes, p: Prefilter) -> u64 {
+    let mut hits = p.hits
     let mut at: u64 = 0
     let mut matches: u64 = 0
-    while let Some(start) = list.find_bytes(data, at, literal) {
+    while let Some(start) = list.next_hit(data, literal, mut hits, at) {
         matches += 1
         at = start + list.len(literal)
     }

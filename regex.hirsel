@@ -69,7 +69,10 @@ pub opaque type Cursor: key {
     after_match: bool,
     finished: bool,
     excess: u64,
-    walk: Option[Unique]
+    walk: Option[Unique],
+    // The search for the literal of the regex that hits_of names.
+    hits: list.ByteHits,
+    hits_of: Option[Unique]
 }
 
 pub type Match: key {
@@ -271,7 +274,15 @@ pub fn group_index(re: Regex, name: String) -> Option[u64] {
 }
 
 pub fn cursor(at: u64) -> Cursor {
-    Cursor(at, after_match: false, finished: false, excess: 0, walk: None)
+    Cursor(
+        at,
+        after_match: false,
+        finished: false,
+        excess: 0,
+        walk: None,
+        hits: list.byte_hits(b""),
+        hits_of: None,
+    )
 }
 
 fn check_cache(re: Regex, mut c: Cache) {
@@ -803,7 +814,19 @@ fn next_direct(re: Regex, data: Bytes, mut k: Cursor) -> Option[Match] {
     if !k.after_match {
         check_start(data, k.at)
     }
-    let Some(span) = direct_match(re, data, k.at) else {
+    let found = if re.pref_plan.kind == Memmem {
+        if k.hits_of != Some(re.owner) {
+            k.hits = re.pref_plan.hits
+            k.hits_of = Some(re.owner)
+        }
+        match list.next_hit(data, re.prefilter, mut k.hits, k.at) {
+            Some(start) => Some(Match(start, end: start + re.pref_plan.width)),
+            None => None,
+        }
+    } else {
+        direct_match(re, data, k.at)
+    }
+    let Some(span) = found else {
         k.finished = true
         return None
     }
@@ -923,7 +946,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
         return count_exact_set(data, re.prefilter, re.pref_plan)
     }
     if re.pref_plan.kind == Memmem && re.pref_plan.complete {
-        return count_literal(data, re.prefilter)
+        return count_literal(data, re.prefilter, re.pref_plan)
     }
     if re.anchored_start {
         return if search_end(re, mut c, data, 0) != None {
@@ -1081,7 +1104,8 @@ pub fn replace(re: Regex, mut c: Cache, s: String, replacement: String) -> Strin
 fn replace_direct(re: Regex, s: String, replacement: String, mut out: String) {
     let data = string.as_bytes(s)
     let mut at: u64 = 0
-    while let Some(span) = direct_match(re, data, at) {
+    let mut k = cursor(0)
+    while let Some(span) = next_direct(re, data, mut k) {
         string.push(mut out, string.slice(s, at, span.start))
         string.push(mut out, replacement)
         at = span.end
