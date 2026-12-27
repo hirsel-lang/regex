@@ -4385,12 +4385,14 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
     }
 }
 
+// The first needle at or after at.
 fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     if p.width > 1 {
         return memmem_at(data, table, p, at)
     }
     match p.reverse_prev {
-        Some(left) => match pair_at(data, left, table[0], at) {
+        // The prefix ends with the left byte, so at is past the start of the search.
+        Some(left) => match pair_at(data, left, table[0], at - 1) {
             Some(start) => Some(start + 1),
             None => None,
         },

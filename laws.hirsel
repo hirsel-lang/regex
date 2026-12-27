@@ -2346,6 +2346,7 @@ fn c5_dfa_accel_differential_against_pike() -> Result[(), String] {
         "[a-h]+suffix$",
         "[a-h]+suffixqqqqqqqqqq",
         "([a-h]+)(suf)f?ix",
+        "[a-h]?fo",
     ]
     let folded: Inline[String, 6] = ["Ks", "ſKEW", "A-KEY", "sKEW", "a-key", "kſ"]
     let units: Inline[String, 6] = ["x", "b", "\n", "é", "漢字", "🐑"]
