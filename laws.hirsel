@@ -521,7 +521,7 @@ fn regex_dfa_clear() -> bool {
     // Twenty-one states are needed and the smallest table holds fifteen.
     let re = result.unwrap(new("abcdefghijklmnopqrst"))
     let mut c = cache_with_budget(re, 0)
-    let d = dfa_layout(re, c, false)
+    let d = c.forward
     let run = bound bytes 0 {
         forward_end(re, mut c, b"xabcdefghijklmnopqrst", 0)
     }
@@ -553,7 +553,7 @@ fn regex_dfa_oversize() -> bool {
     // The second arm prevents a common suffix from bypassing the wide key.
     let re = result.unwrap(new("a?{300}b|c"))
     let mut c = cache_with_budget(re, 0)
-    let d = dfa_layout(re, c, false)
+    let d = c.forward
     let outcome = forward_end(re, mut c, b"ab", 0)
     let free_keys = 16 * d.states
     // The refusal empties the table but leaves the start key's words in place.
@@ -664,7 +664,7 @@ fn regex_start_anchored() -> bool {
     string.push_repeat(mut hit, "x", 100000)
     let re = result.unwrap(new("^\\d+"))
     let mut c = cache(re)
-    let reverse = dfa_layout(re, c, true)
+    let reverse = c.reverse
     let found = find(re, mut c, hit, 0)
     // The start of an anchored match is known, so the reverse DFA never runs.
     anchored_miss("^\\d+", miss)
@@ -753,7 +753,7 @@ fn regex_thrash_recovery() -> bool {
             return false
         }
     }
-    let forward = dfa_layout(re, c, false)
+    let forward = c.forward
     dfa_fallbacks(c) == fallbacks && c.work[forward.header + H_USED] != 0
 }
 
@@ -2293,7 +2293,11 @@ fn c5_teddy_widths_and_alignments_differential() -> Result[(), String] {
 }
 
 fn cache_has_accel(re: Regex, c: Cache, reverse: bool) -> bool {
-    let d = dfa_layout(re, c, reverse)
+    let d = if reverse {
+        c.reverse
+    } else {
+        c.forward
+    }
     let used: u64 = int.widen(c.work[d.header + H_USED])
     for idx in 0u64 .. used {
         let acc = c.work[d.transitions + idx * d.columns + d.columns - 1]
@@ -2732,7 +2736,7 @@ fn pike_frontier_capture_priority() -> Result[(), String] {
         let re = result.unwrap(new(pattern))
         let mut c = cache_with_budget(re, 0)
         let mut g = groups(re)
-        let d = dfa_layout(re, c, false)
+        let d = c.forward
         // A stale first generation on either side must not suppress live threads on wrap.
         c.marks = [0xFFFFFFFF; 2]
         let width = list.len(re.forward)

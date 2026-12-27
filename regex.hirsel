@@ -40,6 +40,8 @@ pub opaque type Cache: send {
     home: Unique,
     work: List[u32],
     slices: Layout,
+    forward: DfaLayout,
+    reverse: DfaLayout,
     walk: Unique,
     walk_at: u64,
     walk_width: u64,
@@ -193,6 +195,8 @@ pub fn cache_with_budget(re: Regex, budget: u64) -> Cache {
         home: re.owner,
         work: take work,
         slices,
+        forward: dfa_layout(re, slices.states, false),
+        reverse: dfa_layout(re, slices.states, true),
         walk: unique.new(),
         walk_at: 0,
         walk_width: 0,
@@ -361,8 +365,8 @@ pub fn byte_find(re: ByteRegex, mut c: Cache, data: Bytes, at: u64) -> Option[Ma
 }
 
 fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Option[Match], ()] {
-    let f = dfa_layout(re, c, false)
-    let r = dfa_layout(re, c, true)
+    let f = c.forward
+    let r = c.reverse
     let end = list.len(data)
     let mut lo = at
     let mut from = at
@@ -671,8 +675,8 @@ fn next_search(
     if !k.after_match {
         check_start(data, k.at)
     }
-    let f = dfa_layout(re, c, false)
-    let r = dfa_layout(re, c, true)
+    let f = c.forward
+    let r = c.reverse
     next_search_layouts(re, mut c, f, r, data, list.len(data), mut k, groups_wanted)
 }
 
@@ -1066,7 +1070,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
         }
         return matches_found
     }
-    let d = dfa_layout(re, c, false)
+    let d = c.forward
     let mut at: u64 = 0
     let mut matches_found: u64 = 0
     let mut after_match = false
@@ -1197,8 +1201,8 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
             replace_exact_set(s, re.prefilter, re.pref_plan, replacement, mut out)
             return
         }
-        let f = dfa_layout(re, c, false)
-        let r = dfa_layout(re, c, true)
+        let f = c.forward
+        let r = c.reverse
         let has_rep = string.byte_len(replacement) != 0
         while let Some(span) = next_search_layouts(re, mut c, f, r, data, width, mut k, 1) {
             if at < span.start {
@@ -1211,8 +1215,8 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
         }
     } else {
         let (parts, reads_groups) = compile_replacement(re, replacement)
-        let f = dfa_layout(re, c, false)
-        let r = dfa_layout(re, c, true)
+        let f = c.forward
+        let r = c.reverse
         if reads_groups {
             let mut g = groups(re)
             while let Some(

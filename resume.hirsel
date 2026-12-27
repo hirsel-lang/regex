@@ -255,7 +255,11 @@ fn enter_half(
     begin: u64,
     limit: u64,
 ) {
-    let d = dfa_layout(re, c, reverse)
+    let d = if reverse {
+        c.reverse
+    } else {
+        c.forward
+    }
     s.phase = if reverse {
         Back
     } else {
@@ -303,7 +307,12 @@ fn step_half(
     reverse: bool,
     mut left: u64,
 ) -> Advance {
-    let d = dfa_layout(re, c, reverse)
+    let d = if reverse {
+        c.reverse
+    } else {
+        c.forward
+    }
+    let classes = list.slice(re.class_map, 0, 256)
     let width = list.len(data)
     let limit = s.limit
     let mut last = ScalarContext(lo: 0, hi: 0, kind: 0)
@@ -344,8 +353,8 @@ fn step_half(
         if reverse {
             let stop = order.max(limit, int.saturating_sub(pos, left))
             while pos > stop {
-                let col: u64 = int.widen(re.class_map[data[pos - 1]])
-                let edge = c.work[int.wrapping_add(row_base, state) + col]
+                let col: u64 = int.widen(classes[data[pos - 1]])
+                let edge = c.work[int.wrapping_add(row_base, state + col)]
                 if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
                     state = int.widen(edge)
                 } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
@@ -359,8 +368,8 @@ fn step_half(
         } else {
             let stop = order.min(limit, int.saturating_add(pos, left))
             while pos < stop {
-                let col: u64 = int.widen(re.class_map[data[pos]])
-                let edge = c.work[int.wrapping_add(row_base, state) + col]
+                let col: u64 = int.widen(classes[data[pos]])
+                let edge = c.work[int.wrapping_add(row_base, state + col)]
                 if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
                     state = int.widen(edge)
                 } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
@@ -392,9 +401,9 @@ fn step_half(
         let col: u64 = if ch == DFA_INPUT_END {
             d.columns - 2
         } else {
-            int.widen(re.class_map[ch])
+            int.widen(classes[ch])
         }
-        let mut edge = c.work[int.wrapping_add(row_base, state) + col]
+        let mut edge = c.work[int.wrapping_add(row_base, state + col)]
         if edge == DFA_UNKNOWN {
             edge = dfa_transition(
                 re,

@@ -146,10 +146,9 @@ type DfaLayout: key {
     anywhere: bool,
 }
 
-fn dfa_layout(re: Regex, c: Cache, reverse: bool) -> DfaLayout {
+fn dfa_layout(re: Regex, s: u64, reverse: bool) -> DfaLayout {
     let nf = list.len(re.forward)
     let nr = list.len(re.reverse)
-    let s = c.slices.states
     let columns = re.class_count + 2
     let table = s * (columns + 20)
     let base = if reverse {
@@ -1606,6 +1605,7 @@ fn dfa_search(
     query: DfaQuery,
     data: Bytes,
 ) -> DfaRun {
+    let classes = list.slice(re.class_map, 0, 256)
     let width = list.len(data)
     let row_base = int.wrapping_sub(d.transitions, d.columns)
     let reverse = d.reverse
@@ -1684,27 +1684,27 @@ fn dfa_search(
         let begin = pos
         if reverse {
             while pos > limit && pos - limit >= 4 {
-                let c0: u64 = int.widen(re.class_map[data[pos - 1]])
-                let e0 = work[int.wrapping_add(row_base, int.widen(state)) + c0]
+                let c0: u64 = int.widen(classes[data[pos - 1]])
+                let e0 = work[int.wrapping_add(row_base, int.widen(state) + c0)]
                 if int.wrapping_sub(e0, 1) >= DFA_SPECIAL - 1 {
                     break
                 }
-                let c1: u64 = int.widen(re.class_map[data[pos - 2]])
-                let e1 = work[int.wrapping_add(row_base, int.widen(e0)) + c1]
+                let c1: u64 = int.widen(classes[data[pos - 2]])
+                let e1 = work[int.wrapping_add(row_base, int.widen(e0) + c1)]
                 if int.wrapping_sub(e1, 1) >= DFA_SPECIAL - 1 {
                     state = e0
                     pos -= 1
                     break
                 }
-                let c2: u64 = int.widen(re.class_map[data[pos - 3]])
-                let e2 = work[int.wrapping_add(row_base, int.widen(e1)) + c2]
+                let c2: u64 = int.widen(classes[data[pos - 3]])
+                let e2 = work[int.wrapping_add(row_base, int.widen(e1) + c2)]
                 if int.wrapping_sub(e2, 1) >= DFA_SPECIAL - 1 {
                     state = e1
                     pos -= 2
                     break
                 }
-                let c3: u64 = int.widen(re.class_map[data[pos - 4]])
-                let e3 = work[int.wrapping_add(row_base, int.widen(e2)) + c3]
+                let c3: u64 = int.widen(classes[data[pos - 4]])
+                let e3 = work[int.wrapping_add(row_base, int.widen(e2) + c3)]
                 if int.wrapping_sub(e3, 1) >= DFA_SPECIAL - 1 {
                     state = e2
                     pos -= 3
@@ -1714,8 +1714,8 @@ fn dfa_search(
                 pos -= 4
             }
             while pos > limit {
-                let col: u64 = int.widen(re.class_map[data[pos - 1]])
-                let edge = work[int.wrapping_add(row_base, int.widen(state)) + col]
+                let col: u64 = int.widen(classes[data[pos - 1]])
+                let edge = work[int.wrapping_add(row_base, int.widen(state) + col)]
                 if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
                     state = edge
                 } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
@@ -1730,27 +1730,27 @@ fn dfa_search(
             scanned += begin - pos
         } else {
             while pos < limit && limit - pos >= 4 {
-                let c0: u64 = int.widen(re.class_map[data[pos]])
-                let e0 = work[int.wrapping_add(row_base, int.widen(state)) + c0]
+                let c0: u64 = int.widen(classes[data[pos]])
+                let e0 = work[int.wrapping_add(row_base, int.widen(state) + c0)]
                 if int.wrapping_sub(e0, 1) >= DFA_SPECIAL - 1 {
                     break
                 }
-                let c1: u64 = int.widen(re.class_map[data[pos + 1]])
-                let e1 = work[int.wrapping_add(row_base, int.widen(e0)) + c1]
+                let c1: u64 = int.widen(classes[data[pos + 1]])
+                let e1 = work[int.wrapping_add(row_base, int.widen(e0) + c1)]
                 if int.wrapping_sub(e1, 1) >= DFA_SPECIAL - 1 {
                     state = e0
                     pos += 1
                     break
                 }
-                let c2: u64 = int.widen(re.class_map[data[pos + 2]])
-                let e2 = work[int.wrapping_add(row_base, int.widen(e1)) + c2]
+                let c2: u64 = int.widen(classes[data[pos + 2]])
+                let e2 = work[int.wrapping_add(row_base, int.widen(e1) + c2)]
                 if int.wrapping_sub(e2, 1) >= DFA_SPECIAL - 1 {
                     state = e1
                     pos += 2
                     break
                 }
-                let c3: u64 = int.widen(re.class_map[data[pos + 3]])
-                let e3 = work[int.wrapping_add(row_base, int.widen(e2)) + c3]
+                let c3: u64 = int.widen(classes[data[pos + 3]])
+                let e3 = work[int.wrapping_add(row_base, int.widen(e2) + c3)]
                 if int.wrapping_sub(e3, 1) >= DFA_SPECIAL - 1 {
                     state = e2
                     pos += 3
@@ -1761,8 +1761,8 @@ fn dfa_search(
             }
             let mut terminal = false
             while pos < limit {
-                let col: u64 = int.widen(re.class_map[data[pos]])
-                let edge = work[int.wrapping_add(row_base, int.widen(state)) + col]
+                let col: u64 = int.widen(classes[data[pos]])
+                let edge = work[int.wrapping_add(row_base, int.widen(state) + col)]
                 if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
                     state = edge
                 } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
@@ -1796,9 +1796,9 @@ fn dfa_search(
         let col: u64 = if ch == DFA_INPUT_END {
             d.columns - 2
         } else {
-            int.widen(re.class_map[ch])
+            int.widen(classes[ch])
         }
-        let mut edge = work[int.wrapping_add(row_base, int.widen(state)) + col]
+        let mut edge = work[int.wrapping_add(row_base, int.widen(state) + col)]
         if edge == DFA_UNKNOWN {
             dfa_bytes(mut work, d, scanned)
             scanned = 0
@@ -1878,7 +1878,6 @@ fn dfa_search(
 }
 
 fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
-    let d = dfa_layout(re, c, false)
     let q = DfaQuery(
         begin: at,
         limit: list.len(data),
@@ -1886,7 +1885,7 @@ fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
         ordinary_entry: true,
         skip_enabled: true,
     )
-    dfa_search(re, re.forward, mut c.work, d, q, data)
+    dfa_search(re, re.forward, mut c.work, c.forward, q, data)
 }
 
 fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
@@ -1894,7 +1893,6 @@ fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
 }
 
 fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
-    let d = dfa_layout(re, c, true)
     let q = DfaQuery(
         begin: end,
         limit,
@@ -1902,5 +1900,5 @@ fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> 
         ordinary_entry: true,
         skip_enabled: false,
     )
-    dfa_search(re, re.reverse, mut c.work, d, q, data).half
+    dfa_search(re, re.reverse, mut c.work, c.reverse, q, data).half
 }
