@@ -104,7 +104,9 @@ type Lead: key {
     near: u64,
     far: u64,
     // Nothing but this text and conditions on its place makes a match.
-    whole: bool
+    whole: bool,
+    // It begins with a look-behind that is the first of the pattern.
+    first: bool
 }
 
 // A condition of a pattern that is one literal otherwise: `at` bytes from the start of the match,
@@ -351,7 +353,7 @@ cold fn build(
         std.order.min(lead.back, regex.needle_width(lead.text))
     if lead.whole && captures == 0 && !start.anchored {
         // The word of the sieve is all of a short literal that every match begins with.
-        plain = plain_steps(b, lead.back, mut conditions)
+        plain = plain_steps(b, lead.first, mut conditions)
         if plain != 0 && lead.back != 0 {
             sieve.on = false
         }
@@ -618,9 +620,10 @@ fn find_twin(b: Compiler, mut start: Start) {
     }
 }
 
-// The steps of a match of a program that is the literal and conditions on its place, which begins
-// `back` bytes after the literal does. 0 for any other program.
-fn plain_steps(b: Compiler, back: u64, mut conditions: List[Condition]) -> u64 {
+// The steps of a match of a program that is the literal and conditions on its place. 0 for any other
+// program. `first` says that the first step is a look-behind for the text the literal begins with,
+// which holds wherever the literal is found.
+fn plain_steps(b: Compiler, first: bool, mut conditions: List[Condition]) -> u64 {
     let mut cost: u64 = 0
     let mut at: u64 = 0
     let mut behind = false
@@ -640,11 +643,11 @@ fn plain_steps(b: Compiler, back: u64, mut conditions: List[Condition]) -> u64 {
                 }
             },
             OneOf => {},
-            LookText if back != 0 && cost == 1 => {},
+            LookText if first && cost == 1 => {},
             Check | PosixCheck | LookText if !behind => {
                 list.push(mut conditions, Condition(inst, at, cost))
             },
-            LookStart if int.widen::[u32, u64](inst.b) == BEHIND && cost == 1 && back != 0 => {
+            LookStart if first && cost == 1 => {
                 behind = true
             },
             StepBack if behind && inst.a == inst.b => {
@@ -1568,7 +1571,7 @@ type LeadWalk: key {
 }
 
 fn no_lead() -> Lead {
-    Lead(text: regex.blank_needle(), back: 0, near: 0, far: 0, whole: false)
+    Lead(text: regex.blank_needle(), back: 0, near: 0, far: 0, whole: false, first: false)
 }
 
 // The sieve, on only where it is the best way to the next place where a match can begin.
@@ -1874,6 +1877,7 @@ fn lead_behind(nodes: List[regex.Node], ranges: List[u32], look: u64, mut walk: 
         return
     }
     let mut lead = no_lead()
+    lead.first = nodes[0].first == look
     let mut i = nodes[look].first
     while i != 0 {
         let Some(c) = only_scalar(ranges, nodes[i]) else {

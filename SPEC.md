@@ -368,12 +368,16 @@ The module `regex.backtrack` is a second engine with its own `Regex` and its own
 - **`group(w, i)`** is group `i` of the last search with `w`. It is `None` when that search did not return `Found`, whatever an earlier one found, and when the group took no part in the match.
 - **A scratch of another regex** fails with `Fail` before anything is searched, as a cache does (RE-1).
 
-**Where `Pcre` differs from PCRE2.** The answers were compared with `pcre2test` 10.46 under `utf,ucp,match_invalid_utf,jit=1`, without its start and possessive optimizations: with them it misses some matches, such as those of `(e?(b)?+)`.
+**Where `Pcre` differs from PCRE2.** The answers were compared with `pcre2test` 10.46 under `utf,ucp`, without its start, possessive and anchoring optimizations: with them it misses some matches, such as those of `(e?(b)?+)`. Its interpreter answers for texts that are UTF-8, and its JIT with `match_invalid_utf` for the others.
 
-- PCRE2's JIT and its interpreter differ beside a byte that is not UTF-8. As in the JIT, no match starts before a stray continuation byte (`\x80` to `\xbf`) unless the search starts there: `(?<=c)` does not match `c\xa9`, where the interpreter finds an empty match at 1. Before any other stray byte one may start, as in `c\xff`. Between two stray bytes neither `\b` nor `\B` holds.
-- In a few patterns with a look-behind the JIT misses an empty match that the interpreter finds, such as those of `(?<!\P{Lu}?$)(?>|A)*+` before `1`. Here it is found.
-- PCRE2 takes a newline before such a byte for the end of the text, so `^` does not match after it. Here a line starts there.
-- In a search from an offset, PCRE2 forgets the text before the reach of a look-behind, so `(?<=\b..)` matches at 4 in `abcdef`. Here it does not.
+- As in the JIT, no match starts before a stray continuation byte (`\x80` to `\xbf`) unless the search starts there: `(?<=c)` does not match `c\xa9`, where the interpreter finds an empty match at 1. Before any other stray byte one may start, as in `c\xff`. Between two stray bytes neither `\b` nor `\B` holds.
+- In a look-behind of varying length the JIT ends the text where the look-behind begins, so `(?<=b??$)` matches at 0 in `a`. Here, as in the interpreter, it matches only at 1.
+- A look-behind of varying length reaches back as far as the stray byte before it. The JIT gives such a branch up, and the interpreter reads on past the byte and may crash. In `\xffa`, `(?<=.b?)` matches at 2 here, as `(?<=.b|.)` does in PCRE2.
+- The JIT does not try the first passes of a possessive repeat of two or more another way when it repeats a group of several branches that captures: `(ab|a|b){2,}+` does not match `ab`. Here, as in the interpreter, it does.
+- PCRE2 looks at the second branch of a group repeated `{0}` to tell whether a pattern is anchored, so `(|^){0}b` does not match `ab`. Here such a group is as if it were not there, as PCRE2 documents it.
+- PCRE2 reads `\N{U+ }` as U+0000. Here the digits are missing and the pattern is refused.
+- PCRE2 takes a newline before a stray byte for the end of the text, so `^` does not match after it. Here a line starts there.
+- In a search from an offset, PCRE2's interpreter forgets the text before the reach of a look-behind unless it is told that the text is UTF-8, so `(?<=\b..)` matches at 4 in `abcdef`. Here, as in the JIT, it does not.
 - Some look-behinds that PCRE2 calls unlimited have a bound and are accepted, such as `(?<=(?:a+){0}b)`.
 
 **Where `Basic` and `Extended` differ from glibc.** glibc misses some matches when a reference names a group in a repeat, and lets a group that took no part match as empty. Here the first are found and the second never match.

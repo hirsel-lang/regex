@@ -71,16 +71,12 @@ const NEWLINE: u64 = 10
 
 const EVERY: u64 = 12
 
-type NamedReference {
-    node: u64,
-    name: String,
-}
-
 type Reader {
     p: regex.Parser,
     ranges: List[u32],
     names: Map[String, u64],
-    named: List[NamedReference],
+    // The names referred to. A Reference holds the number of its own in `more`, from 1.
+    named: List[String],
     // For each open group, its flags before it opened and twice, and whether it is a Look.
     open: List[u64],
     looks: u64,
@@ -138,17 +134,19 @@ cold fn pcre(s: String, options: Options, charset: regex.Charset) -> Result[Tree
     if r.p.scope != 0 {
         return Error(invalid(regex.read(r.p.ast, r.p.scope).at))
     }
-    for pending in r.named {
-        let mut n = regex.read(r.p.ast, pending.node)
-        let Some(group) = map.get(r.names, pending.name) else {
-            return Error(Pattern(at: n.at, kind: UnknownGroup))
-        }
-        n.a = group
-        regex.write(mut r.p.ast, pending.node, n)
-    }
     for i in 0u64 .. list.len(r.p.ast) {
-        let n = regex.read(r.p.ast, i)
-        if n.kind == regex.Reference && n.a > r.p.captures {
+        let mut n = regex.read(r.p.ast, i)
+        if n.kind != regex.Reference {
+            continue
+        }
+        if n.more != 0 {
+            let Some(group) = map.get(r.names, r.named[n.more - 1]) else {
+                return Error(Pattern(at: n.at, kind: UnknownGroup))
+            }
+            n.a = group
+            n.more = 0
+            regex.write(mut r.p.ast, i, n)
+        } else if n.a > r.p.captures {
             return Error(Pattern(at: n.at, kind: UnknownGroup))
         }
     }
@@ -406,18 +404,12 @@ fn repeat(s: String, mut r: Reader, start: u64, lo: u64, hi: u64) -> Result[(), 
         mode ^= regex.REPEAT_LAZY
         r.p.at += 1
     }
-    let mut low = lo
     let mut high = hi
-    if regex.read(r.p.ast, r.p.tail).kind == regex.Look {
-        // A repeated assertion holds or not as it does once.
-        if low > 1 {
-            low = 1
-        }
-        if high > 1 {
-            high = 1
-        }
+    if hi == regex.UNBOUNDED && regex.read(r.p.ast, r.p.tail).kind == regex.Look {
+        // As in PCRE2. A second pass can set a group through a reference to what the first set.
+        high = lo + 1
     }
-    regex.repeat_tail(mut r.p, low, high, false) ?=> |_| TooBig(regex.SIZE_LIMIT)
+    regex.repeat_tail(mut r.p, lo, high, false) ?=> |_| TooBig(regex.SIZE_LIMIT)
     let i = r.p.tail
     let mut n = regex.read(r.p.ast, i)
     n.more = mode
@@ -663,14 +655,16 @@ fn named_group(s: String, mut r: Reader, start: u64, closer: u8) -> Result[(), E
 }
 
 fn named_reference(mut r: Reader, start: u64, take named: String) -> Result[(), Error] {
-    let i = reference(mut r, start, 1)?
-    list.push(mut r.named, NamedReference(node: i, name: take named))
-    Ok(())
+    list.push(mut r.named, take named)
+    let number = list.len(r.named)
+    reference(mut r, start, 0, number)
 }
 
-fn reference(mut r: Reader, start: u64, group: u64) -> Result[u64, Error] {
-    let n = regex.node(regex.Reference, start, r.p.at, group, r.flags & regex.INSENSITIVE)
-    put(mut r, n, true)
+fn reference(mut r: Reader, start: u64, group: u64, named: u64) -> Result[(), Error] {
+    let mut n = regex.node(regex.Reference, start, r.p.at, group, r.flags & regex.INSENSITIVE)
+    n.more = named
+    let _ = put(mut r, n, true)?
+    Ok(())
 }
 
 fn escape(s: String, mut r: Reader) -> Result[(), Error] {
@@ -691,8 +685,7 @@ fn escape(s: String, mut r: Reader) -> Result[(), Error] {
             let group = option.unwrap_or(n, 0)
             if group < 10 || c >= b'8' || group <= r.p.captures {
                 r.p.at = end
-                let _ = reference(mut r, start, group)?
-                return Ok(())
+                return reference(mut r, start, group, 0)
             }
             let value = character(s, mut r, start)?
             scalar_node(mut r, start, value)
@@ -833,8 +826,7 @@ fn group_reference(s: String, mut r: Reader, start: u64) -> Result[(), Error] {
     } else {
         given
     }
-    let _ = reference(mut r, start, group)?
-    Ok(())
+    reference(mut r, start, group, 0)
 }
 
 // `\R`: atomic, and CR LF before CR.

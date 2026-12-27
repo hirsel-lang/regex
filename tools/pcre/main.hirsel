@@ -6,6 +6,25 @@ type Random {
     state: u64,
     // The groups the pattern has so far.
     groups: u64,
+    // Those of them that have a name, which is `n` and the number.
+    named: List[u64],
+    // Whether the texts have bytes that are not UTF-8. PCRE2 then answers with its JIT, as its
+    // interpreter reads past such a byte, even out of the text, in a look-behind of varying
+    // length. The JIT ends the text where such a look-behind began, so here each branch of a
+    // look-behind has one length.
+    stray: bool,
+    // The look-behinds open now.
+    behind: u64,
+    // Whether the last atom was a group of several branches and whether it captures, and whether a
+    // group of several branches has had {0}. PCRE2 skips only the first branch of such a group when
+    // it asks whether the pattern is anchored.
+    several: bool,
+    captured: bool,
+    unused: bool,
+}
+
+fn fixed(r: Random) -> bool {
+    r.stray && r.behind != 0
 }
 
 fn below(mut r: Random, n: u64) -> u64 {
@@ -102,18 +121,27 @@ fn class(mut out: String, mut r: Random) {
     if below(mut r, 10) == 0 {
         string.push(mut out, "-")
     }
+    // A bracket right after `[^` does not close the class.
+    if string.ends_with(out, "[^") {
+        string.push(mut out, "a")
+    }
     string.push(mut out, "]")
 }
 
 fn group(mut out: String, mut r: Random, depth: u64) {
     let kind = below(mut r, 40)
+    let outside = r.behind
     if kind < 18 {
         r.groups += 1
     }
-    if kind < 16 {
+    if kind < 12 {
         string.push(mut out, "(")
     } else if kind < 18 {
-        string.push(mut out, "(?<n\(below(mut r, 100000))>")
+        string.push(mut out, "(?<n\(r.groups)>")
+        list.push(mut r.named, r.groups)
+    } else if below(mut r, 3) == 0 {
+        add(mut out, mut r, ["(?<=", "(?<=", "(?<!"])
+        r.behind += 1
     } else {
         add(
             mut out,
@@ -126,9 +154,6 @@ fn group(mut out: String, mut r: Random, depth: u64) {
                 "(?=",
                 "(?!",
                 "(?!",
-                "(?<=",
-                "(?<=",
-                "(?<!",
                 "(?>",
                 "(?>",
                 "(?i:",
@@ -139,15 +164,21 @@ fn group(mut out: String, mut r: Random, depth: u64) {
             ],
         )
     }
-    arms(mut out, mut r, depth)
+    arms(mut out, mut r, depth, r.behind != outside)
     string.push(mut out, ")")
+    r.behind = outside
+    r.captured = kind < 18
 }
 
 fn reference(mut out: String, mut r: Random) {
-    if r.groups == 0 {
+    if r.groups == 0 || fixed(r) {
         string.push(mut out, "b")
     } else if below(mut r, 30) == 0 {
-        add(mut out, mut r, ["\\g{+1}", "\\9"])
+        add(mut out, mut r, ["\\g{+1}", "\\9", "\\k{n2}"])
+    } else if list.len(r.named) != 0 && below(mut r, 2) == 0 {
+        add(mut out, mut r, ["\\k{n", "\\k{n", "\\g{n"])
+        let named = r.named[below(mut r, list.len(r.named))]
+        string.push(mut out, "\(named)}")
     } else {
         string.push(mut out, "\\\(1 + below(mut r, std.order.min(r.groups, 9)))")
     }
@@ -155,6 +186,8 @@ fn reference(mut out: String, mut r: Random) {
 
 fn atom(mut out: String, mut r: Random, depth: u64) -> bool {
     let kind = below(mut r, 40)
+    r.several = false
+    r.captured = false
     if kind < 14 {
         letter(mut out, mut r)
     } else if kind < 17 {
@@ -162,6 +195,11 @@ fn atom(mut out: String, mut r: Random, depth: u64) -> bool {
     } else if kind < 20 {
         class(mut out, mut r)
     } else if kind < 22 {
+        let newline = if fixed(r) {
+            "\\N"
+        } else {
+            "\\R"
+        }
         add(
             mut out,
             mut r,
@@ -177,7 +215,7 @@ fn atom(mut out: String, mut r: Random, depth: u64) -> bool {
                 "\\v",
                 "\\V",
                 "\\N",
-                "\\R",
+                newline,
                 "\\n",
                 "\\p{Lu}",
                 "\\P{Lu}",
@@ -220,8 +258,8 @@ fn atom(mut out: String, mut r: Random, depth: u64) -> bool {
     true
 }
 
-fn arms(mut out: String, mut r: Random, depth: u64) {
-    let several = if below(mut r, 4) == 0 {
+fn arms(mut out: String, mut r: Random, depth: u64, looks_behind: bool) {
+    let several = if below(mut r, 4) == 0 && (looks_behind || !fixed(r)) {
         1 + below(mut r, 2)
     } else {
         0
@@ -235,6 +273,11 @@ fn arms(mut out: String, mut r: Random, depth: u64) {
         }
         for _ in 0u64 .. 1 + below(mut r, 3) {
             if atom(mut out, mut r, depth) && below(mut r, 5) < 2 {
+                if fixed(r) {
+                    add(mut out, mut r, ["{2}", "{2}", "{3}", "{0}", "{2}+"])
+                    r.unused = r.unused || (r.several && string.ends_with(out, "{0}"))
+                    continue
+                }
                 add(
                     mut out,
                     mut r,
@@ -255,9 +298,36 @@ fn arms(mut out: String, mut r: Random, depth: u64) {
                         "{2,}",
                     ],
                 )
+                r.unused = r.unused || (r.several && string.ends_with(out, "{0}"))
+                // PCRE2's JIT does not try the first two passes of `(ab|a|b){2,}+` another way.
+                if r.stray && r.several && r.captured && string.ends_with(out, "{2,}") {
+                    continue
+                }
                 add(mut out, mut r, ["", "", "", "", "?", "?", "+"])
             }
         }
+    }
+    r.several = several != 0
+}
+
+// Conditions on one place, with or without a literal after it.
+fn conditions(mut out: String, mut r: Random) {
+    for _ in 0u64 .. 1 + below(mut r, 3) {
+        add(mut out, mut r, ["(?=", "(?!", "(?<=", "(?<=", "(?<!", "(?<!", "\\b", "^", "$"])
+        if !string.ends_with(out, "=") && !string.ends_with(out, "!") {
+            continue
+        }
+        for _ in 0u64 .. 1 + below(mut r, 2) {
+            add(
+                mut out,
+                mut r,
+                ["a", "a", "b", "b", "-", ".", "[ab]", "[^a]", "s", "é", "abcabcabc"],
+            )
+        }
+        string.push(mut out, ")")
+    }
+    for _ in 0u64 .. below(mut r, 3) {
+        add(mut out, mut r, ["a", "b", "c", "-", "s"])
     }
 }
 
@@ -339,16 +409,31 @@ fn soup(mut out: String, mut r: Random) {
                 "\\e",
             ],
         )
+        // PCRE2 reads `\N{U+ }` as U+0000, though its error 178 is for digits that are missing.
+        if string.ends_with(out, " }") {
+            let mut k = string.byte_len(out) - 1
+            while string.ends_with(string.slice(out, 0, k), " ") {
+                k -= 1
+            }
+            if string.ends_with(string.slice(out, 0, k), "\\N{U+") {
+                string.truncate(mut out, k)
+                string.push(mut out, "1}")
+            }
+        }
     }
 }
 
 fn subject(mut out: String, mut r: Random) -> u64 {
     let mut starts: List[u64] = [0]
     let mut width: u64 = 0
-    let broken = below(mut r, 6) == 0
+    let broken = r.stray && below(mut r, 3) != 0
     for _ in 0u64 .. below(mut r, 10) {
         let before = string.byte_len(out)
         if broken && below(mut r, 3) == 0 {
+            // PCRE2 takes a newline before such a byte for the end of the text.
+            if string.ends_with(out, "\\x0a") {
+                string.push(mut out, "a")
+            }
             add(mut out, mut r, ["\\xff", "\\xc3", "\\xa9", "\\xe2\\x82"])
             // What follows must not complete the character.
             string.push(mut out, "a")
@@ -373,25 +458,50 @@ fn subject(mut out: String, mut r: Random) -> u64 {
 }
 
 fn random(seed: u64, count: u64, out: Stdout) waits {
-    let mut r = Random(state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1, groups: 0)
+    let mut r = Random(
+        state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1,
+        groups: 0,
+        named: list.new(),
+        stray: false,
+        behind: 0,
+        several: false,
+        captured: false,
+        unused: false,
+    )
     let mut text = string.new()
     for _ in 0u64 .. count {
         string.push(mut text, "~")
         r.groups = 0
+        r.unused = false
+        list.truncate(mut r.named, 0)
         let odd = below(mut r, 5) == 0
+        let stray = !odd && below(mut r, 3) == 0
+        r.stray = stray
         if odd {
             soup(mut text, mut r)
             // The delimiter must not be escaped.
             string.push(mut text, "a")
+        } else if below(mut r, 8) == 0 {
+            conditions(mut text, mut r)
         } else {
-            arms(mut text, mut r, 3)
+            arms(mut text, mut r, 3, false)
         }
-        string.push(mut text, "~utf,ucp,match_invalid_utf,no_start_optimize,no_auto_possess,jit=1")
+        if r.unused {
+            // A branch that never matches and is not anchored.
+            string.push(mut text, "|(?!)")
+        }
+        string.push(mut text, "~utf,ucp,no_start_optimize,no_auto_possess,no_dotstar_anchor")
+        if r.stray {
+            string.push(mut text, ",match_invalid_utf,jit=1")
+        }
         add(mut text, mut r, ["", "", ",caseless", ",caseless,multiline", ",multiline"])
         string.push(mut text, "\n")
         for i in 0u64 .. 6 {
             let from = subject(mut text, mut r)
-            string.push(mut text, "\\=allaftertext,allcaptures")
+            string.push(mut text, "\\=allaftertext,allcaptures,ovector=0")
+            if !r.stray {
+                string.push(mut text, ",no_utf_check")
+            }
             if i % 3 == 2 && from != 0 {
                 string.push(mut text, ",offset=\(from)")
             }
@@ -447,14 +557,23 @@ fn extended(mut out: String, mut r: Random, mut closed: List[u64], depth: u64) {
 
 // Asks whether each part of a text matches as a whole, the leftmost and then the longest first.
 fn longest(seed: u64, count: u64, out: Stdout) waits {
-    let mut r = Random(state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1, groups: 0)
+    let mut r = Random(
+        state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1,
+        groups: 0,
+        named: list.new(),
+        stray: false,
+        behind: 0,
+        several: false,
+        captured: false,
+        unused: false,
+    )
     let mut text = string.new()
     for _ in 0u64 .. count {
         let mut pattern = string.from("~")
         r.groups = 0
         let mut closed: List[u64] = list.new()
         extended(mut pattern, mut r, mut closed, 3)
-        string.push(mut pattern, "~utf,ucp,no_start_optimize,no_auto_possess")
+        string.push(mut pattern, "~utf,ucp,no_start_optimize,no_auto_possess,no_dotstar_anchor")
         add(mut pattern, mut r, ["", "", ",caseless"])
         for _ in 0u64 .. 3 {
             let mut ends: List[u64] = [0]
@@ -469,7 +588,7 @@ fn longest(seed: u64, count: u64, out: Stdout) waits {
                 for k in i .. n {
                     let end = ends[n - 1 - (k - i)]
                     string.push(mut text, string.slice(subject, 0, end))
-                    string.push(mut text, "\\=anchored,endanchored,offset=\(ends[i])\n")
+                    string.push(mut text, "\\=anchored,endanchored,ovector=0,offset=\(ends[i])\n")
                 }
             }
             string.push(mut text, "\n")

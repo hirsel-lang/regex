@@ -319,8 +319,10 @@ from a text with every byte but NUL and newline on a line of its own.
 
 `tools/pcre` writes random patterns in the format of `pcre2test` and compares the output with
 the `backtrack` module. `pcre/pcre_log.hirsel` reads the output. The answers come from running
-PCRE2 10.46 with its JIT; nothing here is taken from its source or tests. An older PCRE2 has no
-look-behind of varying length.
+PCRE2 10.46, built with its JIT; nothing here is taken from its source or tests. An older PCRE2 has
+no look-behind of varying length. The interpreter answers for texts that are UTF-8 and the JIT for
+the others. The generator leaves out what PCRE2 answers against its own documentation, and says so
+at each place; SPEC.md lists those cases.
 
 ```sh
 hirsel build tools/pcre --frozen --release --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o pcre-check

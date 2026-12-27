@@ -1527,6 +1527,26 @@ fn cases() -> String {
         " 0+ ",
         " 1: b",
         " 1+ bd",
+        "",
+        "~(?=(\\1()|)){2}~",
+        "a\\=allaftertext,allcaptures",
+        " 0: ",
+        " 0+ a",
+        " 1: ",
+        " 1+ a",
+        " 2: ",
+        " 2+ a",
+        "",
+        "~(?=a)(?<=b)~",
+        "bc\\=allaftertext,allcaptures",
+        "No match",
+        "",
+        "~(?<n>a)\\k{n}*b~",
+        "ab\\=allaftertext,allcaptures",
+        " 0: ab",
+        " 0+ ",
+        " 1: a",
+        " 1+ b",
     ]
     let mut log = string.new()
     for line in lines {
@@ -1544,7 +1564,7 @@ fn pcre_cases_agree() -> Result[(), String] {
     if list.len(report.failures) != 0 {
         return Error(clone(report.failures[0]))
     }
-    if report.patterns != 241 || report.unsupported != 12 || report.limited != 0 {
+    if report.patterns != 244 || report.unsupported != 12 || report.limited != 0 {
         return Error(
             "\(report.patterns) patterns, \(report.unsupported) unsupported, \(report.limited) limited",
         )

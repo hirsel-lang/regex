@@ -9,8 +9,7 @@ pub type Report {
     // Searches this package gave up on, which PCRE2 may count in other steps.
     limited: u64,
     // Look-behinds PCRE2 finds too long and this package can bound, and searches PCRE2 gave up
-    // on. PCRE2 takes a newline before a stray byte for the last of the text.
-    // In a search from an offset it forgets what stands before the reach of a look-behind.
+    // on.
     skipped: u64,
     failures: List[String],
 }
@@ -18,9 +17,6 @@ pub type Report {
 const KEPT_FAILURES: u64 = 40
 
 const STEPS: u64 = regex.backtrack.DEFAULT_STEPS
-
-// Said before the first 15 groups when a pattern has more.
-const MANY: String = "Matched, but too many substrings"
 
 fn decoded(line: String, end: u64) -> Bytes {
     let b = string.as_bytes(line)
@@ -121,24 +117,6 @@ fn answer(
     out
 }
 
-fn looks_past_reach(pattern: String) -> bool {
-    let Some(at) = string.find(pattern, 0, "(?<") else {
-        return false
-    }
-    string.contains(pattern, "\\b")
-        || string.contains(pattern, "\\B")
-        || string.find(pattern, at + 3, "(?<") != None
-}
-
-fn line_starts_stray(text: Bytes) -> bool {
-    for i in 1u64 .. list.len(text) {
-        if text[i - 1] == b'\n' && scalar(text, i) == None {
-            return true
-        }
-    }
-    false
-}
-
 fn next_offset(line: String, from: u64) -> u64 {
     let Some(at) = string.find(line, from, "offset=") else {
         return 0
@@ -153,18 +131,24 @@ fn next_offset(line: String, from: u64) -> u64 {
     n
 }
 
+// Whether a line is `12: text` or `12+ text`, with a space before a number of one digit, or says
+// that there is no answer.
 fn is_result(line: String) -> bool {
-    let b = string.as_bytes(line)
-    let n = list.len(b)
-    if string.starts_with(line, "No match")
-        || string.starts_with(line, "Failed: ")
-        || string.starts_with(line, MANY) {
+    if string.starts_with(line, "No match") || string.starts_with(line, "Failed: ") {
         return true
     }
-    n >= 4
-        && (b[0] == b' ' || (b[0] >= b'1' && b[0] <= b'9'))
-        && (b[2] == b':' || b[2] == b'+')
-        && b[3] == b' '
+    let b = string.as_bytes(line)
+    let n = list.len(b)
+    let mut at: u64 = if n != 0 && b[0] == b' ' {
+        1
+    } else {
+        0
+    }
+    let digits = at
+    while at < n && b[at] >= b'0' && b[at] <= b'9' {
+        at += 1
+    }
+    at != digits && at + 1 < n && (b[at] == b':' || b[at] == b'+') && b[at + 1] == b' '
 }
 
 /// Compares the longest match in Extended syntax with the first part of the text that
@@ -200,8 +184,7 @@ fn check_longest(log: String, from: u64, pattern: String, fold: bool, mut report
             let (result, _) = option.unwrap(string.next_line(log, at))
             if string.starts_with(result, "Failed") {
                 gave_up = true
-            } else if (string.starts_with(result, " 0:") || string.starts_with(result, MANY))
-                && want == None {
+            } else if string.starts_with(result, " 0:") && want == None {
                 want = Some("\(next_offset(line, end))-\(end)")
             }
         }
@@ -309,16 +292,11 @@ pub fn check(log: String) -> Report {
             }
             at = after
             let mut want = string.new()
-            let mut many = false
             while let Some((result, next)) = string.next_line(log, at) {
                 if !is_result(result) {
                     break
                 }
                 at = next
-                if string.starts_with(result, MANY) {
-                    many = true
-                    continue
-                }
                 string.push(mut want, result)
                 string.push(mut want, "\n")
             }
@@ -330,20 +308,14 @@ pub fn check(log: String) -> Report {
             }
             report.searches += 1
             let have = answer(re, mut w, text, next_offset(text_line, end))
-            if have == want || (many && string.starts_with(have, want)) {
+            if have == want {
                 continue
             }
             if have == "StepLimit\n" || have == "MemoryLimit\n" {
                 report.limited += 1
                 continue
             }
-            let from = next_offset(text_line, end)
-            if (options.newline && line_starts_stray(text))
-                || (from != 0 && looks_past_reach(pattern)) {
-                report.skipped += 1
-            } else {
-                list.push(mut report.failures, "\(line)\n\(text_line)\n\(have)wanted\n\(want)")
-            }
+            list.push(mut report.failures, "\(line)\n\(text_line)\n\(have)wanted\n\(want)")
         }
     }
     report

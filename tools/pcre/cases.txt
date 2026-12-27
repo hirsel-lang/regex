@@ -811,3 +811,12 @@ ababab\x0ab\=allaftertext,allcaptures
 
 ~(?:([ab]+)\1|c)+d~
 aacbbd\=allaftertext,allcaptures
+
+~(?=(\1()|)){2}~
+a\=allaftertext,allcaptures
+
+~(?=a)(?<=b)~
+bc\=allaftertext,allcaptures
+
+~(?<n>a)\k{n}*b~
+ab\=allaftertext,allcaptures
