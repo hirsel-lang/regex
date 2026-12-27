@@ -588,6 +588,15 @@ fn stored_start(re: Regex, work: List[u32], d: DfaLayout, data: Bytes, pos: u64)
     work[d.starts + int.widen(re.beside[ch])]
 }
 
+// The start state an earlier search from the direction's other entry stored, or zero.
+fn stored_entry(work: List[u32], d: DfaLayout) -> u32 {
+    if d.has_look {
+        0
+    } else {
+        work[d.starts + 1]
+    }
+}
+
 type DfaVisit: key {
     len_out: u64,
     matched: bool,
@@ -1633,11 +1642,12 @@ type Scan: key {
     row: u64,
     pos: u64,
     matched: u64,
+    hit_at: u64,
     done: bool,
 }
 
 fn unscanned(pos: u64) -> Scan {
-    Scan(row: 0, pos, matched: NO_MATCH, done: false)
+    Scan(row: 0, pos, matched: NO_MATCH, hit_at: pos, done: false)
 }
 
 // Hands the search to the PikeVM.
@@ -1699,8 +1709,8 @@ fn dfa_search(
         return dfa_retry(mut work, query.begin, pos)
     }
     let mut matched_pos = scan.matched
-    let mut hit_at = query.begin
-    let mut at_start = skip_enabled && query.entry == re.start
+    let mut hit_at = scan.hit_at
+    let mut at_start = scan.row == 0 && skip_enabled && query.entry == re.start
     let mut scanned = if reverse {
         query.begin - pos
     } else {
@@ -1884,22 +1894,21 @@ fn scan_ahead(
     d: DfaLayout,
     data: Bytes,
     begin: u64,
-    limit: u64,
+    start: u32,
 ) -> Scan {
     // A direction that is sitting out searches has no start states, and stops here.
-    let mut row: u64 = int.widen(stored_start(re, work, d, data, begin))
+    let mut row: u64 = int.widen(start)
     if row == 0 {
         return unscanned(begin)
     }
     let classes = list.slice(re.class_map, 0, 256)
-    let ahead = list.slice(data, 0, limit)
     let table = list.slice(work, d.rows, d.rows + d.reach)
     let live = list.len(table) - CLASS_ROOM
     let mut before = row
     let mut pos = begin
     let mut matched = NO_MATCH
-    while row < live && list.len(ahead) - pos >= 4 {
-        let quad = list.slice(ahead, pos, pos + 4)
+    while row < live && list.len(data) - pos >= 4 {
+        let quad = list.slice(data, pos, pos + 4)
         let e0: u64 = int.widen(table[row + int.widen(classes[quad[0]])])
         if e0 >= live {
             break
@@ -1924,8 +1933,8 @@ fn scan_ahead(
         row = before
         pos -= 1
     }
-    while row < live && pos < list.len(ahead) {
-        let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos]])])
+    while row < live && pos < list.len(data) {
+        let edge: u64 = int.widen(table[row + int.widen(classes[data[pos]])])
         if edge < live {
             row = edge
         } else {
@@ -1946,10 +1955,10 @@ fn scan_ahead(
     }
     let edge = work[d.rows + row + col]
     if edge == DFA_UNKNOWN || edge == DFA_QUIT {
-        return Scan(row, pos, matched, done: false)
+        return Scan(row, pos, matched, hit_at: begin, done: false)
     }
-    if pos != limit && edge & DFA_TARGET != DFA_DEAD {
-        return Scan(row, pos, matched, done: false)
+    if pos != list.len(data) && edge & DFA_TARGET != DFA_DEAD {
+        return Scan(row, pos, matched, hit_at: begin, done: false)
     }
     if edge >= DFA_MATCH {
         matched = pos
@@ -1962,7 +1971,7 @@ fn scan_ahead(
     if matched != NO_MATCH && pos - matched > FREE_EXCESS {
         add_excess(mut work, pos - matched)
     }
-    Scan(row, pos, matched, done: true)
+    Scan(row, pos, matched, hit_at: begin, done: true)
 }
 
 fn scan_behind(
@@ -1972,9 +1981,10 @@ fn scan_behind(
     data: Bytes,
     begin: u64,
     limit: u64,
+    start: u32,
 ) -> Scan {
     // A direction that is sitting out searches has no start states, and stops here.
-    let mut row: u64 = int.widen(stored_start(re, work, d, data, begin))
+    let mut row: u64 = int.widen(start)
     if row == 0 {
         return unscanned(begin)
     }
@@ -2033,10 +2043,10 @@ fn scan_behind(
     }
     let edge = work[d.rows + row + col]
     if edge == DFA_UNKNOWN || edge == DFA_QUIT {
-        return Scan(row, pos, matched, done: false)
+        return Scan(row, pos, matched, hit_at: begin, done: false)
     }
     if pos != limit && edge & DFA_TARGET != DFA_DEAD {
-        return Scan(row, pos, matched, done: false)
+        return Scan(row, pos, matched, hit_at: begin, done: false)
     }
     if edge >= DFA_MATCH {
         matched = pos
@@ -2046,7 +2056,7 @@ fn scan_behind(
         dfa_bytes(mut work, d, begin - pos)
     }
     work[d.header + H_BACKOFF] = 0
-    Scan(row, pos, matched, done: true)
+    Scan(row, pos, matched, hit_at: begin, done: true)
 }
 
 fn scan_half(scan: Scan) -> Half {
@@ -2057,13 +2067,63 @@ fn scan_half(scan: Scan) -> Half {
     }
 }
 
+// Finds where the leftmost-first match that starts at at ends.
+fn confirm_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
+    let scan = scan_ahead(re, mut c.work, c.forward, data, at, stored_entry(c.work, c.forward))
+    if scan.done {
+        return DfaRun(half: scan_half(scan), stopped_at: scan.pos, hit_at: at)
+    }
+    let q = DfaQuery(
+        begin: at,
+        limit: list.len(data),
+        entry: re.anchored,
+        ordinary_entry: false,
+        skip_enabled: false,
+    )
+    dfa_search(re, re.forward, mut c.work, c.forward, q, data, scan)
+}
+
+// Finds the leftmost start, not before limit, of a prefix that ends at end.
+fn prefix_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
+    let scan = scan_behind(
+        re,
+        mut c.work,
+        c.reverse,
+        data,
+        end,
+        limit,
+        stored_entry(c.work, c.reverse),
+    )
+    if scan.done {
+        return scan_half(scan)
+    }
+    let q = DfaQuery(
+        begin: end,
+        limit,
+        entry: re.pref_reverse_start,
+        ordinary_entry: false,
+        skip_enabled: false,
+    )
+    dfa_search(re, re.reverse, mut c.work, c.reverse, q, data, scan).half
+}
+
 fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
-    let mut scan = unscanned(at)
-    if c.forward.start_bit == 0 {
-        scan = scan_ahead(re, mut c.work, c.forward, data, at, list.len(data))
-        if scan.done {
-            return DfaRun(half: scan_half(scan), stopped_at: scan.pos, hit_at: at)
+    let mut first = at
+    if c.forward.start_bit != 0 && c.work[c.forward.header + H_COOLDOWN] == 0 {
+        // Every match starts with the literal, so the scan does too.
+        let Some(hit) = prefilter_at(data, re.prefilter, re.pref_plan, at) else {
+            return DfaRun(half: Missing, stopped_at: list.len(data), hit_at: at)
         }
+        first = hit
+    }
+    let start = stored_start(re, c.work, c.forward, data, first)
+    let scan = scan_ahead(re, mut c.work, c.forward, data, first, start)
+    if scan.done {
+        // The bytes that the literal skipped count as read when the table thrashes.
+        if first != at && c.work[c.forward.header + H_CLEARS] != 0 {
+            dfa_bytes(mut c.work, c.forward, first - at)
+        }
+        return DfaRun(half: scan_half(scan), stopped_at: scan.pos, hit_at: first)
     }
     let q = DfaQuery(
         begin: at,
@@ -2080,7 +2140,8 @@ fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
 }
 
 fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
-    let scan = scan_behind(re, mut c.work, c.reverse, data, end, limit)
+    let entry = stored_start(re, c.work, c.reverse, data, end)
+    let scan = scan_behind(re, mut c.work, c.reverse, data, end, limit, entry)
     if scan.done {
         return scan_half(scan)
     }

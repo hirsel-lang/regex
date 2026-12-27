@@ -373,46 +373,26 @@ pub fn byte_find(re: ByteRegex, mut c: Cache, data: Bytes, at: u64) -> Option[Ma
 }
 
 fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Option[Match], ()] {
-    let f = c.forward
-    let r = c.reverse
     let end = list.len(data)
     let mut lo = at
-    let mut from = at
     let mut min_pre_start = at
-    while let Some(needle) = reverse_needle_at(data, re.prefilter, re.pref_plan, from) {
+    // A prefix takes gap bytes at least, so no needle is nearer to lo.
+    let mut from = int.saturating_add(at, re.pref_plan.gap)
+    while from <= end {
+        let Some(needle) = reverse_needle_at(data, re.prefilter, re.pref_plan, from) else {
+            break
+        }
         if needle < min_pre_start {
             // A failed forward confirmation read into this candidate's region.
             add_excess(mut c.work, min_pre_start - at)
             return Error(())
         }
-        let q = DfaQuery(
-            begin: needle,
-            limit: lo,
-            entry: re.pref_reverse_start,
-            ordinary_entry: false,
-            skip_enabled: false,
-        )
-        match dfa_search(re, re.reverse, mut c.work, r, q, data, unscanned(needle)).half {
+        match prefix_start(re, mut c, data, needle, lo) {
             Found(start) => {
                 if re.pref_plan.kind == ReverseSuffix {
                     return Ok(Some(Match(start, end: needle + re.pref_plan.width)))
                 }
-                let confirm = DfaQuery(
-                    begin: start,
-                    limit: end,
-                    entry: re.anchored,
-                    ordinary_entry: false,
-                    skip_enabled: false,
-                )
-                let observed = dfa_search(
-                    re,
-                    re.forward,
-                    mut c.work,
-                    f,
-                    confirm,
-                    data,
-                    unscanned(start),
-                )
+                let observed = confirm_run(re, mut c, data, start)
                 match observed.half {
                     Found(end_at) => return Ok(Some(Match(start, end: end_at))),
                     Retry => return Error(()),
@@ -424,10 +404,10 @@ fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Op
             Missing => {},
             Retry => return Error(()),
         }
-        from = needle + 1
         // The eligibility proof excludes the needle's first byte from the
         // prefix, so a later prefix cannot cross this rejected literal.
-        lo = from
+        lo = needle + 1
+        from = int.saturating_add(lo, re.pref_plan.gap)
     }
     Ok(None)
 }

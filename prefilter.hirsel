@@ -62,6 +62,7 @@ type Prefilter: key {
     scan_cols: Inline[u8, 4],
     scan_bytes: Inline[u8, 12],
     reverse_prev: Option[u8],
+    gap: u64,
     node_id: u64
 }
 
@@ -79,6 +80,7 @@ fn no_prefilter() -> Prefilter {
         scan_cols: [0; 4],
         scan_bytes: [0; 12],
         reverse_prev: None,
+        gap: 0,
         node_id: 0,
     )
 }
@@ -1012,8 +1014,40 @@ fn choose_reverse(h: Hir, mut needles: Needles) -> Prefilter {
     p.literals = 1
     p.bytes_count = width
     p.reverse_prev = needle_previous
+    p.gap = least_width(h, root.first, last, 0)
     p.node_id = last
     p
+}
+
+// No match of the nodes from id up to stop is shorter than this many bytes.
+fn least_width(h: Hir, id: u64, stop: u64, depth: u64) -> u64 {
+    let mut total: u64 = 0
+    let mut at = id
+    while at != stop && depth < MAX_WALK_DEPTH {
+        let n = read(h.nodes, at)
+        let own: u64 = match n.kind {
+            Literal => unit_width(n.a),
+            CharSet => 1,
+            Repeat => int.saturating_mul(n.a, least_width(h, n.first, 0, depth + 1)),
+            Capture | Scoped => {
+                let mut least = least_width(h, n.first, 0, depth + 1)
+                let mut arm = n.more
+                while arm != 0 {
+                    let branch = read(h.nodes, arm)
+                    let width = least_width(h, branch.first, 0, depth + 1)
+                    if width < least {
+                        least = width
+                    }
+                    arm = branch.more
+                }
+                least
+            },
+            _ => 0,
+        }
+        total = int.saturating_add(total, own)
+        at = n.successor
+    }
+    total
 }
 
 // The literals from id up to the next other node: the rank of their rarest byte, their
