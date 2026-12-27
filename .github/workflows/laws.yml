@@ -59,9 +59,12 @@ jobs:
         hirsel.ai/regex@2/posix_cases/byte_cases_agree
         hirsel.ai/regex@2/posix_cases/posix_cases_agree
         hirsel.ai/regex@2/re2_search/re2_search_log
+        hirsel.ai/regex@2/regex/backreference_run_suffixes
         hirsel.ai/regex@2/regex/c5_dfa_accel_differential_against_pike
         hirsel.ai/regex@2/regex/c5_memmem_adversarial_linear
         hirsel.ai/regex@2/regex/c5_teddy_widths_and_alignments_differential
+        hirsel.ai/regex@2/regex/cached_terminal_edges
+        hirsel.ai/regex@2/regex/count_nullable_cached_starts
         hirsel.ai/regex@2/regex/delimited_nonempty_and_fallback
         hirsel.ai/regex@2/regex/delimited_simd_boundaries
         hirsel.ai/regex@2/regex/delimited_unicode_and_unclosed
@@ -72,9 +75,15 @@ jobs:
         hirsel.ai/regex@2/regex/exact_set_lanes_and_tail
         hirsel.ai/regex@2/regex/exact_set_rejects_partial_prefixes
         hirsel.ai/regex@2/regex/exact_set_scan_strategies_and_overlaps
+        hirsel.ai/regex@2/regex/exact_single_literal_differential
+        hirsel.ai/regex@2/regex/full_literal_and_bounded_tail
         hirsel.ai/regex@2/regex/go_find_tests
+        hirsel.ai/regex@2/regex/lazy_stage_replace_parity
+        hirsel.ai/regex@2/regex/literal_arms_preserve_priority_and_confirm_every_bucket
         hirsel.ai/regex@2/regex/nested_alt_prefilter_and_replacements
         hirsel.ai/regex@2/regex/onepass_and_ambiguous_captures
+        hirsel.ai/regex@2/regex/onepass_split_target_differential
+        hirsel.ai/regex@2/regex/pike_frontier_capture_priority
         hirsel.ai/regex@2/regex/re1_shared_across_units
         hirsel.ai/regex@2/regex/re1_shared_and_moved
         hirsel.ai/regex@2/regex/re1_wrong_cache
@@ -167,6 +176,7 @@ jobs:
         hirsel.ai/regex@2/regex/regex_search_8
         hirsel.ai/regex@2/regex/regex_search_9
         hirsel.ai/regex@2/regex/test262_two_hundred_nested_groups
+        hirsel.ai/regex@2/regex/trimming_prefixes_retains_the_first_representative
         hirsel.ai/regex@2/regex/upstream_anchored
         hirsel.ai/regex@2/regex/upstream_bytes
         hirsel.ai/regex@2/regex/upstream_crazy
@@ -190,6 +200,7 @@ jobs:
         hirsel.ai/regex@2/regex/upstream_utf8
         hirsel.ai/regex@2/regex/upstream_word_boundary
         hirsel.ai/regex@2/regex/upstream_word_boundary_special
+        hirsel.ai/regex@2/regex/word_context_dfa_differential
       floors: '{". --grant Tasks": 126}'
 
   diff-fuzz:
