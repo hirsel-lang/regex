@@ -9,6 +9,7 @@ type PrefilterKind: key =
     | Teddy
     | ExactSet
     | Alternatives(u64)
+    | Folded
     | Delimited(Delimiter)
     | ReverseSuffix
     | ReverseInner
@@ -47,8 +48,10 @@ type Needles: key {
 
 type ScanPlan: key = ScanTeddy | ScanBytes | ScanPair2 | ScanTriple2 | ScanQuad2
 
+// A complete plan finds whole matches. Any other only finds where one may start.
 type Prefilter: key {
     kind: PrefilterKind,
+    complete: bool,
     scan: ScanPlan,
     width: u64,
     literals: u64,
@@ -65,6 +68,7 @@ type Prefilter: key {
 fn no_prefilter() -> Prefilter {
     Prefilter(
         kind: NoPrefilter,
+        complete: false,
         scan: ScanTeddy,
         width: 0,
         literals: 0,
@@ -633,6 +637,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
     if has_col && (literals == 1 || col_w <= 50) {
         let mut p = no_prefilter()
         p.kind = ExactSet
+        p.complete = true
         p.scan = ScanBytes
         p.width = width
         p.literals = literals
@@ -668,6 +673,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
             let (anchor_col, pat) = found
             let mut p = no_prefilter()
             p.kind = ExactSet
+            p.complete = true
             p.scan = ScanPair2
             p.width = 2
             p.literals = literals
@@ -684,6 +690,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
             let exact = width == 4 && literals == 2
             let mut p = no_prefilter()
             p.kind = ExactSet
+            p.complete = true
             p.scan = ScanQuad2
             p.width = width
             p.literals = literals
@@ -704,6 +711,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
             let exact = width == 3 && literals == 2
             let mut p = no_prefilter()
             p.kind = ExactSet
+            p.complete = true
             p.scan = ScanTriple2
             p.width = width
             p.literals = literals
@@ -721,6 +729,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
     if has_col {
         let mut p = no_prefilter()
         p.kind = ExactSet
+        p.complete = true
         p.scan = ScanBytes
         p.width = width
         p.literals = literals
@@ -735,6 +744,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
     }
     let mut p = no_prefilter()
     p.kind = ExactSet
+    p.complete = true
     p.scan = ScanTeddy
     p.width = width
     p.literals = literals
@@ -1168,6 +1178,15 @@ type ByteRun: key {
     most: u64
 }
 
+// Flag groups leave empty items, which match nothing of their own.
+fn solid_item(h: Hir, id: u64) -> u64 {
+    let mut at = id
+    while at != 0 && read(h.nodes, at).kind == Empty {
+        at = read(h.nodes, at).successor
+    }
+    at
+}
+
 // A linear prefix may stop at an assertion or be truncated. Only literal
 // nodes covering the entire sequence give a complete match on their own.
 cold fn finish_literal(h: Hir, mut p: Prefilter) {
@@ -1175,7 +1194,7 @@ cold fn finish_literal(h: Hir, mut p: Prefilter) {
     if root.more != 0 || p.kind != Memmem {
         return
     }
-    let mut at = root.first
+    let mut at = solid_item(h, root.first)
     let mut width = 0u64
     while at != 0 {
         let n = read(h.nodes, at)
@@ -1183,17 +1202,20 @@ cold fn finish_literal(h: Hir, mut p: Prefilter) {
             break
         }
         width += unit_width(n.a)
-        at = n.successor
+        at = solid_item(h, n.successor)
     }
     if width != p.width {
         return
     }
     if at == 0 {
-        p.scan_exact = true
+        p.complete = true
         return
     }
     let rep = read(h.nodes, at)
-    if rep.kind != Repeat || rep.successor != 0 || rep.b > 255 || rep.more & REPEAT_LAZY != 0 {
+    if rep.kind != Repeat
+        || solid_item(h, rep.successor) != 0
+        || rep.b > 255
+        || rep.more & REPEAT_LAZY != 0 {
         return
     }
     let item = read(h.nodes, rep.first)
@@ -1205,6 +1227,7 @@ cold fn finish_literal(h: Hir, mut p: Prefilter) {
     if hi < 128 {
         let run = ByteRun(lo: int.narrow(lo), hi: int.narrow(hi), least: rep.a, most: rep.b)
         p.kind = LiteralRun(run)
+        p.complete = true
     }
 }
 
@@ -1242,6 +1265,7 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
     if let Some(d) = delimiter(h, root) {
         let mut plan = no_prefilter()
         plan.kind = Delimited(d)
+        plan.complete = true
         return plan
     }
     if root.more == 0 {
@@ -1319,7 +1343,7 @@ cold fn alternatives_size(h: Hir) -> u64 {
     let mut total = 512u64
     loop {
         let n = read(h.nodes, arm)
-        let mut at = n.first
+        let mut at = solid_item(h, n.first)
         let mut width = 0u64
         while at != 0 {
             let item = read(h.nodes, at)
@@ -1327,7 +1351,7 @@ cold fn alternatives_size(h: Hir) -> u64 {
                 return 0
             }
             width += unit_width(item.a)
-            at = item.successor
+            at = solid_item(h, item.successor)
         }
         count += 1
         if width == 0 || width > MAX_LITERAL_WIDTH || count > MAX_LITERALS {
@@ -1353,7 +1377,7 @@ cold fn write_alternatives(h: Hir, mut table: Bytes, base: u64) {
     let mut arm = 0u64
     loop {
         let n = read(h.nodes, arm)
-        let mut at = n.first
+        let mut at = solid_item(h, n.first)
         let first = unit_byte(read(h.nodes, at).a, 0)
         let head = if links[first] == 0 {
             base + 2 * int.widen(first)
@@ -1371,13 +1395,36 @@ cold fn write_alternatives(h: Hir, mut table: Bytes, base: u64) {
                 table[next] = unit_byte(item.a, i)
                 next += 1
             }
-            at = item.successor
+            at = solid_item(h, item.successor)
         }
         table[len_at] = int.narrow(next - len_at - 1)
         if n.more == 0 {
             break
         }
         arm = n.more
+    }
+}
+
+// The width of the first arm in source order that matches at `pos`, or zero.
+fn alternative_at(data: Bytes, table: Bytes, base: u64, pos: u64) -> u64 {
+    let mut link = base + 2 * int.widen(data[pos])
+    loop {
+        let offset: u16 = list.word_le(table, link)
+        if offset == 0 {
+            return 0
+        }
+        link = base + int.widen(offset)
+        let width: u64 = int.widen(table[link + 2])
+        if (
+            width < 8
+                || (
+                    list.len(data) - pos >= 8
+                        && (list.word_le(data, pos) : u64) == list.word_le(table, link + 3)
+                )
+        )
+            && literal_at(data, table, pos, link + 3, width) {
+            return width
+        }
     }
 }
 
@@ -1402,29 +1449,218 @@ fn alternatives_at(data: Bytes, table: Bytes, p: Prefilter, base: u64, at: u64) 
     let mut from = at
     // Some scanners address their last vector relative to the end of the prefix table.
     let prefix = list.slice(table, 0, base)
-    while let Some(pos) = alternative_candidate(data, prefix, p, from) {
-        let mut link = base + 2 * int.widen(data[pos])
-        loop {
-            let offset: u16 = list.word_le(table, link)
-            if offset == 0 {
-                break
-            }
-            link = base + int.widen(offset)
-            let width: u64 = int.widen(table[link + 2])
-            if (
-                width < 8
-                    || (
-                        list.len(data) - pos >= 8
-                            && (list.word_le(data, pos) : u64) == list.word_le(table, link + 3)
-                    )
-            )
-                && literal_at(data, table, pos, link + 3, width) {
-                return Some(Match(start: pos, end: pos + width))
-            }
+    while let Some(start) = alternative_candidate(data, prefix, p, from) {
+        let width = alternative_at(data, table, base, start)
+        if width != 0 {
+            return Some(Match(start, end: start + width))
         }
-        from = pos + 1
+        from = start + 1
     }
     None
+}
+
+const FOLDED_STEP: u64 = 6
+
+type FoldedSteps: key {
+    items: Inline[Inline[u8, 6], 100],
+    end: u64
+}
+
+// A step of a folded literal takes one byte, equal to the second byte of its entry once the
+// bits of the first are set, or else the scalar whose UTF-8 bytes fill the rest of the entry.
+// Zero bytes there mean that no other scalar matches.
+fn folded_step(h: Hir, n: Node) -> Option[Inline[u8, 6]] {
+    let mut step: Inline[u8, 6] = [0; 6]
+    let mut seen = 0u64
+    for i in n.a .. n.b {
+        let lo: u64 = int.widen(h.ranges[2 * i])
+        let hi: u64 = int.widen(h.ranges[2 * i + 1])
+        if hi - lo > 1 {
+            return None
+        }
+        for ch in lo .. (hi + 1) {
+            if ch < 128 && seen < 2 {
+                let byte: u8 = int.narrow(ch)
+                if seen == 1 {
+                    step[0] = step[1] ^ byte
+                }
+                step[1] |= byte
+            } else if ch >= 128 && seen == 2 {
+                for j in 0u64 .. unit_width(ch) {
+                    step[2 + j] = unit_byte(ch, j)
+                }
+            } else {
+                return None
+            }
+            seen += 1
+        }
+    }
+    if seen >= 2 && int.count_ones(step[0]) == 1 {
+        Some(step)
+    } else {
+        None
+    }
+}
+
+// The steps of a pattern that is one sequence of literals and folded letters, or none.
+cold fn folded_steps(h: Hir) -> Option[FoldedSteps] {
+    let root = read(h.nodes, 0)
+    if root.more != 0 {
+        return None
+    }
+    let mut steps = FoldedSteps(items: [[0; 6]; 100], end: 0)
+    let mut at = solid_item(h, root.first)
+    while at != 0 {
+        let n = read(h.nodes, at)
+        if n.kind == Literal {
+            for i in 0u64 .. unit_width(n.a) {
+                if steps.end == MAX_LITERAL_WIDTH {
+                    return None
+                }
+                steps.items[steps.end][1] = unit_byte(n.a, i)
+                steps.end += 1
+            }
+        } else {
+            if n.kind != CharSet || steps.end == MAX_LITERAL_WIDTH {
+                return None
+            }
+            steps.items[steps.end] = folded_step(h, n)?
+            steps.end += 1
+        }
+        at = solid_item(h, n.successor)
+    }
+    if steps.end < 2 {
+        return None
+    }
+    Some(steps)
+}
+
+fn step_weight(step: Inline[u8, 6]) -> u64 {
+    let weight = byte_weight(step[1])
+    if step[0] == 0 {
+        weight
+    } else {
+        weight + byte_weight(step[1] ^ step[0])
+    }
+}
+
+// The scan tests two steps at once. Steps after one that may take several bytes have no fixed
+// offset, so it tests the rarest two before the first of those, or else the leading two.
+cold fn plan_folded(steps: FoldedSteps) -> Prefilter {
+    let mut p = no_prefilter()
+    p.kind = Folded
+    p.complete = true
+    p.width = steps.end
+    p.bytes_count = FOLDED_STEP * steps.end
+    let mut fixed = 0u64
+    while fixed < order.min(steps.end, 16) && steps.items[fixed][2] == 0 {
+        fixed += 1
+    }
+    let mut left = 0u64
+    let mut right = 1u64
+    if fixed >= 2 {
+        if step_weight(steps.items[1]) < step_weight(steps.items[0]) {
+            left = 1
+            right = 0
+        }
+        for i in 2u64 .. fixed {
+            let weight = step_weight(steps.items[i])
+            if weight < step_weight(steps.items[left]) {
+                right = left
+                left = i
+            } else if weight < step_weight(steps.items[right]) {
+                right = i
+            }
+        }
+    }
+    p.rare_a = left
+    p.rare_b = right
+    p.scan_exact = fixed >= 2
+    p
+}
+
+cold fn write_folded(mut table: Bytes, steps: FoldedSteps) {
+    for i in 0u64 .. steps.end {
+        for j in 0u64 .. FOLDED_STEP {
+            table[FOLDED_STEP * i + j] = steps.items[i][j]
+        }
+    }
+}
+
+fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] {
+    let left = p.rare_a
+    let right = p.rare_b
+    let reach = order.max(left, right) + 32
+    let left_mask: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * left])
+    let left_want: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * left + 1])
+    let right_mask: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * right])
+    let right_want: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * right + 1])
+    let mut pos = at
+    while list.len(data) - pos >= reach {
+        let x: Simd[u8, 32] = list.lanes(data, pos + left)
+        let y: Simd[u8, 32] = list.lanes(data, pos + right)
+        let mut votes = simd.eq(x | left_mask, left_want)
+        if p.scan_exact {
+            votes = votes & simd.eq(y | right_mask, right_want)
+        } else {
+            // The first bytes of the other scalars. A zero byte only adds candidates.
+            let first: Simd[u8, 32] = simd.splat(steps[2])
+            let second: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP + 2])
+            let next = simd.eq(y | right_mask, right_want) | simd.eq(y, second)
+            votes = (votes & next) | simd.eq(x, first)
+        }
+        let mut hits = simd.bitmask(votes)
+        while hits != 0 {
+            let start = pos + int.widen(int.trailing_zeros(hits))
+            let end = folded_end(data, steps, start)
+            if end != 0 {
+                return Some(Match(start, end))
+            }
+            hits &= int.wrapping_sub(hits, 1)
+        }
+        pos += 32
+    }
+    while list.len(data) - pos >= p.width {
+        let end = folded_end(data, steps, pos)
+        if end != 0 {
+            return Some(Match(start: pos, end))
+        }
+        pos += 1
+    }
+    None
+}
+
+// Where a match at `start` ends, or zero if none starts there.
+fn folded_end(data: Bytes, steps: Bytes, start: u64) -> u64 {
+    let mut end = start
+    let mut step = 0u64
+    while step < list.len(steps) {
+        if end == list.len(data) {
+            return 0
+        }
+        if data[end] | steps[step] == steps[step + 1] {
+            end += 1
+        } else {
+            let width = other_width(data, steps, step + 2, end)
+            if width == 0 {
+                return 0
+            }
+            end += width
+        }
+        step += FOLDED_STEP
+    }
+    end
+}
+
+fn other_width(data: Bytes, steps: Bytes, first: u64, at: u64) -> u64 {
+    let mut width = 0u64
+    while width < 4 && steps[first + width] != 0 {
+        if at + width >= list.len(data) || data[at + width] != steps[first + width] {
+            return 0
+        }
+        width += 1
+    }
+    width
 }
 
 fn literal_at(data: Bytes, table: Bytes, pos: u64, first: u64, width: u64) -> bool {
@@ -1632,7 +1868,7 @@ fn teddy_exact_w1(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let votes = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let votes = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         if hits != 0 {
             return Some(pos + int.widen(int.trailing_zeros(hits)))
@@ -1662,7 +1898,7 @@ fn teddy_confirm_w1_scan(
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let votes = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let votes = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         while hits != 0 {
             let candidate = pos + int.widen(int.trailing_zeros(hits))
@@ -1692,9 +1928,9 @@ fn teddy_exact_w2(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let votes = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let votes = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         if hits != 0 {
             return Some(pos + int.widen(int.trailing_zeros(hits)))
@@ -1726,9 +1962,9 @@ fn teddy_confirm_w2_scan(
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let votes = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let votes = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         while hits != 0 {
             let candidate = pos + int.widen(int.trailing_zeros(hits))
@@ -1760,11 +1996,11 @@ fn teddy_exact_w3(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
-        let votes = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let votes = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, i2 >> 4)
         let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         if hits != 0 {
             return Some(pos + int.widen(int.trailing_zeros(hits)))
@@ -1803,11 +2039,11 @@ fn teddy_confirm_w3_scan(
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
-        let votes = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let votes = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, i2 >> 4)
         let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         while hits != 0 {
             let candidate = pos + int.widen(int.trailing_zeros(hits))
@@ -1841,13 +2077,13 @@ fn teddy_exact_w4(data: Bytes, table: Bytes, at: u64, end: u64) -> Option[u64] {
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
-        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, i2 >> 4)
         let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
-        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, i3 >> 4)
         let hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         if hits != 0 {
             return Some(pos + int.widen(int.trailing_zeros(hits)))
@@ -1889,13 +2125,13 @@ fn teddy_confirm_w4_scan(
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
-        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, i2 >> 4)
         let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
-        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, i3 >> 4)
         let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         while hits != 0 {
             let candidate = pos + int.widen(int.trailing_zeros(hits))
@@ -1929,13 +2165,13 @@ fn teddy_exact_wide(data: Bytes, table: Bytes, width: u64, at: u64, end: u64) ->
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
-        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, i2 >> 4)
         let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
-        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, i3 >> 4)
         let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         while hits != 0 {
             let candidate = pos + int.widen(int.trailing_zeros(hits))
@@ -1969,13 +2205,13 @@ fn teddy_confirm_wide(data: Bytes, table: Bytes, p: Prefilter, at: u64, end: u64
     let mut pos = at
     while end - pos >= 32 {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, (i0 >> 4) & mask)
+        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, i0 >> 4)
         let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, (i1 >> 4) & mask)
+        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, i1 >> 4)
         let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
-        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, (i2 >> 4) & mask)
+        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, i2 >> 4)
         let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
-        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, (i3 >> 4) & mask)
+        let votes = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, i3 >> 4)
         let mut hits = simd.bitmask(simd.eq(votes, zero)) ^ 0xFFFFFFFF
         while hits != 0 {
             let candidate = pos + int.widen(int.trailing_zeros(hits))

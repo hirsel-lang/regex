@@ -757,6 +757,14 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     finish_literal(hir, mut plan)
     let mut ns = NameLayout(total_count: 0, length: 0)
     names_size(hir, 0, mut ns)
+    let folded = if plan.kind == Teddy {
+        folded_steps(hir)
+    } else {
+        None
+    }
+    if let Some(steps) = folded {
+        plan = plan_folded(steps)
+    }
     let extra = if !longest && plan.kind == Teddy && read(hir.nodes, 0).more != 0 {
         alternatives_size(hir)
     } else {
@@ -771,10 +779,15 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     let index = admit_u32(2 * ns.total_count)?
     let text = admit_u8(ns.length)?
     let mut pref = admit_u8(size)?
-    write_prefilter(mut pref, plan, candidates)
+    if let Some(steps) = folded {
+        write_folded(mut pref, steps)
+    } else {
+        write_prefilter(mut pref, plan, candidates)
+    }
     if extra != 0 {
         write_alternatives(hir, mut pref, plan.bytes_count)
         plan.kind = Alternatives(plan.bytes_count)
+        plan.complete = true
         plan.bytes_count = size
     }
     let mut metadata = NameTable(index: take index, text: take text, pos: 0, slot: 0)
