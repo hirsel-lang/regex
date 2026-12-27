@@ -2,7 +2,8 @@
 // target in b. SplitOp prefers a over b. SaveOp writes slot 2 * a + c and goes to b.
 // AssertOp holds an assert code in a, its flags in b and its target in c. SparseOp
 // owns edges[a .. a + b]; they are disjoint in a forward program and may overlap in
-// a reverse one, which only the lazy DFA runs.
+// a reverse one, which only the lazy DFA runs. In a forward program with groups, c of the
+// other three numbers the joins from 1 and is 0 elsewhere.
 type NfaOp: key = MatchOp | ByteOp | SplitOp | SaveOp | AssertOp | SparseOp | DeadOp
 
 type NfaState: key {
@@ -839,7 +840,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         classes += 2 * (classes - int.widen(map[128]))
     }
     let Assembler(
-        fw: take f_program,
+        fw: take mut f_program,
         rv: take r_program,
         sparse_edges: take transitions,
         look_mask,
@@ -847,6 +848,21 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         ..,
     ) = take a
     let NameTable(index: take name_index, text: take name_text, ..) = take metadata
+    let joins: u64 = if f.pgroup != 0 {
+        number_joins(mut f_program, transitions)
+    } else {
+        0
+    }
+    let routes: List[
+        u64,
+    ] = if f.pgroup != 0
+        && offsets == None
+        && nf <= ROUTE_STATES
+        && charge + 8 * ROUTE_LIMIT <= SIZE_LIMIT {
+        route_table(f_program, transitions, map, body)
+    } else {
+        list.new()
+    }
     let mut beside: Bytes = list.new()
     if look_mask != 0 {
         for ch in 0u64 .. 256 {
@@ -865,19 +881,198 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         prefilter: take pref,
         pref_plan: plan,
         pref_reverse_start: pre_reverse,
-        charge,
+        charge: charge + 8 * list.len(routes),
+        routes: take routes,
         group_count: f.pgroup + 1,
         capture_offsets: offsets,
         class_count: classes,
         start,
         anchored,
         reverse_start: rev_start,
+        joins,
         anchored_start,
         can_empty: f.can_empty,
         look_mask,
         longest,
         anywhere,
     ))
+}
+
+// Numbers the joins, the states a match can reach in more than one way at one position,
+// and returns how many there are. A save or an assertion has no room for a number and
+// leaves it to the state it goes to, which always comes before it.
+cold fn number_joins(mut program: List[NfaState], edges: List[NfaEdge]) -> u64 {
+    let n = list.len(program)
+    let mut ways: List[u32] = list.with_capacity(n)
+    list.fill(mut ways, n, 0)
+    for i in 0u64 .. n {
+        let state = program[i]
+        match state.op {
+            ByteOp | SaveOp => add_way(mut ways, state.b),
+            SplitOp => {
+                add_way(mut ways, state.a)
+                add_way(mut ways, state.b)
+            },
+            AssertOp => add_way(mut ways, state.c),
+            SparseOp => {
+                let lo: u64 = int.widen(state.a)
+                for j in lo .. lo + int.widen(state.b) {
+                    // One byte takes one edge.
+                    if j == lo || edges[j].target != edges[j - 1].target {
+                        add_way(mut ways, edges[j].target)
+                    }
+                }
+            },
+            MatchOp | DeadOp => {},
+        }
+    }
+    let mut joins: u64 = 0
+    let mut i = n
+    while i != 0 {
+        i -= 1
+        if ways[i] < 2 {
+            continue
+        }
+        let state = program[i]
+        match state.op {
+            SaveOp => {
+                ways[int.widen(state.b)] = 2
+            },
+            AssertOp => {
+                ways[int.widen(state.c)] = 2
+            },
+            ByteOp | SplitOp | SparseOp => {
+                joins += 1
+                program[i].c = int.narrow(joins)
+            },
+            MatchOp | DeadOp => {},
+        }
+    }
+    joins
+}
+
+// The most entries of a route table.
+const ROUTE_LIMIT: u64 = 4096
+
+// The most states of a program that gets a route table.
+const ROUTE_STATES: u64 = 1024
+
+// The slots a route table can hold in the upper half of an entry.
+const ROUTE_SLOTS: u64 = 32
+
+// The route table of a program in which no state can go on in two ways for one byte, or
+// an empty one. The bytes of a match then fix its path. A row belongs to the state a byte
+// leads to and has an entry for each class: the next row in the low half, 0 if there is
+// none, and above it a bit for each slot from 2 up that is saved before the byte. The
+// last entry stands for the end of the match. Row 0 is unused and the search starts at row 1.
+cold fn route_table(
+    program: List[NfaState],
+    edges: List[NfaEdge],
+    class_map: Bytes,
+    body: u64,
+) -> List[u64] {
+    let ends: u64 = int.widen(class_map[255]) + 1
+    let stride = ends + 1
+    let mut table: List[u64] = list.new()
+    list.fill(mut table, 2 * stride, 0)
+    let mut rows: List[u32] = list.new()
+    list.fill(mut rows, list.len(program), 0)
+    let mut seen = clone(rows)
+    let mut heads: List[u64] = [0, body]
+    rows[body] = 1
+    let mut pending: List[(u64, u64)] = list.new()
+    let mut row: u64 = 1
+    while row < list.len(heads) {
+        let base = row * stride
+        let mut guarded = false
+        let mut merged = false
+        list.push(mut pending, (heads[row], 0))
+        while let Some((id, saves)) = list.pop(mut pending) {
+            if int.widen(seen[id]) == row {
+                merged = true
+                continue
+            }
+            seen[id] = int.narrow(row)
+            let state = program[id]
+            let mut first: u64 = 0
+            let mut last: u64 = 0
+            match state.op {
+                MatchOp => {
+                    table[base + ends] = (saves << 32) | 1
+                },
+                SplitOp => {
+                    list.push(mut pending, (int.widen(state.b), saves))
+                    list.push(mut pending, (int.widen(state.a), saves))
+                },
+                SaveOp => {
+                    let left: u64 = int.widen(state.a)
+                    let side: u64 = int.widen(state.c)
+                    let slot = 2 * left + side
+                    if slot >= 2 + ROUTE_SLOTS {
+                        return list.new()
+                    }
+                    let saved = if slot < 2 {
+                        saves
+                    } else {
+                        saves | (1u64 << (slot - 2))
+                    }
+                    list.push(mut pending, (int.widen(state.b), saved))
+                },
+                AssertOp => {
+                    guarded = true
+                    list.push(mut pending, (int.widen(state.c), saves))
+                },
+                ByteOp => {
+                    last = 1
+                },
+                SparseOp => {
+                    first = int.widen(state.a)
+                    last = first + int.widen(state.b)
+                },
+                DeadOp => {},
+            }
+            for j in first .. last {
+                let edge = if state.op == ByteOp {
+                    NfaEdge(lo: state.a & 255, hi: state.a >> 8, target: state.b)
+                } else {
+                    edges[j]
+                }
+                let target: u64 = int.widen(edge.target)
+                if rows[target] == 0 {
+                    if list.len(table) + stride > ROUTE_LIMIT {
+                        return list.new()
+                    }
+                    rows[target] = int.narrow(list.len(heads))
+                    list.push(mut heads, target)
+                    list.fill(mut table, stride, 0)
+                }
+                let to = int.widen(rows[target]) * stride
+                let from: u64 = int.widen(class_map[int.widen(edge.lo)])
+                let through: u64 = int.widen(class_map[int.widen(edge.hi)])
+                for class in from ..= through {
+                    let held = table[base + class]
+                    if held == 0 {
+                        table[base + class] = (saves << 32) | to
+                    } else if (held & OFFSET_LIMIT) == to {
+                        merged = true
+                    } else {
+                        return list.new()
+                    }
+                }
+            }
+        }
+        // The preferred of two ways to one place counts only if no assertion can refuse it.
+        if guarded && merged {
+            return list.new()
+        }
+        row += 1
+    }
+    // The program keeps a list of the exact size.
+    clone(table)
+}
+
+fn add_way(mut ways: List[u32], state: u32) {
+    ways[int.widen(state)] += 1
 }
 
 /// Compiles a tree for the `backtrack` module, unless it matches the empty text.

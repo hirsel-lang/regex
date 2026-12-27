@@ -2818,6 +2818,37 @@ fn onepass_split_target_differential() -> Result[(), String] {
             return Error("wrong one-pass groups \(pattern) on \(text)")
         }
     }
+    // Every other way to find the groups: a start that an assertion refuses, a loop over
+    // the empty text, two splits for one byte, and spans too long to retrace.
+    let mut long = string.new()
+    string.push_repeat(mut long, "abc ", 400)
+    let searches: List[
+        (String, String),
+    ] = [
+        ("\\Bb*(a)", "ba"),
+        ("((a*)*)(b|c)", "aaac"),
+        ("(a|ab)(c|bcd)(d*)", "abcd"),
+        ("([a-z]+)([a-z ]+)([a-z]) ?!", "\(long)!"),
+        ("(\\w+) ([\\w ]+)!", "\(long)!"),
+        ("([a-z]+) ([^!]*)!", "\(long)!"),
+    ]
+    for (pattern, text) in searches {
+        let re = result.unwrap(new(pattern))
+        let mut c = cache(re)
+        let mut reference = cache(re)
+        let mut g = groups(re)
+        let mut oracle = groups(re)
+        let data = string.as_bytes(text)
+        let Some(
+            span,
+        ) = pike_search(re, mut reference, data, 0, list.len(data), re.start, re.group_count) else {
+            return Error("no match for \(pattern)")
+        }
+        publish_groups(re, reference, mut oracle, span)
+        if !captures(re, mut c, text, 0, mut g) || g.spans != oracle.spans {
+            return Error("wrong groups for \(pattern)")
+        }
+    }
     Ok(())
 }
 

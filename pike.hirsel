@@ -333,6 +333,204 @@ fn closure(
     }
 }
 
+// Records the groups of a match [at, width] by its route. Returns false if the bytes have none.
+fn follow_route(
+    re: Regex,
+    mut work: List[u32],
+    saved: u64,
+    data: Bytes,
+    at: u64,
+    width: u64,
+) -> bool {
+    let ends: u64 = int.widen(re.class_map[255]) + 1
+    list.fill_slice(mut work, saved, 4 * re.group_count, UNSET)
+    let mut row = ends + 1
+    for pos in at .. width {
+        let entry = re.routes[row + int.widen(re.class_map[int.widen(data[pos])])]
+        row = entry & OFFSET_LIMIT
+        if row == 0 {
+            return false
+        }
+        if (entry >> 32) != 0 {
+            save_slots(mut work, saved, entry >> 32, pos)
+        }
+    }
+    let entry = re.routes[row + ends]
+    save_slots(mut work, saved, entry >> 32, width)
+    entry != 0
+}
+
+fn save_slots(mut work: List[u32], saved: u64, slots: u64, at: u64) {
+    let mut left = slots
+    while left != 0 {
+        let to = saved + 2 * (int.widen(int.trailing_zeros(left)) + 2)
+        work[to] = int.narrow(at & OFFSET_LIMIT)
+        work[to + 1] = int.narrow(at >> 32)
+        left &= left - 1
+    }
+}
+
+type Trace: key = Traced | Absent | TooLong
+
+// A pending entry that restores a slot instead of taking a branch.
+const RESTORE: u32 = 0x80000000
+
+const UNSET: u32 = 0xFFFFFFFF
+
+// Records the groups of a known match [at, width]: takes the preferred branch of every
+// split and comes back for the other when it fails. The first path to reach the end is the
+// one the PikeVM keeps. Only a join can be reached twice at one position, so only joins are
+// marked, in the capture rows of one frontier. The other's hold the pending branches.
+fn retrace(
+    re: Regex,
+    mut work: List[u32],
+    slices: Layout,
+    slots: u64,
+    data: Bytes,
+    at: u64,
+    width: u64,
+) -> Trace {
+    let nf = list.len(re.forward)
+    let room = 4 * re.group_count * nf
+    let bits = re.joins * (width - at + 1)
+    // A loop leaves a pending branch at every byte, and an entry takes two words.
+    if bits > 32 * room || width - at > room / 2 {
+        return TooLong
+    }
+    let marks = slices.front + 2 * nf
+    let bottom = slices.back + 2 * nf
+    let limit = bottom + room
+    let live = slices.row
+    list.fill_slice(mut work, marks, (bits + 31) / 32, 0)
+    list.fill_slice(mut work, live, slots, UNSET)
+    let mut top = bottom
+    let mut pos = at
+    let mut state: u64 = int.widen(re.forward[re.anchored].b)
+    loop {
+        let inst = re.forward[state]
+        let mut dead = false
+        match inst.op {
+            ByteOp => {
+                dead = true
+                if pos < width {
+                    let ch: u32 = int.widen(data[pos])
+                    if (inst.a & 255) <= ch
+                        && ch <= (inst.a >> 8)
+                        && first_visit(mut work, marks, re.joins, pos - at, inst.c) {
+                        pos += 1
+                        state = int.widen(inst.b)
+                        dead = false
+                    }
+                }
+            },
+            SplitOp => {
+                if first_visit(mut work, marks, re.joins, pos - at, inst.c) {
+                    if top == limit {
+                        return TooLong
+                    }
+                    work[top] = inst.b
+                    work[top + 1] = int.narrow(pos - at)
+                    top += 2
+                    state = int.widen(inst.a)
+                } else {
+                    dead = true
+                }
+            },
+            SaveOp => {
+                let left: u64 = int.widen(inst.a)
+                let side: u64 = int.widen(inst.c)
+                let slot = 2 * left + side
+                if left != 0 && slot < slots {
+                    if top != bottom {
+                        if top == limit {
+                            return TooLong
+                        }
+                        work[top] = RESTORE | int.narrow(slot)
+                        work[top + 1] = work[live + slot]
+                        top += 2
+                    }
+                    work[live + slot] = int.narrow(pos - at)
+                }
+                state = int.widen(inst.b)
+            },
+            SparseOp => {
+                dead = true
+                if pos < width {
+                    let ch: u32 = int.widen(data[pos])
+                    let lo: u64 = int.widen(inst.a)
+                    for j in lo .. lo + int.widen(inst.b) {
+                        let edge = re.edges[j]
+                        if edge.lo <= ch && ch <= edge.hi {
+                            if first_visit(mut work, marks, re.joins, pos - at, inst.c) {
+                                pos += 1
+                                state = int.widen(edge.target)
+                                dead = false
+                            }
+                            break
+                        }
+                    }
+                }
+            },
+            AssertOp => {
+                if assertion(assert_kind(int.widen(inst.a)), int.widen(inst.b), data, pos) {
+                    state = int.widen(inst.c)
+                } else {
+                    dead = true
+                }
+            },
+            MatchOp => {
+                if pos == width {
+                    break
+                }
+                dead = true
+            },
+            DeadOp => {
+                dead = true
+            },
+        }
+        if dead {
+            loop {
+                if top == bottom {
+                    return Absent
+                }
+                top -= 2
+                let head = work[top]
+                if (head & RESTORE) == 0 {
+                    state = int.widen(head)
+                    pos = at + int.widen(work[top + 1])
+                    break
+                }
+                work[live + int.widen(head & ~RESTORE)] = work[top + 1]
+            }
+        }
+    }
+    for slot in 2u64 .. slots {
+        let offset = work[live + slot]
+        let to = slices.saved + 2 * slot
+        if offset == UNSET {
+            work[to] = UNSET
+            work[to + 1] = UNSET
+        } else {
+            let place = at + int.widen(offset)
+            work[to] = int.narrow(place & OFFSET_LIMIT)
+            work[to + 1] = int.narrow(place >> 32)
+        }
+    }
+    Traced
+}
+
+// Whether a state is reached for the first time at pos. Marks it if it is a join.
+fn first_visit(mut work: List[u32], marks: u64, joins: u64, pos: u64, join: u32) -> bool {
+    if join == 0 {
+        return true
+    }
+    let bit = pos * joins + int.widen(join) - 1
+    let word = work[marks + bit / 32]
+    let mask = 1u32 << int.narrow(bit % 32)
+    work[marks + bit / 32] = word | mask
+    (word & mask) == 0
+}
+
 // Evaluates a known anchored match [at, width] in a single pass when every split
 // along the path has a unique surviving branch. Returns false on any ambiguity so
 // the caller falls back to the general PikeVM.
