@@ -733,7 +733,13 @@ pub fn next(re: Regex, mut c: Cache, s: String, mut k: Cursor) -> Option[Match] 
 pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: Groups) -> bool {
     check_cache(re, mut c)
     check_groups(re, g)
-    match next_search(re, mut c, string.as_bytes(s), mut k, re.group_count) {
+    let data = string.as_bytes(s)
+    let found = if steps_direct(re, re.group_count) {
+        next_direct(re, data, mut k)
+    } else {
+        next_search(re, mut c, data, mut k, re.group_count)
+    }
+    match found {
         Some(span) => {
             publish_groups(re, c, mut g, span)
             true
@@ -816,9 +822,6 @@ fn next_search_layouts(
     mut k: Cursor,
     groups_wanted: u64,
 ) -> Option[Match] {
-    if steps_direct(re, groups_wanted) {
-        return next_direct(re, data, mut k)
-    }
     if k.finished {
         return None
     }
@@ -1075,6 +1078,17 @@ pub fn replace(re: Regex, mut c: Cache, s: String, replacement: String) -> Strin
     take out
 }
 
+fn replace_direct(re: Regex, s: String, replacement: String, mut out: String) {
+    let data = string.as_bytes(s)
+    let mut at: u64 = 0
+    while let Some(span) = direct_match(re, data, at) {
+        string.push(mut out, string.slice(s, at, span.start))
+        string.push(mut out, replacement)
+        at = span.end
+    }
+    string.push(mut out, string.slice(s, at, list.len(data)))
+}
+
 /// Overwrites out, retaining its capacity for repeated replacements.
 pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut out: String) {
     check_cache(re, mut c)
@@ -1090,6 +1104,10 @@ pub fn replace_into(re: Regex, mut c: Cache, s: String, replacement: String, mut
         }
         if re.pref_plan.kind == ExactSet {
             replace_exact_set(s, re.prefilter, re.pref_plan, replacement, mut out)
+            return
+        }
+        if steps_direct(re, 1) {
+            replace_direct(re, s, replacement, mut out)
             return
         }
         let f = c.forward
