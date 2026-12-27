@@ -3091,6 +3091,16 @@ fn literal_arms_preserve_priority_and_confirm_every_bucket() -> Result[(), Strin
         ?=> |_| "compile"
     let mut p = cache(partial)
     assert(find(partial, mut p, "abcdy-icdef", 0) == Some(Match(start: 6, end: 11)))
+    // Long arms share 8 bytes with each other, 7 with a short one, and the text ends in an arm
+    // that lacks only its zero byte.
+    let mixed = new("longarm-one|longarm-two|longarm|lon\\x00|bbb|ccc|ddd|eee|fff")
+        ?=> |_| "compile"
+    let mut m = cache(mixed)
+    let arms = "longarm-on longarm-two longarm-one lon"
+    assert(find(mixed, mut m, arms, 0) == Some(Match(start: 0, end: 7)))
+    assert(find(mixed, mut m, arms, 7) == Some(Match(start: 11, end: 22)))
+    assert(find(mixed, mut m, arms, 22) == Some(Match(start: 23, end: 34)))
+    assert(find(mixed, mut m, arms, 34) == None)
     Ok(())
 }
 
