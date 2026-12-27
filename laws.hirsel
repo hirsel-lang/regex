@@ -2861,17 +2861,22 @@ fn onepass_split_target_differential() -> Result[(), String] {
             return Error("wrong groups for \(pattern)")
         }
     }
-    // A retrace of every length, one that comes back to every offset of a packed run, and the
-    // PikeVM after each: what is left in the frontiers must not look like threads.
+    // A retrace of every length, one that comes back to every offset of a packed run, one
+    // where two runs meet, and the PikeVM after each: what is left in the frontiers must not
+    // look like threads.
     let mut tail = string.new()
     string.push(mut tail, "x")
     string.push_repeat(mut tail, "abc ", 60)
+    let mut second = string.new()
+    string.push(mut second, "bbd")
+    string.push_repeat(mut second, "b", 200)
     let leftovers: List[
         (String, String, String, u64),
     ] = [
         ("([a-z]+)([a-z ]+)([a-z]) ?!", "abc abc abc abc ", "", 3000),
         ("([a-z ]+)(x[a-z ]*)!", "a", tail, 1000),
         ("((?:ab?)*)(b*) ?!", "ab", "", 200),
+        ("(a+[bd]*)(db*) ?!", "a", second, 1000),
         ("(\\w+) (\\w+) ?!", "aé中", " \u{20000}b", 3000),
     ]
     for (pattern, chunk, rest, fits) in leftovers {

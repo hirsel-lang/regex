@@ -700,13 +700,21 @@ cold fn pack_runs(mut work: List[u32], bottom: u64, top: u64) -> u64 {
     let mut from = bottom
     while from < top {
         let head = work[from]
-        let value = work[from + 1]
+        let mut value = work[from + 1]
         from += 2
         let mut entry = head
         if end != bottom && head < RESTORE {
             let below = work[end - 2]
             let follows = head >= RUN || int.wrapping_add(work[end - 1], 1) == value
             if below < RESTORE && (below & ~RUN) == (head & ~RUN) && follows {
+                while from < top {
+                    let next = work[from + 1]
+                    if work[from] != head || next != int.wrapping_add(value, 1) {
+                        break
+                    }
+                    value = next
+                    from += 2
+                }
                 if below >= RUN {
                     work[end - 1] = value
                     continue
