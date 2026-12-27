@@ -772,8 +772,15 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     } else {
         0
     }
+    let mut chain = chain_plan()
+    choose_chain(hir, plan, mut chain)
     let size = plan.bytes_count + extra
-    let charge = check_size(nf, nr, f.edges + r.edges, ns.total_count, ns.length, size)?
+    let mut charge = check_size(nf, nr, f.edges + r.edges, ns.total_count, ns.length, size)?
+    // A chain is an extra: it never makes a pattern too big.
+    if charge + CHAIN_STEP_BYTES * chain.used > SIZE_LIMIT {
+        chain.used = 0
+    }
+    charge += CHAIN_STEP_BYTES * chain.used
     let forward = admit_states(nf)?
     let reverse = admit_states(nr)?
     let edges = admit_edges(f.edges + r.edges)?
@@ -792,6 +799,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         plan.complete = true
         plan.bytes_count = size
     }
+    let steps = admit_chain(chain)
     let mut metadata = NameTable(index: take index, text: take text, pos: 0, slot: 0)
     write_names(pattern, hir, 0, mut metadata)
     link_backwards(mut hir.nodes)
@@ -883,6 +891,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         name_text: take name_text,
         prefilter: take pref,
         pref_plan: plan,
+        chain: take steps,
         pref_reverse_start: pre_reverse,
         charge: charge + 8 * list.len(routes) + 4 * list.len(route_rows),
         routes: take routes,

@@ -43,6 +43,7 @@ fn strip_prefilter(re: Regex) -> Regex {
         name_text: clone(re.name_text),
         prefilter: list.new(),
         pref_plan: no_prefilter(),
+        chain: None,
         pref_reverse_start: re.pref_reverse_start,
         charge: re.charge,
         group_count: re.group_count,
@@ -849,21 +850,95 @@ fn manual_replace(
     take out
 }
 
-/// Randomized cross-engine differential oracle across 300 PRNG patterns and mixed ASCII,
-/// UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
+/// A literal between steps over two letters, so that runs meet the literals beside them.
+fn gen_chain_pattern(mut r: LawRng) -> String {
+    let literals: List[
+        String,
+    ] = ["a", "b=", "ab", "=", "==", "é=", "=", "=", "abababababa=", "=bbbbbbbbbbbbbbbbbb"]
+    let classes: List[
+        String,
+    ] = ["[ab]", "[^=]", "[^a]", "[a-é]", "\\w", "[b=]", "(?s:.)", ".", "a", "[^ab]"]
+    let counts: List[
+        String,
+    ] = ["", "*", "+", "?", "{2}", "{1,3}", "{17,}", "+?", "*", "{2,}", "{3}"]
+    let looks: List[String] = ["\\b", "$", "\\B", "(?m:$)", "(?m:^)", "\\b{end}"]
+    let arms: List[String] = ["(?:ab|ba|=)", "(ab|b=)", "(?:é|a)", "(a|ab)", "(=|abab)"]
+    let mut out = string.new()
+    let count = 2 + rng_below(mut r, 4)
+    let mut fixed = rng_below(mut r, count)
+    if rng_below(mut r, 2) == 0 {
+        // Too wide for a prefix, so the search runs back from the literal.
+        let wide: List[String] = ["[^=]+", "[a-z]+", "[a-z]{2,}", "\\w*", "([a-z]+)", "[a-y]{1,3}"]
+        string.push(mut out, rng_pick(mut r, wide))
+        fixed = 0
+    }
+    for i in 0u64 .. count {
+        let kind = if i == fixed {
+            0
+        } else {
+            rng_below(mut r, 8)
+        }
+        if kind < 2 {
+            string.push(mut out, rng_pick(mut r, literals))
+        } else if kind == 2 {
+            string.push(mut out, rng_pick(mut r, looks))
+        } else if kind == 3 {
+            string.push(mut out, rng_pick(mut r, arms))
+        } else {
+            let captured = kind == 4
+            if captured {
+                string.push(mut out, "(")
+            }
+            string.push(mut out, rng_pick(mut r, classes))
+            string.push(mut out, rng_pick(mut r, counts))
+            if captured {
+                string.push(mut out, ")")
+            }
+        }
+    }
+    take out
+}
+
+fn gen_chain_haystack(mut r: LawRng) -> String {
+    let units: List[String] = ["a", "b", "ab", "=", "a=", "b==", "é=", "\n", " ", "é"]
+    let mut out = string.new()
+    let parts = rng_below(mut r, 14)
+    let mixed = rng_below(mut r, 2) * 4
+    for _ in 0u64 .. parts {
+        let again = if rng_below(mut r, 5) == 0 {
+            1 + rng_below(mut r, 40)
+        } else {
+            1
+        }
+        string.push_repeat(mut out, units[rng_below(mut r, 6 + mixed)], again)
+    }
+    take out
+}
+
+/// Randomized cross-engine differential oracle across 300 PRNG patterns, 2000 patterns that are
+/// chains or nearly so, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
 /// default DFA+prefilter, tiny-cache DFA, pure PikeVM (no prefilter), walk cursor,
 /// find_iter progress/non-overlap, captures, count, split, replace, and find_bytes.
 @test
 fn differential_engines_and_iteration() -> Result[(), String] {
     let mut r = rng_new(0x44494646_00000006)
     let mut compiled: u64 = 0
-    for idx in 0u64 .. 340u64 {
+    let mut chains: u64 = 0
+    for idx in 0u64 .. 2340u64 {
+        let chained = idx >= 340
         let mut named: u64 = 0
-        let pat = gen_rust_alt(mut r, 0, mut named)
+        let pat = if chained {
+            gen_chain_pattern(mut r)
+        } else {
+            gen_rust_alt(mut r, 0, mut named)
+        }
         let Ok(re) = new(pat) else {
             continue
         }
         compiled += 1
+        if let Some(_) = re.chain {
+            chains += 1
+        }
         let mut c_dfa = cache(re)
         let mut c_tiny = cache_with_budget(re, 0)
         let mut c_pike = cache(re)
@@ -873,7 +948,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
 
         // Two haystacks per pattern: a compact edge/UTF-8 one, and (every 3rd) a long one
         // (>140 bytes) to exercise SIMD prefilters, Teddy, DFA acceleration, and cache clears.
-        let hays: List[String] = if idx % 3 == 0 {
+        let hays: List[String] = if chained {
+            [gen_chain_haystack(mut r), gen_chain_haystack(mut r), gen_chain_haystack(mut r)]
+        } else if idx % 3 == 0 {
             [gen_utf8_haystack(mut r, 0, 24), gen_utf8_haystack(mut r, 140, 190)]
         } else {
             [gen_utf8_haystack(mut r, 0, 36)]
@@ -997,8 +1074,22 @@ fn differential_engines_and_iteration() -> Result[(), String] {
 
         // Also exercise find_bytes on raw bytes with invalid UTF-8 sequences (every 2nd pattern).
         if idx % 2 == 0 {
-            let raw = gen_raw_haystack(mut r, 0, 48)
+            let mut raw = gen_raw_haystack(mut r, 0, 48)
+            if chained {
+                raw = clone(string.as_bytes(gen_chain_haystack(mut r)))
+                let width = list.len(raw)
+                if width != 0 {
+                    raw[rng_below(mut r, width)] = if idx % 4 == 0 {
+                        0xFF
+                    } else {
+                        0xC3
+                    }
+                }
+            }
             let fb_dfa = find_bytes(re, mut c_dfa, raw, 0)
+            if fb_dfa != pike_captures_oracle(re, mut c_pike, raw, 0, mut g_pike) {
+                return Error("find_bytes vs PikeVM mismatch on \(pat)")
+            }
             let fb_tiny = find_bytes(re, mut c_tiny, raw, 0)
             if fb_dfa != fb_tiny {
                 return Error("find_bytes DFA vs tiny-cache mismatch on \(pat)")
@@ -1012,6 +1103,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     }
     if compiled < 200 {
         return Error("too few cross-engine patterns compiled: \(compiled)")
+    }
+    if chains < 400 {
+        return Error("too few chains: \(chains)")
     }
     Ok(())
 }

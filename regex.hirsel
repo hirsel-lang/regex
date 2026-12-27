@@ -19,6 +19,7 @@ pub opaque type Regex: shareable + cross {
     name_text: Bytes,
     prefilter: Bytes,
     pref_plan: Prefilter,
+    chain: Option[Chain],
     pref_reverse_start: u64,
     charge: u64,
     group_count: u64,
@@ -465,7 +466,8 @@ fn groups_at(
     }
 }
 
-fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> Option[Match] {
+fn search(re: Regex, mut c: Cache, data: Bytes, begin: u64, groups_wanted: u64) -> Option[Match] {
+    let mut at = begin
     let width = list.len(data)
     let vm_groups: u64 = if re.capture_offsets != None {
         1
@@ -480,6 +482,21 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
             return Some(fill_groups(re, mut c, data, span, vm_groups))
         }
         return Some(span)
+    }
+    if let Some(chain) = re.chain {
+        match chain_at(re, chain, data, at) {
+            Matched(span) => {
+                if vm_groups > 1 {
+                    return Some(fill_groups(re, mut c, data, span, vm_groups))
+                }
+                return Some(span)
+            },
+            Absent => return None,
+            Undecided(from, read) => {
+                add_excess(mut c.work, read - from)
+                at = from
+            },
+        }
     }
     if re.anchored_start {
         if at != 0 {
@@ -595,6 +612,27 @@ pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
     direct_match(re, data, at)
 }
 
+// Whether a direct match can have bytes in it that are no text. The scan between two delimiters
+// and a chain's run of every scalar past U+007F look at each byte alone.
+fn takes_invalid(re: Regex) -> bool {
+    if let Delimited(_) = re.pref_plan.kind {
+        return true
+    }
+    if let Some(chain) = re.chain {
+        for step in chain.steps {
+            match step.op {
+                Run(run) | RunLast(run) => {
+                    if run.beyond == AllBeyond {
+                        return true
+                    }
+                },
+                Pass | Look(_, _) | Arms(_) | Arm | RunBack(_) => {},
+            }
+        }
+    }
+    false
+}
+
 fn holds_invalid(data: Bytes, span: Match) -> bool {
     let mut at = span.start
     while at < span.end {
@@ -616,8 +654,7 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
         let _ = data[list.len(data)]
     }
     let mut found = search(re, mut c, data, at, 1)
-    if let Delimited(_) = re.pref_plan.kind {
-        // The scan for the two delimiters does not look between them.
+    if takes_invalid(re) {
         if let Some(m) = found {
             if holds_invalid(data, m) {
                 found = pike_search(re, mut c, data, m.start, list.len(data), re.start, 1)
@@ -705,12 +742,23 @@ pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: G
     }
 }
 
-fn search_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u64] {
+fn search_end(re: Regex, mut c: Cache, data: Bytes, begin: u64) -> Option[u64] {
+    let mut at = begin
     if re.pref_plan.complete {
         let Some(span) = direct_match(re, data, at) else {
             return None
         }
         return Some(span.end)
+    }
+    if let Some(chain) = re.chain {
+        match chain_at(re, chain, data, at) {
+            Matched(span) => return Some(span.end),
+            Absent => return None,
+            Undecided(from, read) => {
+                add_excess(mut c.work, read - from)
+                at = from
+            },
+        }
     }
     let width = list.len(data)
     if re.anchored_start && at != 0 {

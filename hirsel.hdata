@@ -16,6 +16,7 @@ pkg_v1.Workspace(
             ("utf8_dag.hirsel", "regex"),
             ("nfa.hirsel", "regex"),
             ("prefilter.hirsel", "regex"),
+            ("chain.hirsel", "regex"),
             ("dfa.hirsel", "regex"),
             ("pike.hirsel", "regex"),
             ("regex.hirsel", "regex"),

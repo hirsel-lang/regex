@@ -800,6 +800,8 @@ fn regex_redos_linear() -> bool {
     linear_search("a?{30}a{30}", short, 1500, Some(Match(start: 0, end: 30)))
         && linear_search("(a+)+b", long, 10, None)
         && linear_search("(\\w+)+$", bang, 10, None)
+        // Without a memory of what it read, a chain reads all the rest from each of its 2000 starts.
+        && linear_search("(?:a|ba)[a-z]*!", long, 10, None)
 }
 
 fn foreign_cache_replace() -> bool {
@@ -1214,9 +1216,10 @@ fn first_success(
 fn regex_step_thresholds() -> u64 {
     let first = Match(start: 1, end: 3)
     let second = Match(start: 3, end: 5)
-    let fresh = first_success("a+", "baab", first, "bbbaa", second, 0)
-    let warm = first_success("a+", "baab", first, "bbbaa", second, 1)
-    let moved = first_success("a+", "baab", first, "bbbaa", second, 2)
+    // A plain `a+` is a chain, which builds no states.
+    let fresh = first_success("(?:a|aa)+", "baab", first, "bbbaa", second, 0)
+    let warm = first_success("(?:a|aa)+", "baab", first, "bbbaa", second, 1)
+    let moved = first_success("(?:a|aa)+", "baab", first, "bbbaa", second, 2)
     let cleared = first_success(
         "abcdefghij",
         "xabcdefghij",
@@ -2442,7 +2445,8 @@ fn c5_dfa_accel_differential_against_pike() -> Result[(), String] {
     let mut big = string.from("foo")
     string.push_repeat(mut big, "x", 256)
     string.push(mut big, "bar")
-    for pat in ["foo.*bar", "(?m)^foo.*bar$"] {
+    // The second arms keep these patterns from being chains.
+    for pat in ["foo.*(?:bar|ba)", "(?m)^foo.*bar$"] {
         let re = result.unwrap(new(pat))
         let mut c = cache(re)
         if find(re, mut c, big, 0) != Some(Match(start: 0, end: 262)) {
@@ -2455,7 +2459,7 @@ fn c5_dfa_accel_differential_against_pike() -> Result[(), String] {
     let mut qtext = string.from("key=\"")
     string.push_repeat(mut qtext, "a", 256)
     string.push(mut qtext, "\"")
-    let qre = result.unwrap(new("key=\"[^\"]*\""))
+    let qre = result.unwrap(new("key=\"[^\"]*\"(?:;|;;)?"))
     let mut qc = cache(qre)
     if find(qre, mut qc, qtext, 0) != Some(Match(start: 0, end: 262))
         || !cache_has_accel(qre, qc, false)
@@ -2755,7 +2759,7 @@ fn pike_frontier_capture_priority() -> Result[(), String] {
         (String, String, List[Option[Match]]),
     ] = [
         ("a*?b|a", "xaa", [Some(Match(start: 1, end: 2))]),
-        ("[ab]+", "xabba", [Some(Match(start: 1, end: 5))]),
+        ("(?:[ab]|ab)+", "xabba", [Some(Match(start: 1, end: 5))]),
         (
             "(a|ab)(bc|c)",
             "xabc",

@@ -1,0 +1,711 @@
+// A chain is a pattern that never needs a second try from one start: the literal the prefilter
+// finds, then steps that can each end at one place only. It is matched without an automaton. The
+// automata take over where a class can't tell from one byte whether a scalar belongs, and where a
+// candidate lies in text that a failed one already read, which keeps a search linear.
+
+const CHAIN_STEPS: u64 = 16
+
+// The logical bytes of a ChainStep.
+const CHAIN_STEP_BYTES: u64 = 80
+
+// What a class holds past U+007F: nothing, some scalars, or all of them.
+type Beyond: key = NoneBeyond | SomeBeyond | AllBeyond
+
+// Bit h of set[l] stands for the ASCII byte h << 4 | l. The set lists the class, or with AllBeyond
+// the ASCII bytes the class leaves out. The counts are in bytes.
+type ClassRun: key {
+    set: Inline[u8, 16],
+    beyond: Beyond,
+    least: u64,
+    most: u64
+}
+
+// Arms(n) owns the n Arm steps behind it, one literal each. RunBack goes from the literal back to
+// the start of the match. RunLast ends at the last place in its run where the literals that end
+// the pattern stand.
+type ChainOp: key =
+    Pass
+    | Look(AssertKind, u64)
+    | Arms(u64)
+    | Arm
+    | Run(ClassRun)
+    | RunBack(ClassRun)
+    | RunLast(ClassRun)
+
+// A step passes skip bytes that are known to match, does op and then takes the width bytes of word.
+type ChainStep: key {
+    skip: u64,
+    op: ChainOp,
+    word: u64,
+    mask: u64,
+    width: u64
+}
+
+type Chain: shareable + cross {
+    steps: List[ChainStep],
+    // ChainPlan's reach.
+    reach: u64
+}
+
+type ChainPlan: key {
+    steps: Inline[ChainStep, 16],
+    used: u64,
+    // The width up to the first run, if that is one number and the run has no upper bound.
+    reach: u64,
+    lazy: u64,
+    // The literal bytes the prefilter has compared, and those of them passed since the last step.
+    known: u64,
+    skip: u64,
+    word: u64,
+    width: u64,
+    // One past the step that can take the next literal.
+    open: u64,
+    // The literal behind RunBack, until the walk reaches it.
+    anchor: u64
+}
+
+fn chain_plan() -> ChainPlan {
+    ChainPlan(
+        steps: [ChainStep(skip: 0, op: Pass, word: 0, mask: 0, width: 0); 16],
+        used: 0,
+        reach: 0,
+        lazy: 0,
+        known: 0,
+        skip: 0,
+        word: 0,
+        width: 0,
+        open: 0,
+        anchor: 0,
+    )
+}
+
+cold fn class_run(h: Hir, n: Node, least: u64, most: u64) -> Option[ClassRun] {
+    let mut set: Inline[u8, 16] = [0; 16]
+    let mut beyond = NoneBeyond
+    for i in n.a .. n.b {
+        let lo = h.ranges[2 * i]
+        let hi = h.ranges[2 * i + 1]
+        for ch in lo .. (order.min(hi, 127) + 1) {
+            let bit: u8 = int.narrow(ch >> 4)
+            let row: u64 = int.widen(ch & 15)
+            set[row] |= 1 << bit
+        }
+        if hi >= 128 {
+            let all = i + 2 == n.b
+                && lo <= 128
+                && hi == 0xD7FF
+                && h.ranges[2 * i + 2] == 0xE000
+                && h.ranges[2 * i + 3] == 0x10FFFF
+            beyond = if all {
+                AllBeyond
+            } else {
+                SomeBeyond
+            }
+            break
+        }
+    }
+    if beyond == AllBeyond {
+        // Its scalars differ in width, so bytes count only up to the first.
+        if most != UNBOUNDED || least > 1 {
+            return None
+        }
+        for i in 0u64 .. 16 {
+            set[i] ^= 255
+        }
+    }
+    Some(ClassRun(set, beyond, least, most))
+}
+
+cold fn chain_literal(mut c: ChainPlan) -> bool {
+    if c.width == 0 {
+        return true
+    }
+    if c.skip != 0 || c.open == 0 {
+        if !chain_step(mut c, Pass) {
+            return false
+        }
+    }
+    let i = c.open - 1
+    c.steps[i].word = c.word
+    c.steps[i].mask = width_mask(c.width)
+    c.steps[i].width = c.width
+    c.word = 0
+    c.width = 0
+    c.open = 0
+    true
+}
+
+cold fn chain_step(mut c: ChainPlan, op: ChainOp) -> bool {
+    if c.used == CHAIN_STEPS {
+        return false
+    }
+    c.steps[c.used] = ChainStep(skip: c.skip, op, word: 0, mask: 0, width: 0)
+    c.used += 1
+    c.skip = 0
+    c.open = c.used
+    true
+}
+
+cold fn chain_run(mut c: ChainPlan, run: ClassRun, lazy: bool) -> bool {
+    if c.anchor != 0 && c.used == 0 {
+        return run.beyond != AllBeyond && chain_step(mut c, RunBack(run))
+    }
+    if c.anchor != 0 || !chain_literal(mut c) {
+        return false
+    }
+    c.known = 0
+    if lazy {
+        c.lazy |= 1 << c.used
+    }
+    chain_step(mut c, Run(run))
+}
+
+cold fn chain_arms(h: Hir, id: u64, mut c: ChainPlan) -> bool {
+    if c.anchor != 0 || !chain_literal(mut c) {
+        return false
+    }
+    c.known = 0
+    let head = c.used
+    if !chain_step(mut c, Arms(0)) {
+        return false
+    }
+    let mut arm = id
+    loop {
+        let n = read(h.nodes, arm)
+        let mut at = n.first
+        while at != 0 {
+            let item = read(h.nodes, at)
+            if item.kind != Literal || c.width + unit_width(item.a) > 8 {
+                return false
+            }
+            for i in 0u64 .. unit_width(item.a) {
+                let b: u64 = int.widen(unit_byte(item.a, i))
+                c.word |= b << (8 * c.width)
+                c.width += 1
+            }
+            at = item.successor
+        }
+        // Where no arm begins another, at most one arm matches at a place.
+        for i in (head + 1) .. c.used {
+            let other = c.steps[i]
+            if (other.word ^ c.word) & other.mask & width_mask(c.width) == 0 {
+                return false
+            }
+        }
+        if c.width == 0 || !chain_step(mut c, Arm) || !chain_literal(mut c) {
+            return false
+        }
+        if n.more == 0 {
+            break
+        }
+        arm = n.more
+    }
+    c.steps[head].op = Arms(c.used - head - 1)
+    c.open = head + 1
+    true
+}
+
+cold fn chain_item(h: Hir, id: u64, mut c: ChainPlan, depth: u64) -> bool {
+    let n = read(h.nodes, id)
+    if n.kind == Literal {
+        if c.anchor != 0 {
+            if c.used == 0 || c.anchor != id {
+                return false
+            }
+            c.anchor = 0
+        }
+        for i in 0u64 .. unit_width(n.a) {
+            if c.known != 0 {
+                c.known -= 1
+                c.skip += 1
+            } else {
+                let b: u64 = int.widen(unit_byte(n.a, i))
+                c.word |= b << (8 * c.width)
+                c.width += 1
+                if c.width == 8 && !chain_literal(mut c) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+    if n.kind == CharSet {
+        let Some(run) = class_run(h, n, 1, 1) else {
+            return false
+        }
+        return chain_run(mut c, run, false)
+    }
+    if n.kind == Assert {
+        return c.anchor == 0
+            && chain_literal(mut c)
+            && chain_step(mut c, Look(assert_kind(n.a), n.b))
+    }
+    if n.kind == Repeat {
+        let item = read(h.nodes, n.first)
+        let mut run = ClassRun(set: [0; 16], beyond: NoneBeyond, least: n.a, most: n.b)
+        if item.kind == CharSet {
+            let Some(found) = class_run(h, item, n.a, n.b) else {
+                return false
+            }
+            run = found
+        } else if item.kind == Literal && item.a < 128 {
+            let bit: u8 = int.narrow(item.a >> 4)
+            run.set[item.a & 15] = 1 << bit
+        } else {
+            return false
+        }
+        return chain_run(mut c, run, (n.more & REPEAT_LAZY) != 0)
+    }
+    if n.kind == Capture || n.kind == Scoped {
+        if depth == MAX_WALK_DEPTH {
+            return false
+        }
+        if n.more != 0 {
+            return chain_arms(h, id, mut c)
+        }
+        return chain_sequence(h, n.first, mut c, depth + 1)
+    }
+    n.kind == Empty
+}
+
+cold fn chain_sequence(h: Hir, first: u64, mut c: ChainPlan, depth: u64) -> bool {
+    let mut at = first
+    while at != 0 {
+        if !chain_item(h, at, mut c, depth) {
+            return false
+        }
+        at = read(h.nodes, at).successor
+    }
+    true
+}
+
+// Bytes in the order of ClassRun.set, and whether any past U+007F is one.
+type ByteSet: key {
+    front: u64,
+    back: u64,
+    beyond: bool
+}
+
+fn class_bytes(run: ClassRun) -> ByteSet {
+    let front: u64 = inline.word_le(run.set, 0)
+    let back: u64 = inline.word_le(run.set, 8)
+    if run.beyond == AllBeyond {
+        let all = 0xFFFFFFFFFFFFFFFFu64
+        ByteSet(front: front ^ all, back: back ^ all, beyond: true)
+    } else {
+        ByteSet(front, back, beyond: run.beyond == SomeBeyond)
+    }
+}
+
+fn either(a: ByteSet, b: ByteSet) -> ByteSet {
+    ByteSet(front: a.front | b.front, back: a.back | b.back, beyond: a.beyond || b.beyond)
+}
+
+fn overlaps(a: ByteSet, b: ByteSet) -> bool {
+    (a.front & b.front) | (a.back & b.back) != 0 || (a.beyond && b.beyond)
+}
+
+fn one_of(b: u8) -> ByteSet {
+    if b >= 128 {
+        return ByteSet(front: 0, back: 0, beyond: true)
+    }
+    let place: u64 = int.widen((b & 7) << 3 | b >> 4)
+    if b & 8 == 0 {
+        ByteSet(front: 1 << place, back: 0, beyond: false)
+    } else {
+        ByteSet(front: 0, back: 1 << place, beyond: false)
+    }
+}
+
+// Whether every run ends at one place only: where its class ends, or at the last literal in it.
+cold fn chain_settles(mut c: ChainPlan) -> bool {
+    let every = ByteSet(front: 0xFFFFFFFFFFFFFFFF, back: 0xFFFFFFFFFFFFFFFF, beyond: true)
+    let none = ByteSet(front: 0, back: 0, beyond: false)
+    // What the steps behind can begin with, whether they can match nothing, the bytes of the
+    // literals behind and whether there is nothing else.
+    let mut next = none
+    let mut nullable = true
+    let mut text = none
+    let mut literal = true
+    let mut i = c.used
+    while i != 0 {
+        i -= 1
+        let step = c.steps[i]
+        if step.op == Arm {
+            next = either(next, one_of(int.truncate(step.word)))
+            continue
+        }
+        if let Arms(_) = step.op {
+            nullable = false
+            literal = false
+            continue
+        }
+        if step.width != 0 {
+            next = one_of(int.truncate(step.word))
+            nullable = false
+            for k in 0u64 .. step.width {
+                text = either(text, one_of(int.truncate(step.word >> (8 * k))))
+            }
+        }
+        match step.op {
+            Pass | Arm | Arms(_) => {},
+            Look(_, _) => {
+                next = every
+                nullable = false
+                literal = false
+            },
+            Run(run) | RunBack(run) | RunLast(run) => {
+                let own = class_bytes(run)
+                let lazy = (c.lazy >> i) & 1 != 0
+                let inside = either(own, text) == own
+                if run.least == run.most {} else if nullable {
+                    if lazy {
+                        return false
+                    }
+                } else if overlaps(own, next) {
+                    if !literal || step.width == 0 || lazy || run.most != UNBOUNDED || !inside {
+                        return false
+                    }
+                    c.steps[i].op = RunLast(run)
+                }
+                next = if run.least == 0 {
+                    either(own, next)
+                } else {
+                    own
+                }
+                nullable = nullable && run.least == 0
+                literal = false
+            },
+        }
+        if step.skip != 0 {
+            // choose_reverse left the first of these bytes out of what comes before.
+            next = none
+            nullable = false
+            literal = false
+        }
+    }
+    true
+}
+
+fn chain_reach(c: ChainPlan) -> u64 {
+    let mut width: u64 = 0
+    let mut i: u64 = 0
+    while i < c.used {
+        let step = c.steps[i]
+        width += step.skip
+        match step.op {
+            Pass | Arm | Look(_, _) | RunBack(_) => {},
+            Arms(count) => {
+                for k in 1u64 .. count {
+                    if c.steps[i + k].width != c.steps[i + k + 1].width {
+                        return 0
+                    }
+                }
+                width += c.steps[i + 1].width
+                i += count
+            },
+            Run(run) | RunLast(run) => {
+                if run.least != run.most {
+                    return if run.most == UNBOUNDED {
+                        width
+                    } else {
+                        0
+                    }
+                }
+                width += run.least
+            },
+        }
+        width += step.width
+        i += 1
+    }
+    0
+}
+
+// Fills the plan's steps, or leaves it without any if the pattern is no chain.
+cold fn choose_chain(h: Hir, p: Prefilter, mut c: ChainPlan) {
+    let root = read(h.nodes, 0)
+    let back = scans_reverse(p.kind)
+    if root.more != 0 || h.anywhere || p.complete || !(back || scans_prefix(p.kind)) {
+        return
+    }
+    if p.literals == 1 {
+        c.known = p.width
+    }
+    c.anchor = p.node_id
+    if !chain_sequence(h, root.first, mut c, 0)
+        || !chain_literal(mut c)
+        || (c.skip != 0 && !chain_step(mut c, Pass))
+        || !chain_settles(mut c) {
+        c.used = 0
+        return
+    }
+    c.reach = chain_reach(c)
+}
+
+cold fn admit_chain(c: ChainPlan) -> Option[Chain] {
+    if c.used == 0 {
+        return None
+    }
+    let mut steps: List[ChainStep] = list.with_capacity(c.used)
+    for i in 0u64 .. c.used {
+        list.push(mut steps, c.steps[i])
+    }
+    Some(Chain(steps: take steps, reach: c.reach))
+}
+
+const HIGH_NIBBLES: Inline[u8, 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0]
+
+fn class_takes(run: ClassRun, b: u8) -> bool {
+    let row: u64 = int.widen(b & 15)
+    let bit: u64 = int.widen(b >> 4)
+    (run.set[row] & HIGH_NIBBLES[bit] != 0) != (run.beyond == AllBeyond)
+}
+
+// The end of the run at `at`, no further than stop.
+fn run_ahead(data: Bytes, at: u64, stop: u64, run: ClassRun) -> u64 {
+    let mut pos = at
+    if list.len(data) < 16 {
+        while pos < stop && class_takes(run, data[pos]) {
+            pos += 1
+        }
+        return pos
+    }
+    let set: Simd[u8, 16] = simd.from(run.set)
+    let high: Simd[u8, 16] = simd.from(HIGH_NIBBLES)
+    let flip = left_out(run)
+    let last = list.len(data) - 16
+    while pos < stop {
+        let from = order.min(pos, last)
+        let v: Simd[u8, 16] = list.lanes(data, from)
+        let listed = simd.swizzle(set, v & simd.splat(15)) & simd.swizzle(high, v >> 4)
+        let stops = (simd.bitmask(simd.eq(listed, simd.splat(0))) ^ flip) >> (pos - from)
+        if stops != 0 {
+            return order.min(stop, pos + int.widen(int.trailing_zeros(stops)))
+        }
+        pos = from + 16
+    }
+    stop
+}
+
+// The start of the run that ends at `at`, no nearer to the start than stop.
+fn run_behind(data: Bytes, stop: u64, at: u64, run: ClassRun) -> u64 {
+    let set: Simd[u8, 16] = simd.from(run.set)
+    let high: Simd[u8, 16] = simd.from(HIGH_NIBBLES)
+    let flip = left_out(run)
+    let mut pos = at
+    while pos > stop && pos >= 16 {
+        let v: Simd[u8, 16] = list.lanes(data, pos - 16)
+        let listed = simd.swizzle(set, v & simd.splat(15)) & simd.swizzle(high, v >> 4)
+        let stops = simd.bitmask(simd.eq(listed, simd.splat(0))) ^ flip
+        if stops != 0 {
+            let stay: u64 = int.widen(int.leading_zeros(stops << 48))
+            return order.max(stop, pos - stay)
+        }
+        pos -= 16
+    }
+    while pos > stop && class_takes(run, data[pos - 1]) {
+        pos -= 1
+    }
+    order.max(stop, pos)
+}
+
+// What turns the lanes a set doesn't list into the lanes its class stops at.
+fn left_out(run: ClassRun) -> u64 {
+    match run.beyond {
+        AllBeyond => 0xFFFF,
+        NoneBeyond | SomeBeyond => 0,
+    }
+}
+
+// Whether a run that stopped at b, which is past U+007F, may go on.
+fn may_go_on(run: ClassRun, b: u8) -> bool {
+    match run.beyond {
+        SomeBeyond => b >= 128,
+        NoneBeyond | AllBeyond => false,
+    }
+}
+
+// The end of the literals of steps from i on, if they stand at `at`.
+fn literals_end(data: Bytes, steps: List[ChainStep], i: u64, at: u64) -> Option[u64] {
+    let mut pos = at
+    for k in i .. list.len(steps) {
+        let step = steps[k]
+        if list.len(data) - pos < step.width
+            || tail_word(data, pos, step.width, step.mask) != step.word {
+            return None
+        }
+        pos += step.width
+    }
+    Some(pos)
+}
+
+// The end of the last literals of steps from i on that stand in data[at .. end].
+fn last_literals(data: Bytes, steps: List[ChainStep], i: u64, at: u64, end: u64) -> Option[u64] {
+    let mut width: u64 = 0
+    for k in i .. list.len(steps) {
+        width += steps[k].width
+    }
+    if end - at < width {
+        return None
+    }
+    let word = steps[i].word
+    let across = steps[i].width - 1
+    let a: Simd[u8, 32] = simd.splat(int.truncate(word))
+    let b: Simd[u8, 32] = simd.splat(int.truncate(word >> (8 * across)))
+    let mut pos = end - width + 1
+    while pos > at && pos >= 32 {
+        let from = pos - 32
+        let mut hits = simd.bitmask(
+            simd.eq(list.lanes(data, from), a) & simd.eq(list.lanes(data, from + across), b),
+        )
+        while hits != 0 {
+            let lane: u64 = 63 - int.widen(int.leading_zeros(hits))
+            if from + lane < at {
+                return None
+            }
+            let found = literals_end(data, steps, i, from + lane)
+            if found != None {
+                return found
+            }
+            hits ^= 1 << lane
+        }
+        pos = from
+    }
+    while pos > at {
+        pos -= 1
+        let found = literals_end(data, steps, i, pos)
+        if found != None {
+            return found
+        }
+    }
+    None
+}
+
+// Undecided leaves the search from `from` on to the automata, after reading up to `read`.
+type ChainEnd: key = Matched(Match) | Absent | Undecided(u64, u64)
+
+// A failed candidate may read this far before it counts as read text.
+const CHAIN_FREE: u64 = 64
+
+fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
+    let len = list.len(data)
+    let back = scans_reverse(re.pref_plan.kind)
+    let single = re.pref_plan.kind != Teddy && re.pref_plan.width != 1
+    let mut from = at
+    // Where a match that has its literal at or after `from` can start.
+    let mut floor = at
+    let mut read = at
+    loop {
+        let found = if single {
+            list.find_bytes(data, from, re.prefilter)
+        } else {
+            prefilter_at(data, re.prefilter, re.pref_plan, from)
+        }
+        let Some(hit) = found else {
+            return Absent
+        }
+        let mut start = hit
+        let mut i: u64 = 0
+        let resume = if back {
+            floor
+        } else {
+            hit
+        }
+        if hit < read {
+            return Undecided(resume, read)
+        }
+        from = hit + 1
+        floor = from
+        if let RunBack(run) = chain.steps[0].op {
+            let stop = order.max(resume, int.saturating_sub(hit, run.most))
+            start = run_behind(data, stop, hit, run)
+            if start != stop && may_go_on(run, data[start - 1]) {
+                return Undecided(resume, hit)
+            }
+            if hit - start < run.least {
+                continue
+            }
+            i = 1
+        }
+        let mut pos = hit
+        let mut first_end: u64 = 0
+        let mut holds = true
+        while i < list.len(chain.steps) {
+            let step = chain.steps[i]
+            pos += step.skip
+            match step.op {
+                Pass | Arm | RunBack(_) => {},
+                Look(kind, mode) => {
+                    holds = assertion(kind, mode, data, pos)
+                },
+                Arms(count) => {
+                    let room = order.min(len - pos, 8)
+                    let word = tail_word(data, pos, room, 0xFFFFFFFFFFFFFFFF)
+                    let mut width: u64 = 0
+                    for k in (i + 1) ..= (i + count) {
+                        let arm = chain.steps[k]
+                        if (word ^ arm.word) & arm.mask == 0 {
+                            width = arm.width
+                        }
+                    }
+                    holds = width != 0 && width <= room
+                    pos += width
+                    i += count
+                },
+                Run(run) | RunLast(run) => {
+                    let begin = pos
+                    let stop = pos + order.min(len - pos, run.most)
+                    pos = run_ahead(data, pos, stop, run)
+                    if first_end == 0 && run.most == UNBOUNDED {
+                        first_end = pos
+                    }
+                    if pos != stop && may_go_on(run, data[pos]) {
+                        return Undecided(resume, pos)
+                    }
+                    holds = pos - begin >= run.least
+                    if holds {
+                        if let RunLast(_) = step.op {
+                            if let Some(
+                                end,
+                            ) = last_literals(data, chain.steps, i, begin + run.least, pos) {
+                                return Matched(Match(start, end))
+                            }
+                            holds = false
+                        }
+                    }
+                },
+            }
+            if !holds {
+                break
+            }
+            if step.width != 0 {
+                let room = len - pos
+                let word: u64 = if room >= 8 {
+                    let near: u64 = list.word_le(data, pos)
+                    near & step.mask
+                } else if room >= step.width {
+                    tail_word(data, pos, step.width, step.mask)
+                } else {
+                    step.word ^ 1
+                }
+                if word != step.word {
+                    holds = false
+                    break
+                }
+                pos += step.width
+            }
+            i += 1
+        }
+        if holds {
+            return Matched(Match(start, end: pos))
+        }
+        if pos - hit > CHAIN_FREE {
+            read = pos
+        }
+        // A later candidate whose first run begins inside this one's ends it at the same place, with
+        // less in it, and fails as this one did.
+        if chain.reach != 0 && first_end != 0 {
+            from = order.max(from, int.saturating_sub(first_end + 1, chain.reach))
+        }
+    }
+}

@@ -198,7 +198,7 @@ pkg fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
         left = word_byte(prev, Latin1)
         right = word_byte(successor, Latin1)
     }
-    if (mode & UNICODE) != 0 {
+    if (mode & UNICODE) != 0 && (prev | successor) >= 128 {
         let mut left_broken = at != 0
         left = false
         if let Some((c, end)) = scalar_before(data, at) {
