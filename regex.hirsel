@@ -10,8 +10,9 @@ pub opaque type Regex: shareable + cross {
     edges: List[NfaEdge],
     class_map: Bytes,
     routes: List[u64],
-    // The low half of a route entry for each state, if some lie inside a scalar.
+    // The low half of a route entry for each state, if some lie inside a scalar or the routes fork.
     route_rows: List[u32],
+    forked: bool,
     // The start context that each byte beside a search gives, or empty without assertions.
     beside: Bytes,
     names: List[u32],
@@ -453,7 +454,7 @@ fn groups_at(
     groups: u64,
     known: bool,
 ) -> bool {
-    if list.len(re.routes) != 0 {
+    if list.len(re.routes) != 0 && !re.forked {
         // A route takes every assertion to hold.
         return (known || re.look_mask == 0)
             && follow_route(re, mut c.work, c.slices.saved, data, at, end)

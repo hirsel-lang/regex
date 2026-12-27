@@ -2857,6 +2857,10 @@ fn onepass_split_target_differential() -> Result[(), String] {
         ("(\\w+) (\\w+)", "a\u{e9}\u{4e2d}\u{20000}b \u{20000}\u{4e2d}\u{e9}a"),
         ("(\\w+)-(é|中)?(\\W)", "né中-中\u{1f600}"),
         ("([^a])(é*)([à-ü]b)", "\u{10ffff}ééüb"),
+        ("([a-z]*)(?:=([a-z])([a-z]+);|=([a-z]+))!", "k=abc!"),
+        ("([a-z]*)(?:=(\\b)([a-z ]+)|=( [a-z]+))!", "k= ab!"),
+        ("([a-z]*)=(?:(\\b)|())(-+)!", "k=--!"),
+        ("([a-z]+)(?:=(-)|=(--))(?:(\\b)|())", "k=--"),
     ]
     for (pattern, text) in searches {
         let re = result.unwrap(new(pattern))
@@ -2892,6 +2896,8 @@ fn onepass_split_target_differential() -> Result[(), String] {
         ("((?:ab?)*)(b*) ?!", "ab", "", 200),
         ("(a+[bd]*)(db*) ?!", "a", second, 1000),
         ("(\\w+) (\\w+) ?!", "aé中", " \u{20000}b", 3000),
+        ("(?:(\\w+)-|(\\w+)=|([^!]+)|([^!-]+))!", "中", " ", 0),
+        ("(?:(?:(a)b|a(b))*c|([ab]*)) ?!", "ab", "", 180),
     ]
     for (pattern, chunk, rest, fits) in leftovers {
         let re = result.unwrap(new(pattern))

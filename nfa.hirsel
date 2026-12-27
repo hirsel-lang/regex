@@ -857,13 +857,14 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     let (
         take routes,
         take route_rows,
+        forked,
     ) = if f.pgroup != 0
         && offsets == None
         && nf <= ROUTE_STATES
         && charge + 8 * ROUTE_LIMIT + 4 * ROUTE_STATES <= SIZE_LIMIT {
         route_table(f_program, transitions, map, body, true)
     } else {
-        (list.new(), list.new())
+        (list.new(), list.new(), false)
     }
     let mut beside: Bytes = list.new()
     if look_mask != 0 {
@@ -886,6 +887,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         charge: charge + 8 * list.len(routes) + 4 * list.len(route_rows),
         routes: take routes,
         route_rows: take route_rows,
+        forked,
         group_count: f.pgroup + 1,
         capture_offsets: offsets,
         match_width: width,
@@ -961,30 +963,40 @@ const ROUTE_LIMIT: u64 = 4096
 // Marks an entry that leads inside a scalar. It has the state's number plus one for a row.
 const ROUTE_INSIDE: u64 = 0x10000
 
+// The entry for a byte that a route table does not decide.
+const ROUTE_FORK: u64 = 0x20000
+
 // The most states of a program that gets a route table.
 const ROUTE_STATES: u64 = 1024
 
 // The slots a route table can hold in the upper half of an entry.
 const ROUTE_SLOTS: u64 = 32
 
-// The route table of a program in which no state can go on in two ways for one byte, or
-// an empty one. The bytes of a match then fix its path. A row belongs to the state a byte
-// leads to and has an entry for each class: the next row in the low half, 0 if there is
-// none, and above it a bit for each slot from 2 up that is saved before the byte. The
-// last entry stands for the end of the match. Row 0 is unused and the search starts at row 1.
+// The route table of a program, or an empty one. A row belongs to the state a byte leads to
+// and has an entry for each class: the next row in the low half, 0 if there is none, and above
+// it a bit for each slot from 2 up that is saved before the byte. An entry for the end of the
+// match and the row's state follow. Row 0 is unused and the search starts at row 1.
+//
+// If no state can go on in two ways for one byte, the bytes of a match fix its path. Otherwise
+// the table is forked: the entry of such a byte is ROUTE_FORK, and so is every entry of a row
+// with an assertion. A forked table is worth its cost if some row loops and none loops at a fork.
 //
 // If the rows do not fit, a state that takes only continuation bytes has none, since a Unicode
 // class has hundreds of them with a few edges each. The second list then has what an entry's
-// low half says for each state, for the edges of those without a row. Otherwise it is empty.
+// low half says for each state, for the edges of those without a row. A forked table has it too.
+// Otherwise it is empty.
 cold fn route_table(
     program: List[NfaState],
     edges: List[NfaEdge],
     class_map: Bytes,
     body: u64,
     whole: bool,
-) -> (List[u64], List[u32]) {
+) -> (List[u64], List[u32], bool) {
     let ends: u64 = int.widen(class_map[255]) + 1
-    let stride = ends + 1
+    let stride = ends + 2
+    let mut forked = false
+    let mut guards: List[u64] = list.new()
+    let mut looped = false
     let mut table: List[u64] = list.new()
     list.fill(mut table, 2 * stride, 0)
     let mut rows: List[u32] = list.new()
@@ -999,6 +1011,7 @@ cold fn route_table(
         let base = row * stride
         let mut guarded = false
         let mut merged = false
+        table[base + ends + 1] = heads[row]
         list.push(mut pending, (heads[row], 0))
         while let Some((id, saves)) = list.pop(mut pending) {
             if int.widen(seen[id]) == row {
@@ -1022,7 +1035,7 @@ cold fn route_table(
                     let side: u64 = int.widen(state.c)
                     let slot = 2 * left + side
                     if slot >= 2 + ROUTE_SLOTS {
-                        return (list.new(), list.new())
+                        return (list.new(), list.new(), false)
                     }
                     let saved = if slot < 2 {
                         saves
@@ -1066,7 +1079,7 @@ cold fn route_table(
                     return if whole {
                         route_table(program, edges, class_map, body, false)
                     } else {
-                        (list.new(), list.new())
+                        (list.new(), list.new(), false)
                     }
                 }
                 let to: u64 = int.widen(rows[target])
@@ -1079,14 +1092,20 @@ cold fn route_table(
                     } else if (held & OFFSET_LIMIT) == to {
                         merged = true
                     } else {
-                        return (list.new(), list.new())
+                        if to == base || (held & OFFSET_LIMIT) == base {
+                            return (list.new(), list.new(), false)
+                        }
+                        table[base + class] = ROUTE_FORK
+                        forked = true
                     }
                 }
             }
         }
-        // The preferred of two ways to one place counts only if no assertion can refuse it.
-        if guarded && merged {
-            return (list.new(), list.new())
+        looped = looped || loops_on(table, base, ends)
+        if guarded {
+            list.push(mut guards, base)
+            // The preferred of two ways to one place counts only if no assertion can refuse it.
+            forked = forked || merged
         }
         while let Some(id) = list.pop(mut inside) {
             let state = program[id]
@@ -1118,18 +1137,38 @@ cold fn route_table(
                         mut inside,
                         whole,
                     ) {
-                    return (list.new(), list.new())
+                    return (list.new(), list.new(), false)
                 }
             }
         }
         row += 1
     }
-    // The program keeps lists of the exact size.
-    if whole {
-        (clone(table), list.new())
-    } else {
-        (clone(table), clone(rows))
+    if forked {
+        if !looped {
+            return (list.new(), list.new(), false)
+        }
+        for base in guards {
+            for class in 0u64 ..= ends {
+                table[base + class] = ROUTE_FORK
+            }
+        }
     }
+    // The program keeps lists of the exact size.
+    if whole && !forked {
+        (clone(table), list.new(), false)
+    } else {
+        (clone(table), clone(rows), forked)
+    }
+}
+
+// Whether a byte leads from a row back to it.
+fn loops_on(table: List[u64], base: u64, ends: u64) -> bool {
+    for class in 0u64 .. ends {
+        if (table[base + class] & OFFSET_LIMIT) == base {
+            return true
+        }
+    }
+    false
 }
 
 // Gives a state that a byte leads to its row, or notes it as inside a scalar unless the table
