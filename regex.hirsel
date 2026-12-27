@@ -103,7 +103,7 @@ type Layout: key {
 fn fixed_words(re: Regex) -> u64 {
     let nf = list.len(re.forward)
     let nr = list.len(re.reverse)
-    HEADER_WORDS + 3 * (nf + nr) + 13 * nf + 8 * re.group_count * (nf + 1)
+    HEADER_WORDS + re.class_count + 2 + 3 * (nf + nr) + 13 * nf + 8 * re.group_count * (nf + 1)
 }
 
 fn layout(re: Regex, budget: u64) -> Layout {
@@ -121,9 +121,9 @@ fn layout(re: Regex, budget: u64) -> Layout {
     } else {
         0
     }
-    // A state id is its transition row's offset (index * classes), so it must
-    // stay below the DFA_SPECIAL tag bit.
-    let max_states: u64 = DFA_LIVE_LIMIT / classes
+    // A state id is its transition row's offset (index * classes). The end of the
+    // last row must stay below the DFA_SPECIAL tag bit.
+    let max_states: u64 = DFA_LIVE_LIMIT / classes - 1
     let states: u64 = if fit < MIN_DFA_STATES {
         MIN_DFA_STATES
     } else if fit > max_states {
@@ -131,7 +131,7 @@ fn layout(re: Regex, budget: u64) -> Layout {
     } else {
         fit
     }
-    let pike = HEADER_WORDS + per_pair * states + dfa_scratch
+    let pike = HEADER_WORDS + classes + per_pair * states + dfa_scratch
     let back = pike + frontiers
     let row = back + frontiers
     let saved = row + 4 * n

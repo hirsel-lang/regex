@@ -316,7 +316,7 @@ fn step_half(
     let width = list.len(data)
     let limit = s.limit
     let mut last = ScalarContext(lo: 0, hi: 0, kind: 0)
-    let row_base = int.wrapping_sub(d.transitions, d.columns)
+    let row_base = d.rows
     loop {
         if left == 0 {
             return Halted

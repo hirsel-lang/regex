@@ -4,11 +4,13 @@
 // that reaches it and kept in the caller's Cache. Every transition is cached, for
 // ASCII and for each byte of a multi-byte scalar alike, in both directions.
 //
-// A transition is one u32. 0 is the dead state. 1 through 0x3FFF_FFFF is a live state.
-// Bit 31 marks a match at the offset the transition leaves. Bit 30 sends the search
-// loop to its slow path: with a live target it marks a return to the unanchored start,
-// where a prefilter can skip ahead, and the two largest values under bit 31 are a
-// transition not built yet and a byte the DFA cannot decide.
+// A transition is one u32. 1 through 0x3FFF_FFFF is a live state: the offset of its row
+// in the table. Bit 31 marks a match at the offset the transition leaves. Bit 30 sends
+// the search loop to its slow path: with a live target it marks a return to the
+// unanchored start, where a prefilter can skip ahead, with target 0 it is the dead
+// state, and the two largest values under bit 31 are a transition not built yet and a
+// byte the DFA cannot decide. So one comparison with the table's length tells a live
+// state from the rest, and proves that its row and any byte class are in the table.
 const DFA_DEAD: u32 = 0
 
 const DFA_MATCH: u32 = 0x80000000
@@ -24,6 +26,10 @@ const DFA_UNKNOWN: u32 = 0x7FFFFFFF
 const DFA_TARGET: u32 = 0x3FFFFFFF
 
 const DFA_LIVE_LIMIT: u64 = 0x3FFFFFFF
+
+// How far the view of a table runs past its last row. A byte class is less than this.
+// The words belong to the spans, the hash and the keys, 20 for each of 16 states or more.
+const CLASS_ROOM: u64 = 256
 
 const DFA_INPUT_END: u64 = 256
 
@@ -130,6 +136,8 @@ type DfaLayout: key {
     starts: u64,
     states: u64,
     columns: u64,
+    rows: u64,
+    reach: u64,
     transitions: u64,
     spans: u64,
     hash: u64,
@@ -151,12 +159,14 @@ fn dfa_layout(re: Regex, s: u64, reverse: bool) -> DfaLayout {
     let nr = list.len(re.reverse)
     let columns = re.class_count + 2
     let table = s * (columns + 20)
+    // State ids start at one row, so the row before the first belongs to no state.
+    let first = HEADER_WORDS + columns
     let base = if reverse {
-        HEADER_WORDS + table
+        first + table
     } else {
-        HEADER_WORDS
+        first
     }
-    let scratch = HEADER_WORDS + 2 * table
+    let scratch = first + 2 * table
     DfaLayout(
         header: if reverse {
             8
@@ -170,6 +180,8 @@ fn dfa_layout(re: Regex, s: u64, reverse: bool) -> DfaLayout {
         },
         states: s,
         columns,
+        rows: base - columns,
+        reach: (s + 1) * columns + CLASS_ROOM,
         transitions: base,
         spans: base + s * columns,
         hash: base + s * (columns + 2),
@@ -900,6 +912,8 @@ fn dfa_transition(
     }
     let edge = if found.matched {
         target | DFA_MATCH | special_tag
+    } else if target == DFA_DEAD {
+        DFA_SPECIAL
     } else {
         target | special_tag
     }
@@ -1544,14 +1558,14 @@ fn dfa_accel_reverse(data: Bytes, limit: u64, start: u64, acc: u32) -> u64 {
 fn dfa_accel_pos(
     work: List[u32],
     data: Bytes,
-    row_base: u64,
+    rows: u64,
     columns: u64,
     state: u32,
     pos: u64,
     limit: u64,
     reverse: bool,
 ) -> Option[u64] {
-    let acc = work[int.wrapping_add(row_base, int.widen(state)) + columns - 1]
+    let acc = work[rows + int.widen(state) + columns - 1]
     if acc <= ACCEL_NONE {
         return None
     }
@@ -1607,9 +1621,17 @@ fn dfa_search(
 ) -> DfaRun {
     let classes = list.slice(re.class_map, 0, 256)
     let width = list.len(data)
-    let row_base = int.wrapping_sub(d.transitions, d.columns)
     let reverse = d.reverse
     let limit = query.limit
+    let ahead = list.slice(
+        data,
+        0,
+        if reverse {
+            query.begin
+        } else {
+            limit
+        },
+    )
     let mut pos = query.begin
     let cooldown = work[d.header + H_COOLDOWN]
     if cooldown != 0 {
@@ -1681,97 +1703,99 @@ fn dfa_search(
         }
         // Follow cached transitions between live states, recording matches. Anything
         // else, and the byte at the limit, goes through the step below.
+        // The view ends a class's width past the last row. So a word below live is a live
+        // state, and its row and any class together are inside the view.
+        // The fourth step of a group is tested by the loop, and undone after it. The search
+        // is always in a live state here, so only that step can leave row outside.
         let begin = pos
+        let table = list.slice(work, d.rows, d.rows + d.reach)
+        let live = list.len(table) - CLASS_ROOM
+        let mut row: u64 = int.widen(state)
+        let mut before = row
         if reverse {
-            while pos > limit && pos - limit >= 4 {
-                let c0: u64 = int.widen(classes[data[pos - 1]])
-                let e0 = work[int.wrapping_add(row_base, int.widen(state) + c0)]
-                if int.wrapping_sub(e0, 1) >= DFA_SPECIAL - 1 {
+            while row < live && pos - limit >= 4 {
+                let quad = list.slice(ahead, pos - 4, pos)
+                let e0: u64 = int.widen(table[row + int.widen(classes[quad[3]])])
+                if e0 >= live {
                     break
                 }
-                let c1: u64 = int.widen(classes[data[pos - 2]])
-                let e1 = work[int.wrapping_add(row_base, int.widen(e0) + c1)]
-                if int.wrapping_sub(e1, 1) >= DFA_SPECIAL - 1 {
-                    state = e0
+                let e1: u64 = int.widen(table[e0 + int.widen(classes[quad[2]])])
+                if e1 >= live {
+                    row = e0
                     pos -= 1
                     break
                 }
-                let c2: u64 = int.widen(classes[data[pos - 3]])
-                let e2 = work[int.wrapping_add(row_base, int.widen(e1) + c2)]
-                if int.wrapping_sub(e2, 1) >= DFA_SPECIAL - 1 {
-                    state = e1
+                let e2: u64 = int.widen(table[e1 + int.widen(classes[quad[1]])])
+                if e2 >= live {
+                    row = e1
                     pos -= 2
                     break
                 }
-                let c3: u64 = int.widen(classes[data[pos - 4]])
-                let e3 = work[int.wrapping_add(row_base, int.widen(e2) + c3)]
-                if int.wrapping_sub(e3, 1) >= DFA_SPECIAL - 1 {
-                    state = e2
-                    pos -= 3
-                    break
-                }
-                state = e3
+                before = e2
+                row = int.widen(table[e2 + int.widen(classes[quad[0]])])
                 pos -= 4
             }
-            while pos > limit {
-                let col: u64 = int.widen(classes[data[pos - 1]])
-                let edge = work[int.wrapping_add(row_base, int.widen(state) + col)]
-                if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
-                    state = edge
-                } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
+            if row >= live {
+                row = before
+                pos += 1
+            }
+            while row < live && pos > limit {
+                let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos - 1]])])
+                if edge < live {
+                    row = edge
+                } else {
+                    let after = edge ^ int.widen(DFA_MATCH)
+                    if after >= live || after == 0 {
+                        break
+                    }
                     has_match = true
                     matched_pos = pos
-                    state = edge ^ DFA_MATCH
-                } else {
-                    break
+                    row = after
                 }
                 pos -= 1
             }
             scanned += begin - pos
         } else {
-            while pos < limit && limit - pos >= 4 {
-                let c0: u64 = int.widen(classes[data[pos]])
-                let e0 = work[int.wrapping_add(row_base, int.widen(state) + c0)]
-                if int.wrapping_sub(e0, 1) >= DFA_SPECIAL - 1 {
+            let mut terminal = false
+            while row < live && list.len(ahead) - pos >= 4 {
+                let quad = list.slice(ahead, pos, pos + 4)
+                let e0: u64 = int.widen(table[row + int.widen(classes[quad[0]])])
+                if e0 >= live {
                     break
                 }
-                let c1: u64 = int.widen(classes[data[pos + 1]])
-                let e1 = work[int.wrapping_add(row_base, int.widen(e0) + c1)]
-                if int.wrapping_sub(e1, 1) >= DFA_SPECIAL - 1 {
-                    state = e0
+                let e1: u64 = int.widen(table[e0 + int.widen(classes[quad[1]])])
+                if e1 >= live {
+                    row = e0
                     pos += 1
                     break
                 }
-                let c2: u64 = int.widen(classes[data[pos + 2]])
-                let e2 = work[int.wrapping_add(row_base, int.widen(e1) + c2)]
-                if int.wrapping_sub(e2, 1) >= DFA_SPECIAL - 1 {
-                    state = e1
+                let e2: u64 = int.widen(table[e1 + int.widen(classes[quad[2]])])
+                if e2 >= live {
+                    row = e1
                     pos += 2
                     break
                 }
-                let c3: u64 = int.widen(classes[data[pos + 3]])
-                let e3 = work[int.wrapping_add(row_base, int.widen(e2) + c3)]
-                if int.wrapping_sub(e3, 1) >= DFA_SPECIAL - 1 {
-                    state = e2
-                    pos += 3
-                    break
-                }
-                state = e3
+                before = e2
+                row = int.widen(table[e2 + int.widen(classes[quad[3]])])
                 pos += 4
             }
-            let mut terminal = false
-            while pos < limit {
-                let col: u64 = int.widen(classes[data[pos]])
-                let edge = work[int.wrapping_add(row_base, int.widen(state) + col)]
-                if int.wrapping_sub(edge, 1) < DFA_SPECIAL - 1 {
-                    state = edge
-                } else if int.wrapping_sub(edge, DFA_MATCH + 1) < DFA_SPECIAL - 1 {
+            if row >= live {
+                row = before
+                pos -= 1
+            }
+            while row < live && pos < list.len(ahead) {
+                let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos]])])
+                if edge < live {
+                    row = edge
+                } else {
+                    let after = edge ^ int.widen(DFA_MATCH)
+                    if after >= live || after == 0 {
+                        terminal = after == 0
+                        break
+                    }
                     has_match = true
                     matched_pos = pos
-                    state = edge ^ DFA_MATCH
-                } else {
-                    terminal = edge == DFA_MATCH
-                    break
+                    row = after
                 }
                 pos += 1
             }
@@ -1782,6 +1806,7 @@ fn dfa_search(
                 break
             }
         }
+        state = int.narrow(row)
         let ch: u64 = if reverse {
             if pos == 0 {
                 DFA_INPUT_END
@@ -1798,7 +1823,7 @@ fn dfa_search(
         } else {
             int.widen(classes[ch])
         }
-        let mut edge = work[int.wrapping_add(row_base, int.widen(state) + col)]
+        let mut edge = work[d.rows + int.widen(state) + col]
         if edge == DFA_UNKNOWN {
             dfa_bytes(mut work, d, scanned)
             scanned = 0
@@ -1834,7 +1859,7 @@ fn dfa_search(
         if (edge & (DFA_MATCH | DFA_SPECIAL)) == DFA_SPECIAL {
             if let Some(
                 next_pos,
-            ) = dfa_accel_pos(work, data, row_base, d.columns, state, pos, limit, reverse) {
+            ) = dfa_accel_pos(work, data, d.rows, d.columns, state, pos, limit, reverse) {
                 scanned += if reverse {
                     pos - next_pos
                 } else {

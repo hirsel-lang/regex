@@ -863,15 +863,15 @@ fn oracle_default(pattern: String, expected: u64) -> bool {
 }
 
 fn regex_exact_layout() -> bool {
-    // W(S) = 2S(C+20) + 32 + 3(Nf+Nr) + 13Nf + 8G(Nf+1) words of four bytes,
+    // W(S) = 2S(C+20) + 32 + C + 3(Nf+Nr) + 13Nf + 8G(Nf+1) words of four bytes,
     // where C = class_count + 2 (byte classes + EOI + accel).
-    oracle_minimum("a", 4216)
-        && oracle_minimum("a{2}", 4328)
-        && oracle_minimum("a{10}", 5192)
-        && oracle_minimum("ab|cd", 4816)
-        && oracle_minimum("(a)(b)", 5608)
-        && oracle_default("a", 21496)
-        && oracle_default("a{2000}", 262016)
+    oracle_minimum("a", 4248)
+        && oracle_minimum("a{2}", 4352)
+        && oracle_minimum("a{10}", 5216)
+        && oracle_minimum("ab|cd", 4856)
+        && oracle_minimum("(a)(b)", 5640)
+        && oracle_default("a", 21528)
+        && oracle_default("a{2000}", 262040)
 }
 
 fn caught_capacity[R](r: Result[Result[R, Causes], Capacity]) -> Option[Capacity] {
@@ -915,10 +915,11 @@ fn denied_cache(re: Regex, budget: u64) -> bool {
 // allocation, and the nested bound checks that the available bytes survived.
 fn regex_cache_refusal() -> bool {
     let re = result.unwrap(new("a"))
-    // At C=7 (5 classes + EOI + accel) the DFA pair uses 54S words and the fixed portion is 190 words.
-    // A state id is S*C and stays below bit 30: S=floor((2^30-1)/7)=153391689.
-    // W=8283151396.
-    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 33132605584
+    // At C=7 (5 classes + EOI + accel) the DFA pair uses 54S words and the fixed portion is 197 words.
+    // The end of the last row, (S+1)*C, stays below bit 30:
+    // S=floor((2^30-1)/7)-1=153391688.
+    // W=8283151349.
+    cache_bytes_with_budget(re, 0xFFFFFFFFFFFFFFFF) == 33132605400
         && denied_cache(re, 0)
         && denied_cache(re, 16384)
         && denied_cache(re, 0xFFFFFFFFFFFFFFFF)
