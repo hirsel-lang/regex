@@ -148,8 +148,16 @@ fn run_search(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut le
                     let Some(end) = s.last else {
                         return false
                     }
-                    if re.anchored_start {
-                        if enter_groups(re, mut c, mut s, Match(start: 0, end)) {
+                    let known = if re.anchored_start {
+                        Some(0u64)
+                    } else {
+                        match re.match_width {
+                            Some(size) => Some(end - size),
+                            None => None,
+                        }
+                    }
+                    if let Some(start) = known {
+                        if enter_groups(re, mut c, mut s, Match(start, end)) {
                             return false
                         }
                     } else {

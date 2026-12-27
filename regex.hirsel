@@ -22,6 +22,8 @@ pub opaque type Regex: shareable + cross {
     charge: u64,
     group_count: u64,
     capture_offsets: Option[CaptureOffsets],
+    // The number of bytes in every match, if that is one number.
+    match_width: Option[u64],
     class_count: u64,
     start: u64,
     anchored: u64,
@@ -524,6 +526,13 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
     let fwd = forward_run(re, mut c, data, at)
     match fwd.half {
         Found(end) => {
+            if let Some(size) = re.match_width {
+                let span = Match(start: end - size, end)
+                if vm_groups > 1 {
+                    return Some(fill_groups(re, mut c, data, span, vm_groups))
+                }
+                return Some(span)
+            }
             if vm_groups > 1 && groups_at(re, mut c, data, fwd.hit_at, end, vm_groups, false) {
                 return Some(Match(start: fwd.hit_at, end))
             }

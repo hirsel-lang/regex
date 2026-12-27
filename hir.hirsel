@@ -759,6 +759,61 @@ fn fixed_capture_offsets(h: Hir, highest_group: u64) -> Option[CaptureOffsets] {
     }
 }
 
+fn atom_width(h: Hir, id: u64) -> Option[u64] {
+    let n = read(h.nodes, id)
+    if n.kind == Literal {
+        return Some(unit_width(n.a))
+    }
+    if n.kind == CharSet {
+        if n.a == n.b {
+            return None
+        }
+        // The ranges ascend, and so do the widths of what they hold.
+        let least = unit_width(int.widen(h.ranges[2 * n.a]))
+        let most = unit_width(int.widen(h.ranges[2 * n.b - 1]))
+        return if least == most {
+            Some(least)
+        } else {
+            None
+        }
+    }
+    if n.kind == Repeat {
+        if n.a != n.b {
+            return None
+        }
+        // The program holds a state for each of these bytes, so the product fits.
+        return Some(atom_width(h, n.first)? * n.a)
+    }
+    if n.kind == Capture || n.kind == Scoped {
+        return match_width(h, id)
+    }
+    Some(0)
+}
+
+// The number of bytes in every match of the root or group at id, if that is one number.
+// None is always safe; it only forgoes finding the start of a match from its end.
+cold fn match_width(h: Hir, id: u64) -> Option[u64] {
+    let mut common: Option[u64] = None
+    let mut arm = id
+    loop {
+        let branch = read(h.nodes, arm)
+        let mut width: u64 = 0
+        let mut at = branch.first
+        while at != 0 {
+            width += atom_width(h, at)?
+            at = read(h.nodes, at).successor
+        }
+        if common != None && common != Some(width) {
+            return None
+        }
+        common = Some(width)
+        if branch.more == 0 {
+            return common
+        }
+        arm = branch.more
+    }
+}
+
 // Whether an atom can match one or more bytes. An empty class never matches; it counts
 // as consuming, which only ever denies the anchoring below.
 fn consumes(h: Hir, id: u64) -> bool {

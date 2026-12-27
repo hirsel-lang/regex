@@ -46,6 +46,7 @@ fn strip_prefilter(re: Regex) -> Regex {
         charge: re.charge,
         group_count: re.group_count,
         capture_offsets: None,
+        match_width: None,
         class_count: re.class_count,
         start: re.start,
         anchored: re.anchored,

@@ -743,6 +743,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         }
     let nr = REVERSE_BASE + r.states
     let offsets = fixed_capture_offsets(hir, f.pgroup)
+    let width = match_width(hir, 0)
     let mut candidates = Needles(
         values: [Needle(items: [0; 8], width: 0, exact: false); 250],
         linear: [0; 100],
@@ -887,6 +888,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         route_rows: take route_rows,
         group_count: f.pgroup + 1,
         capture_offsets: offsets,
+        match_width: width,
         class_count: classes,
         start,
         anchored,
