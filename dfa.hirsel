@@ -75,6 +75,9 @@ const ACCEL_ASCII_2: u32 = 7
 
 const ACCEL_ASCII_3: u32 = 8
 
+// The byte_weight of one of the most frequent letters.
+const COMMON_STOPS: u64 = 200
+
 // The Cache header. Each direction has eight words at 0 (forward) and 8 (reverse):
 // states in the table, key arena units in use, clears in the thrashing window (at most
 // 3), states built and input bytes seen since the last clear, searches still to skip,
@@ -1017,6 +1020,7 @@ fn dfa_compute_accel(
     let behind = work[key + 1] & DFA_CONTEXT
     let packed = (work[key + 1] & DFA_PACKED) != 0
     let row = dfa_row(d, state)
+    let mut weight: u64 = 0
     let mut ascii_count: u64 = 0
     let mut ab0: u8 = 0
     let mut ab1: u8 = 0
@@ -1053,6 +1057,7 @@ fn dfa_compute_accel(
             }
             let mut k = b
             while k < hi {
+                weight += byte_weight(int.narrow(k))
                 if ascii_count == 0 {
                     ab0 = int.narrow(k)
                 } else if ascii_count == 1 {
@@ -1065,6 +1070,11 @@ fn dfa_compute_accel(
             }
         }
         b = hi
+    }
+    // A stop that turns up every few bytes costs more to search for than to step over.
+    if weight >= COMMON_STOPS {
+        work[row + d.columns - 1] = ACCEL_NONE
+        return ACCEL_NONE
     }
     let mut full_ok = !d.wide_word
     let mut full_count = ascii_count
