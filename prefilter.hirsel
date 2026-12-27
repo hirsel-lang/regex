@@ -85,13 +85,6 @@ pkg fn needle_width(needle: Needle) -> u64 {
     int.widen(needle.width)
 }
 
-fn truncate_needle(mut needle: Needle, width: u64) {
-    if needle_width(needle) > width {
-        needle.width = int.narrow(width)
-        needle.exact = false
-    }
-}
-
 pkg fn append_scalar(mut needle: Needle, ch: u64) {
     if !needle.exact {
         return
@@ -275,40 +268,56 @@ fn extract_prefixes(h: Hir, mut needles: Needles) {
     }
 }
 
-fn same_head(a: Needle, b: Needle, width: u64) -> bool {
-    for i in 0u64 .. width {
-        if a.items[i] != b.items[i] {
-            return false
-        }
+fn prefix_bits(x: Needle) -> u64 {
+    let word: u64 = inline.word_le(x.items, 0)
+    if x.width == 0 {
+        0
+    } else {
+        word << (64 - 8 * needle_width(x))
     }
-    true
 }
 
 fn dedup_needles(mut needles: Needles) {
-    let mut keep: u64 = 0
+    if needles.end <= 1 {
+        return
+    }
+    // One-based indices into the retained prefixes fit in a byte (MAX_LITERALS).
+    let mut seen: Inline[u8, 512] = [0; 512]
+    let mut keep = 0u64
     for i in 0u64 .. needles.end {
         let x = needles.values[i]
-        let mut j: u64 = 0
-        while j < keep {
-            let y = needles.values[j]
-            if x.width == y.width && same_head(x, y, needle_width(x)) {
+        let bits = prefix_bits(x)
+        let mut slot = int.wrapping_mul(bits ^ needle_width(x), 0x9E3779B97F4A7C15) >> 55
+        loop {
+            let mark: u64 = int.widen(seen[slot])
+            if mark == 0 {
+                needles.values[keep] = x
+                keep += 1
+                seen[slot] = int.narrow(keep)
                 break
             }
-            j += 1
-        }
-        if j == keep {
-            needles.values[keep] = x
-            keep += 1
+            let y = needles.values[mark - 1]
+            if x.width == y.width && bits == prefix_bits(y) {
+                break
+            }
+            slot = (slot + 1) & 511
         }
     }
     needles.end = keep
 }
 
 fn trim_needles(mut needles: Needles, width: u64) {
+    let mut changed = false
     for i in 0u64 .. needles.end {
-        truncate_needle(mut needles.values[i], width)
+        if needle_width(needles.values[i]) > width {
+            needles.values[i].width = int.narrow(width)
+            needles.values[i].exact = false
+            changed = true
+        }
     }
-    dedup_needles(mut needles)
+    if changed {
+        dedup_needles(mut needles)
+    }
 }
 
 fn common_literal_prefix(needles: Needles) -> u64 {

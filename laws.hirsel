@@ -2917,3 +2917,33 @@ fn lazy_stage_replace_parity() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn trimming_prefixes_retains_the_first_representative() -> Result[(), String] {
+    let mut candidates = Needles(
+        values: [Needle(items: [0; 8], width: 8, exact: true); 250],
+        linear: [0; 100],
+        end: 250,
+        full: false,
+        has_assertion: false,
+    )
+    for i in 0u64 .. 250 {
+        candidates.values[i].items[0] = int.narrow(i % 25)
+        candidates.values[i].items[7] = int.narrow(i / 25)
+    }
+    dedup_needles(mut candidates)
+    assert(candidates.end == 250)
+    candidates.values[0].width = 1
+    trim_needles(mut candidates, 2)
+    assert(candidates.end == 26)
+    assert(candidates.values[0].width == 1 && candidates.values[0].exact)
+    assert(candidates.values[25].items[0] == 0 && candidates.values[25].width == 2)
+    trim_needles(mut candidates, 1)
+    assert(candidates.end == 25)
+    for i in 0u64 .. candidates.end {
+        assert(int.widen(candidates.values[i].items[0]) == i)
+        assert(candidates.values[i].items[7] == 0)
+        assert(candidates.values[i].exact == (i == 0))
+    }
+    Ok(())
+}
