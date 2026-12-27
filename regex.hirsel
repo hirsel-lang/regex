@@ -582,8 +582,12 @@ pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
     if !re.pref_plan.complete {
         return search(re, mut c, data, at, 1)
     }
-    if re.pref_plan.literals == 1
-        && (re.pref_plan.kind == Memmem || re.pref_plan.kind == ExactSet) {
+    if re.pref_plan.literals == 1 && re.pref_plan.kind == Memmem {
+        let width = re.pref_plan.width
+        let start = list.find_bytes(data, at, re.prefilter)?
+        return Some(Match(start, end: start + width))
+    }
+    if re.pref_plan.literals == 1 && re.pref_plan.kind == ExactSet {
         let width = re.pref_plan.width
         let start = list.find_bytes(data, at, list.slice(re.prefilter, 0, width))?
         return Some(Match(start, end: start + width))
