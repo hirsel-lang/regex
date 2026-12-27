@@ -5,6 +5,7 @@ type PrefilterKind: key =
     NoPrefilter
     | Memchr
     | Memmem
+    | LiteralRun(ByteRun)
     | Teddy
     | ExactSet
     | Alternatives(u64)
@@ -1158,6 +1159,82 @@ fn exact_set(needles: Needles) -> bool {
         }
     }
     true
+}
+
+type ByteRun: key {
+    lo: u8,
+    hi: u8,
+    least: u64,
+    most: u64
+}
+
+// A linear prefix may stop at an assertion or be truncated. Only literal
+// nodes covering the entire sequence give a complete match on their own.
+cold fn finish_literal(h: Hir, mut p: Prefilter) {
+    let root = read(h.nodes, 0)
+    if root.more != 0 || p.kind != Memmem {
+        return
+    }
+    let mut at = root.first
+    let mut width = 0u64
+    while at != 0 {
+        let n = read(h.nodes, at)
+        if n.kind != Literal {
+            break
+        }
+        width += unit_width(n.a)
+        at = n.successor
+    }
+    if width != p.width {
+        return
+    }
+    if at == 0 {
+        p.scan_exact = true
+        return
+    }
+    let rep = read(h.nodes, at)
+    if rep.kind != Repeat || rep.successor != 0 || rep.b > 255 || rep.more & REPEAT_LAZY != 0 {
+        return
+    }
+    let item = read(h.nodes, rep.first)
+    if item.kind != CharSet || item.b != item.a + 1 {
+        return
+    }
+    let lo = h.ranges[2 * item.a]
+    let hi = h.ranges[2 * item.a + 1]
+    if hi < 128 {
+        let run = ByteRun(lo: int.narrow(lo), hi: int.narrow(hi), least: rep.a, most: rep.b)
+        p.kind = LiteralRun(run)
+    }
+}
+
+fn literal_run(data: Bytes, table: Bytes, p: Prefilter, r: ByteRun, at: u64) -> Option[Match] {
+    let mut from = at
+    let width = list.len(data)
+    while width - from >= p.width {
+        let start = if width - from <= 32 {
+            let pos = list.find_byte(data, from, width - p.width + 1, table[0])?
+            if !list.starts_with_at(data, pos, table) {
+                from = pos + 1
+                continue
+            }
+            pos
+        } else {
+            list.find_bytes(data, from, table)?
+        }
+        let begin = start + p.width
+        let mut end = begin
+        let limit = begin + order.min(width - begin, r.most)
+        while end < limit && r.lo <= data[end] && data[end] <= r.hi {
+            end += 1
+        }
+        if end - begin >= r.least {
+            return Some(Match(start, end))
+        }
+        // Any later hit whose tail begins inside this run ends where it ends, so it is shorter still.
+        from = end + 1 - p.width
+    }
+    None
 }
 
 cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {

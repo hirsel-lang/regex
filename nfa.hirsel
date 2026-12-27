@@ -754,6 +754,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     } else {
         choose_prefilter(hir, mut candidates)
     }
+    finish_literal(hir, mut plan)
     let mut ns = NameLayout(total_count: 0, length: 0)
     names_size(hir, 0, mut ns)
     let extra = if !longest && plan.kind == Teddy && read(hir.nodes, 0).more != 0 {

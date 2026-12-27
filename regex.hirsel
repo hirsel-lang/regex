@@ -417,6 +417,17 @@ fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Op
 }
 
 fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
+    if re.pref_plan.kind == Memmem {
+        let width = re.pref_plan.width
+        if list.len(data) - at < width {
+            return None
+        }
+        let start = list.find_bytes(data, at, re.prefilter)?
+        return Some(Match(start, end: start + width))
+    }
+    if let LiteralRun(run) = re.pref_plan.kind {
+        return literal_run(data, re.prefilter, re.pref_plan, run, at)
+    }
     if let Alternatives(base) = re.pref_plan.kind {
         return alternatives_at(data, re.prefilter, re.pref_plan, base, at)
     }
@@ -429,8 +440,10 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
     Some(Match(start, end: start + re.pref_plan.width))
 }
 
-fn direct(kind: PrefilterKind) -> bool {
-    match kind {
+fn direct(plan: Prefilter) -> bool {
+    match plan.kind {
+        Memmem => plan.scan_exact,
+        LiteralRun(_) => true,
         ExactSet | Delimited(_) | Alternatives(_) => true,
         _ => false,
     }
@@ -443,7 +456,7 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
     } else {
         groups_wanted
     }
-    if direct(re.pref_plan.kind) {
+    if direct(re.pref_plan) {
         let Some(span) = direct_match(re, data, at) else {
             return None
         }
@@ -590,6 +603,9 @@ pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool {
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
     check_cache(re, mut c)
     check_start(string.as_bytes(s), at)
+    if direct(re.pref_plan) {
+        return direct_match(re, string.as_bytes(s), at)
+    }
     search(re, mut c, string.as_bytes(s), at, 1)
 }
 
@@ -704,7 +720,7 @@ pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: G
 }
 
 fn search_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u64] {
-    if direct(re.pref_plan.kind) {
+    if direct(re.pref_plan) {
         let Some(span) = direct_match(re, data, at) else {
             return None
         }
@@ -746,7 +762,7 @@ fn search_with_layouts(
     } else {
         groups_wanted
     }
-    if direct(re.pref_plan.kind) {
+    if direct(re.pref_plan) {
         let Some(span) = direct_match(re, data, at) else {
             return None
         }
@@ -1044,7 +1060,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     let width = list.len(data)
     let mut allowance = EXCESS_PER_BYTE * width
     let _ = take_excess(mut c.work)
-    if scans_reverse(re.pref_plan.kind) || direct(re.pref_plan.kind) {
+    if scans_reverse(re.pref_plan.kind) || direct(re.pref_plan) {
         let mut at: u64 = 0
         let mut matches_found: u64 = 0
         while let Some(end) = search_end(re, mut c, data, at) {

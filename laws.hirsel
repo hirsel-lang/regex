@@ -1610,7 +1610,7 @@ fn exact_set_rejects_partial_prefixes() -> Result[(), ()] {
         "abc{1,2}|def",
     ] {
         let re = result.unwrap(new(pattern))
-        if direct(re.pref_plan.kind) {
+        if direct(re.pref_plan) {
             return Error(())
         }
     }
@@ -1627,7 +1627,7 @@ fn delimited_unicode_and_unclosed() -> Result[(), ()] {
     let mut out = string.with_capacity(64)
     replace_into(re, mut c, "yxéxyxyx", "#", mut out)
     holds(
-        direct(re.pref_plan.kind)
+        direct(re.pref_plan)
             && out == "###x"
             && count(re, mut c, "x😺yxxy") == 2
             && replace(re, mut c, "xéyxx", "($0)") == "(xéy)xx"
@@ -1642,7 +1642,7 @@ fn delimited_nonempty_and_fallback() -> Result[(), ()] {
     for pattern in ["Q[^Q]+Q", "Q[^Q][^Q]*Q"] {
         let re = result.unwrap(new(pattern))
         let mut c = cache(re)
-        if !direct(re.pref_plan.kind)
+        if !direct(re.pref_plan)
             || replace(re, mut c, "QQéQQaQQ", "-") != "Q--Q"
             || find(re, mut c, "QQQ", 0) != None {
             return Error(())
@@ -1661,7 +1661,7 @@ fn delimited_nonempty_and_fallback() -> Result[(), ()] {
         "x[^é]*é",
     ] {
         let re = result.unwrap(new(pattern))
-        if direct(re.pref_plan.kind) {
+        if direct(re.pref_plan) {
             return Error(())
         }
     }
@@ -1755,7 +1755,7 @@ fn delimited_simd_boundaries() -> Result[(), ()] {
             at = m.end
         }
         string.push(mut iter_replaced, string.slice(text, at, string.byte_len(text)))
-        if !direct(re.pref_plan.kind)
+        if !direct(re.pref_plan)
             || count(re, mut c, text) != iter_count
             || replace(re, mut c, text, "!") != iter_replaced
             || dfa_misses(c) != 0 {
@@ -2966,5 +2966,37 @@ fn literal_arms_preserve_priority_and_confirm_every_bucket() -> Result[(), Strin
         ?=> |_| "compile"
     let mut p = cache(partial)
     assert(find(partial, mut p, "abcdy-icdef", 0) == Some(Match(start: 6, end: 11)))
+    Ok(())
+}
+
+@test
+fn full_literal_and_bounded_tail() -> Result[(), String] {
+    let cases: List[
+        (String, String, Option[Match]),
+    ] = [
+        ("aba[0-9]{2,3}", "ababa1234", Some(Match(start: 2, end: 8))),
+        ("aba[0-9]{2,3}?", "ababa1234", Some(Match(start: 2, end: 7))),
+        ("aa[a-c]{3}", "aaaaxaabbaabbbb", Some(Match(start: 5, end: 10))),
+        ("ab[ab]{3}", "abaxababxabbabb", Some(Match(start: 9, end: 14))),
+        ("longliteral$", "longliteral!", None),
+        ("longliteral[0-9]{2,3}", "longliteral2", None),
+        ("longliteral", "ñlongliteral", Some(Match(start: 2, end: 13))),
+        ("longliteral[0-9]{0,3}", "longliteral", Some(Match(start: 0, end: 11))),
+    ]
+    for (pat, text, span) in cases {
+        let re = new(pat) ?=> |_| "compile"
+        let mut c = cache(re)
+        assert(find(re, mut c, text, 0) == span)
+        assert(is_match(re, mut c, text, 0) == (span != None))
+    }
+    let mut pattern = string.new()
+    string.push_repeat(mut pattern, "a", 100)
+    let mut prefix = clone(pattern)
+    string.push(mut pattern, "b")
+    let re = new(pattern) ?=> |_| "compile"
+    let mut c = cache(re)
+    assert(find(re, mut c, prefix, 0) == None)
+    string.push(mut prefix, "b")
+    assert(find(re, mut c, prefix, 0) == Some(Match(start: 0, end: 101)))
     Ok(())
 }
