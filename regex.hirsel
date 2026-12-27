@@ -9,6 +9,8 @@ pub opaque type Regex: shareable + cross {
     reverse: List[NfaState],
     edges: List[NfaEdge],
     class_map: Bytes,
+    // The start context that each byte beside a search gives, or empty without assertions.
+    beside: Bytes,
     names: List[u32],
     name_text: Bytes,
     prefilter: Bytes,
@@ -389,7 +391,7 @@ fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Op
             ordinary_entry: false,
             skip_enabled: false,
         )
-        match dfa_search(re, re.reverse, mut c.work, r, q, data).half {
+        match dfa_search(re, re.reverse, mut c.work, r, q, data, unscanned(needle)).half {
             Found(start) => {
                 if re.pref_plan.kind == ReverseSuffix {
                     return Ok(Some(Match(start, end: needle + re.pref_plan.width)))
@@ -401,7 +403,15 @@ fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Op
                     ordinary_entry: false,
                     skip_enabled: false,
                 )
-                let observed = dfa_search(re, re.forward, mut c.work, f, confirm, data)
+                let observed = dfa_search(
+                    re,
+                    re.forward,
+                    mut c.work,
+                    f,
+                    confirm,
+                    data,
+                    unscanned(start),
+                )
                 match observed.half {
                     Found(end_at) => return Ok(Some(Match(start, end: end_at))),
                     Retry => return Error(()),
@@ -735,120 +745,6 @@ fn search_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u64] {
     }
 }
 
-fn search_with_layouts(
-    re: Regex,
-    mut c: Cache,
-    f: DfaLayout,
-    r: DfaLayout,
-    data: Bytes,
-    at: u64,
-    width: u64,
-    groups_wanted: u64,
-) -> Option[Match] {
-    let vm_groups: u64 = if re.capture_offsets != None {
-        1
-    } else {
-        groups_wanted
-    }
-    if re.pref_plan.complete {
-        let Some(span) = direct_match(re, data, at) else {
-            return None
-        }
-        if vm_groups > 1 {
-            return Some(fill_groups(re, mut c, data, span, vm_groups, false))
-        }
-        return Some(span)
-    }
-    if re.anchored_start {
-        if at != 0 {
-            return None
-        }
-        let q = DfaQuery(
-            begin: 0,
-            limit: width,
-            entry: re.start,
-            ordinary_entry: true,
-            skip_enabled: true,
-        )
-        return match dfa_search(re, re.forward, mut c.work, f, q, data).half {
-            Found(end) => {
-                let span = Match(start: 0, end)
-                if vm_groups > 1 {
-                    return Some(fill_groups(re, mut c, data, span, vm_groups, false))
-                }
-                Some(span)
-            },
-            Missing => None,
-            Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
-        }
-    }
-    if scans_reverse(re.pref_plan.kind) {
-        match reverse_prefilter(re, mut c, data, at) {
-            Ok(None) => return None,
-            Ok(Some(span)) => {
-                if vm_groups > 1 {
-                    return Some(fill_groups(re, mut c, data, span, vm_groups, false))
-                }
-                return Some(span)
-            },
-            Error(()) => {},
-        }
-    }
-    let fq = DfaQuery(
-        begin: at,
-        limit: width,
-        entry: re.start,
-        ordinary_entry: true,
-        skip_enabled: true,
-    )
-    let fwd = dfa_search(re, re.forward, mut c.work, f, fq, data)
-    match fwd.half {
-        Found(end) => {
-            let tries = vm_groups > 1 && c.pass_wait == 0
-            if tries
-                && pike_onepass(
-                    re,
-                    mut c.work,
-                    c.slices.saved,
-                    2 * vm_groups,
-                    data,
-                    fwd.hit_at,
-                    end,
-                ) {
-                c.pass_miss = 0
-                return Some(Match(start: fwd.hit_at, end))
-            }
-            let rq = DfaQuery(
-                begin: end,
-                limit: fwd.hit_at,
-                entry: re.reverse_start,
-                ordinary_entry: true,
-                skip_enabled: false,
-            )
-            match dfa_search(re, re.reverse, mut c.work, r, rq, data).half {
-                Found(start) => {
-                    let span = Match(start, end)
-                    if vm_groups > 1 {
-                        return Some(fill_groups(
-                            re,
-                            mut c,
-                            data,
-                            span,
-                            vm_groups,
-                            tries && start == fwd.hit_at,
-                        ))
-                    }
-                    Some(span)
-                },
-                Missing => None,
-                Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
-            }
-        },
-        Missing => None,
-        Retry => pike_search(re, mut c, data, at, width, re.start, vm_groups),
-    }
-}
-
 fn next_search_layouts(
     re: Regex,
     mut c: Cache,
@@ -866,7 +762,7 @@ fn next_search_layouts(
         return walk_search(re, mut c, data, width, mut k, groups_wanted)
     }
     let _ = take_excess(mut c.work)
-    let mut found = search_with_layouts(re, mut c, f, r, data, k.at, width, groups_wanted)
+    let mut found = search(re, mut c, data, k.at, groups_wanted)
     if k.after_match {
         if let Some(m) = found {
             if m.start == k.at && m.end == k.at {
@@ -874,16 +770,7 @@ fn next_search_layouts(
                     found = None
                 } else {
                     let boundary_at = next_boundary(data, k.at)
-                    found = search_with_layouts(
-                        re,
-                        mut c,
-                        f,
-                        r,
-                        data,
-                        boundary_at,
-                        width,
-                        groups_wanted,
-                    )
+                    found = search(re, mut c, data, boundary_at, groups_wanted)
                 }
             }
         }
@@ -959,31 +846,6 @@ fn walk_count(re: Regex, mut c: Cache, data: Bytes, at: u64, after_match: bool) 
     n
 }
 
-fn search_end_with_layout(
-    re: Regex,
-    mut c: Cache,
-    d: DfaLayout,
-    data: Bytes,
-    at: u64,
-    width: u64,
-) -> Option[u64] {
-    let q = DfaQuery(
-        begin: at,
-        limit: width,
-        entry: re.start,
-        ordinary_entry: true,
-        skip_enabled: true,
-    )
-    match dfa_search(re, re.forward, mut c.work, d, q, data).half {
-        Found(end) => Some(end),
-        Missing => None,
-        Retry => match pike_search(re, mut c, data, at, width, re.start, 1) {
-            Some(span) => Some(span.end),
-            None => None,
-        },
-    }
-}
-
 pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     check_cache(re, mut c)
     let data = string.as_bytes(s)
@@ -1050,7 +912,7 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
                 }
             }
         }
-        let Some(end) = search_end_with_layout(re, mut c, d, data, at, width) else {
+        let Some(end) = search_end(re, mut c, data, at) else {
             break
         }
         if after_match && end == at {

@@ -89,9 +89,7 @@ const H_CLEARS: u64 = 2
 
 const H_BUILT: u64 = 3
 
-const H_SEEN_LO: u64 = 4
-
-const H_SEEN_HI: u64 = 5
+const H_SEEN: u64 = 4
 
 const H_COOLDOWN: u64 = 6
 
@@ -383,15 +381,18 @@ fn dfa_add(
 }
 
 fn dfa_seen_bytes(work: List[u32], d: DfaLayout) -> u64 {
-    let hi: u64 = int.widen(work[d.header + H_SEEN_HI])
-    let lo: u64 = int.widen(work[d.header + H_SEEN_LO])
-    (hi << 32) | lo
+    int.widen(work[d.header + H_SEEN])
 }
 
+// The count stops at the most a word holds. That is above ten times the states a table
+// can have, the most it is compared with.
 fn dfa_bytes(mut work: List[u32], d: DfaLayout, n: u64) {
     let total = int.saturating_add(dfa_seen_bytes(work, d), n)
-    work[d.header + H_SEEN_HI] = int.narrow(total >> 32)
-    work[d.header + H_SEEN_LO] = int.truncate(total)
+    work[d.header + H_SEEN] = if total > 0xFFFFFFFF {
+        0xFFFFFFFF
+    } else {
+        int.truncate(total)
+    }
 }
 
 // Forgets every state. clears is the new thrashing window.
@@ -400,8 +401,7 @@ fn dfa_empty(mut work: List[u32], d: DfaLayout, clears: u32) {
     work[d.header + H_ARENA] = 0
     work[d.header + H_CLEARS] = clears
     work[d.header + H_BUILT] = 0
-    work[d.header + H_SEEN_LO] = 0
-    work[d.header + H_SEEN_HI] = 0
+    work[d.header + H_SEEN] = 0
     for i in 0u64 .. 6 {
         work[d.starts + i] = 0
     }
@@ -568,6 +568,21 @@ fn dfa_start(
         work[d.starts + kind] = start
     }
     start
+}
+
+// The start state an earlier ordinary search stored for the byte beside pos, or zero.
+fn stored_start(re: Regex, work: List[u32], d: DfaLayout, data: Bytes, pos: u64) -> u32 {
+    if !d.has_look {
+        return work[d.starts]
+    }
+    let ch = byte_behind(data, pos, d.reverse)
+    if ch == DFA_INPUT_END {
+        return work[d.starts + int.widen(DFA_EDGE)]
+    }
+    if d.wide_word && ch >= 128 {
+        return 0
+    }
+    work[d.starts + int.widen(re.beside[ch])]
 }
 
 type DfaVisit: key {
@@ -1600,6 +1615,21 @@ type DfaRun: key {
     hit_at: u64,
 }
 
+const NO_MATCH: u64 = 0xFFFFFFFFFFFFFFFF
+
+// Where a scan over cached states stopped: its live state, or zero where it had no start
+// state, and the last match it saw. Unless it is done, dfa_search carries on from there.
+type Scan: key {
+    row: u64,
+    pos: u64,
+    matched: u64,
+    done: bool,
+}
+
+fn unscanned(pos: u64) -> Scan {
+    Scan(row: 0, pos, matched: NO_MATCH, done: false)
+}
+
 // Hands the search to the PikeVM.
 fn dfa_retry(mut work: List[u32], begin: u64, pos: u64) -> DfaRun {
     if pos > begin {
@@ -1618,6 +1648,7 @@ fn dfa_search(
     d: DfaLayout,
     query: DfaQuery,
     data: Bytes,
+    scan: Scan,
 ) -> DfaRun {
     let classes = list.slice(re.class_map, 0, 256)
     let width = list.len(data)
@@ -1632,7 +1663,7 @@ fn dfa_search(
             limit
         },
     )
-    let mut pos = query.begin
+    let mut pos = scan.pos
     let cooldown = work[d.header + H_COOLDOWN]
     if cooldown != 0 {
         work[d.header + H_COOLDOWN] = cooldown - 1
@@ -1641,10 +1672,7 @@ fn dfa_search(
     let skip_enabled = query.skip_enabled && d.start_bit != 0
     let mut last = ScalarContext(lo: 0, hi: 0, kind: 0)
     let mut clears: u64 = 0
-    let mut state: u32 = 0
-    if !d.has_look && query.ordinary_entry {
-        state = work[d.starts]
-    }
+    let mut state: u32 = int.narrow(scan.row)
     if state == 0 {
         state = dfa_start(
             mut work,
@@ -1660,11 +1688,14 @@ fn dfa_search(
     if state == DFA_UNKNOWN {
         return dfa_retry(mut work, query.begin, pos)
     }
-    let mut has_match = false
-    let mut matched_pos: u64 = 0
-    let mut hit_at = pos
+    let mut matched_pos = scan.matched
+    let mut hit_at = query.begin
     let mut at_start = skip_enabled && query.entry == re.start
-    let mut scanned: u64 = 0
+    let mut scanned = if reverse {
+        query.begin - pos
+    } else {
+        pos - query.begin
+    }
     loop {
         if at_start {
             match prefilter_at(data, re.prefilter, re.pref_plan, pos) {
@@ -1674,7 +1705,7 @@ fn dfa_search(
                     break
                 },
                 Some(hit) => {
-                    if !has_match {
+                    if matched_pos == NO_MATCH {
                         hit_at = hit
                     }
                     if hit != pos {
@@ -1705,40 +1736,11 @@ fn dfa_search(
         // else, and the byte at the limit, goes through the step below.
         // The view ends a class's width past the last row. So a word below live is a live
         // state, and its row and any class together are inside the view.
-        // The fourth step of a group is tested by the loop, and undone after it. The search
-        // is always in a live state here, so only that step can leave row outside.
         let begin = pos
         let table = list.slice(work, d.rows, d.rows + d.reach)
         let live = list.len(table) - CLASS_ROOM
         let mut row: u64 = int.widen(state)
-        let mut before = row
         if reverse {
-            while row < live && pos - limit >= 4 {
-                let quad = list.slice(ahead, pos - 4, pos)
-                let e0: u64 = int.widen(table[row + int.widen(classes[quad[3]])])
-                if e0 >= live {
-                    break
-                }
-                let e1: u64 = int.widen(table[e0 + int.widen(classes[quad[2]])])
-                if e1 >= live {
-                    row = e0
-                    pos -= 1
-                    break
-                }
-                let e2: u64 = int.widen(table[e1 + int.widen(classes[quad[1]])])
-                if e2 >= live {
-                    row = e1
-                    pos -= 2
-                    break
-                }
-                before = e2
-                row = int.widen(table[e2 + int.widen(classes[quad[0]])])
-                pos -= 4
-            }
-            if row >= live {
-                row = before
-                pos += 1
-            }
             while row < live && pos > limit {
                 let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos - 1]])])
                 if edge < live {
@@ -1748,7 +1750,6 @@ fn dfa_search(
                     if after >= live || after == 0 {
                         break
                     }
-                    has_match = true
                     matched_pos = pos
                     row = after
                 }
@@ -1757,32 +1758,6 @@ fn dfa_search(
             scanned += begin - pos
         } else {
             let mut terminal = false
-            while row < live && list.len(ahead) - pos >= 4 {
-                let quad = list.slice(ahead, pos, pos + 4)
-                let e0: u64 = int.widen(table[row + int.widen(classes[quad[0]])])
-                if e0 >= live {
-                    break
-                }
-                let e1: u64 = int.widen(table[e0 + int.widen(classes[quad[1]])])
-                if e1 >= live {
-                    row = e0
-                    pos += 1
-                    break
-                }
-                let e2: u64 = int.widen(table[e1 + int.widen(classes[quad[2]])])
-                if e2 >= live {
-                    row = e1
-                    pos += 2
-                    break
-                }
-                before = e2
-                row = int.widen(table[e2 + int.widen(classes[quad[3]])])
-                pos += 4
-            }
-            if row >= live {
-                row = before
-                pos -= 1
-            }
             while row < live && pos < list.len(ahead) {
                 let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos]])])
                 if edge < live {
@@ -1793,7 +1768,6 @@ fn dfa_search(
                         terminal = after == 0
                         break
                     }
-                    has_match = true
                     matched_pos = pos
                     row = after
                 }
@@ -1801,7 +1775,6 @@ fn dfa_search(
             }
             scanned += pos - begin
             if terminal {
-                has_match = true
                 matched_pos = pos
                 break
             }
@@ -1849,7 +1822,6 @@ fn dfa_search(
             return dfa_retry(mut work, query.begin, pos)
         }
         if (edge & DFA_MATCH) != 0 {
-            has_match = true
             matched_pos = pos
         }
         state = edge & DFA_TARGET
@@ -1878,20 +1850,14 @@ fn dfa_search(
         }
         scanned += 1
     }
-    if scanned != 0 {
-        let hi: u64 = int.widen(work[d.header + H_SEEN_HI])
-        let lo: u64 = int.widen(work[d.header + H_SEEN_LO])
-        let total = int.saturating_add((hi << 32) | lo, scanned)
-        work[d.header + H_SEEN_HI] = int.narrow(total >> 32)
-        work[d.header + H_SEEN_LO] = int.truncate(total)
-    }
+    dfa_bytes(mut work, d, scanned)
     if work[d.header + H_BACKOFF] != 0 {
         let built: u64 = int.widen(work[d.header + H_BUILT])
         if clears == 0 || dfa_seen_bytes(work, d) >= 4 * built {
             work[d.header + H_BACKOFF] = 0
         }
     }
-    let half = if has_match {
+    let half = if matched_pos != NO_MATCH {
         if !reverse && pos - matched_pos > FREE_EXCESS {
             add_excess(mut work, pos - matched_pos)
         }
@@ -1902,7 +1868,193 @@ fn dfa_search(
     DfaRun(half, stopped_at: pos, hit_at)
 }
 
+fn scan_ahead(
+    re: Regex,
+    mut work: List[u32],
+    d: DfaLayout,
+    data: Bytes,
+    begin: u64,
+    limit: u64,
+) -> Scan {
+    // A direction that is sitting out searches has no start states, and stops here.
+    let mut row: u64 = int.widen(stored_start(re, work, d, data, begin))
+    if row == 0 {
+        return unscanned(begin)
+    }
+    let classes = list.slice(re.class_map, 0, 256)
+    let ahead = list.slice(data, 0, limit)
+    let table = list.slice(work, d.rows, d.rows + d.reach)
+    let live = list.len(table) - CLASS_ROOM
+    let mut before = row
+    let mut pos = begin
+    let mut matched = NO_MATCH
+    while row < live && list.len(ahead) - pos >= 4 {
+        let quad = list.slice(ahead, pos, pos + 4)
+        let e0: u64 = int.widen(table[row + int.widen(classes[quad[0]])])
+        if e0 >= live {
+            break
+        }
+        let e1: u64 = int.widen(table[e0 + int.widen(classes[quad[1]])])
+        if e1 >= live {
+            row = e0
+            pos += 1
+            break
+        }
+        let e2: u64 = int.widen(table[e1 + int.widen(classes[quad[2]])])
+        if e2 >= live {
+            row = e1
+            pos += 2
+            break
+        }
+        before = e2
+        row = int.widen(table[e2 + int.widen(classes[quad[3]])])
+        pos += 4
+    }
+    if row >= live {
+        row = before
+        pos -= 1
+    }
+    while row < live && pos < list.len(ahead) {
+        let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos]])])
+        if edge < live {
+            row = edge
+        } else {
+            let after = edge ^ int.widen(DFA_MATCH)
+            if after >= live || after == 0 {
+                break
+            }
+            matched = pos
+            row = after
+        }
+        pos += 1
+    }
+    let ch = byte_behind(data, pos, true)
+    let col: u64 = if ch == DFA_INPUT_END {
+        d.columns - 2
+    } else {
+        int.widen(classes[ch])
+    }
+    let edge = work[d.rows + row + col]
+    if edge == DFA_UNKNOWN || edge == DFA_QUIT {
+        return Scan(row, pos, matched, done: false)
+    }
+    if pos != limit && edge & DFA_TARGET != DFA_DEAD {
+        return Scan(row, pos, matched, done: false)
+    }
+    if edge >= DFA_MATCH {
+        matched = pos
+    }
+    // Nothing reads the count before the first clear, which restarts it.
+    if work[d.header + H_CLEARS] != 0 {
+        dfa_bytes(mut work, d, pos - begin)
+    }
+    work[d.header + H_BACKOFF] = 0
+    if matched != NO_MATCH && pos - matched > FREE_EXCESS {
+        add_excess(mut work, pos - matched)
+    }
+    Scan(row, pos, matched, done: true)
+}
+
+fn scan_behind(
+    re: Regex,
+    mut work: List[u32],
+    d: DfaLayout,
+    data: Bytes,
+    begin: u64,
+    limit: u64,
+) -> Scan {
+    // A direction that is sitting out searches has no start states, and stops here.
+    let mut row: u64 = int.widen(stored_start(re, work, d, data, begin))
+    if row == 0 {
+        return unscanned(begin)
+    }
+    let classes = list.slice(re.class_map, 0, 256)
+    let ahead = list.slice(data, 0, begin)
+    let table = list.slice(work, d.rows, d.rows + d.reach)
+    let live = list.len(table) - CLASS_ROOM
+    let mut before = row
+    let mut pos = begin
+    let mut matched = NO_MATCH
+    while row < live && pos - limit >= 4 {
+        let quad = list.slice(ahead, pos - 4, pos)
+        let e0: u64 = int.widen(table[row + int.widen(classes[quad[3]])])
+        if e0 >= live {
+            break
+        }
+        let e1: u64 = int.widen(table[e0 + int.widen(classes[quad[2]])])
+        if e1 >= live {
+            row = e0
+            pos -= 1
+            break
+        }
+        let e2: u64 = int.widen(table[e1 + int.widen(classes[quad[1]])])
+        if e2 >= live {
+            row = e1
+            pos -= 2
+            break
+        }
+        before = e2
+        row = int.widen(table[e2 + int.widen(classes[quad[0]])])
+        pos -= 4
+    }
+    if row >= live {
+        row = before
+        pos += 1
+    }
+    while row < live && pos > limit {
+        let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos - 1]])])
+        if edge < live {
+            row = edge
+        } else {
+            let after = edge ^ int.widen(DFA_MATCH)
+            if after >= live || after == 0 {
+                break
+            }
+            matched = pos
+            row = after
+        }
+        pos -= 1
+    }
+    let ch = byte_behind(data, pos, false)
+    let col: u64 = if ch == DFA_INPUT_END {
+        d.columns - 2
+    } else {
+        int.widen(classes[ch])
+    }
+    let edge = work[d.rows + row + col]
+    if edge == DFA_UNKNOWN || edge == DFA_QUIT {
+        return Scan(row, pos, matched, done: false)
+    }
+    if pos != limit && edge & DFA_TARGET != DFA_DEAD {
+        return Scan(row, pos, matched, done: false)
+    }
+    if edge >= DFA_MATCH {
+        matched = pos
+    }
+    // Nothing reads the count before the first clear, which restarts it.
+    if work[d.header + H_CLEARS] != 0 {
+        dfa_bytes(mut work, d, begin - pos)
+    }
+    work[d.header + H_BACKOFF] = 0
+    Scan(row, pos, matched, done: true)
+}
+
+fn scan_half(scan: Scan) -> Half {
+    if scan.matched == NO_MATCH {
+        Missing
+    } else {
+        Found(scan.matched)
+    }
+}
+
 fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
+    let mut scan = unscanned(at)
+    if c.forward.start_bit == 0 {
+        scan = scan_ahead(re, mut c.work, c.forward, data, at, list.len(data))
+        if scan.done {
+            return DfaRun(half: scan_half(scan), stopped_at: scan.pos, hit_at: at)
+        }
+    }
     let q = DfaQuery(
         begin: at,
         limit: list.len(data),
@@ -1910,7 +2062,7 @@ fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
         ordinary_entry: true,
         skip_enabled: true,
     )
-    dfa_search(re, re.forward, mut c.work, c.forward, q, data)
+    dfa_search(re, re.forward, mut c.work, c.forward, q, data, scan)
 }
 
 fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
@@ -1918,6 +2070,10 @@ fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
 }
 
 fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
+    let scan = scan_behind(re, mut c.work, c.reverse, data, end, limit)
+    if scan.done {
+        return scan_half(scan)
+    }
     let q = DfaQuery(
         begin: end,
         limit,
@@ -1925,5 +2081,5 @@ fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> 
         ordinary_entry: true,
         skip_enabled: false,
     )
-    dfa_search(re, re.reverse, mut c.work, c.reverse, q, data).half
+    dfa_search(re, re.reverse, mut c.work, c.reverse, q, data, scan).half
 }

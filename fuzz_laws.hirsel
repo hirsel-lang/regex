@@ -35,6 +35,7 @@ fn strip_prefilter(re: Regex) -> Regex {
         reverse: clone(re.reverse),
         edges: clone(re.edges),
         class_map: clone(re.class_map),
+        beside: clone(re.beside),
         names: clone(re.names),
         name_text: clone(re.name_text),
         prefilter: list.new(),

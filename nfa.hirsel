@@ -847,12 +847,19 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         ..,
     ) = take a
     let NameTable(index: take name_index, text: take name_text, ..) = take metadata
+    let mut beside: Bytes = list.new()
+    if look_mask != 0 {
+        for ch in 0u64 .. 256 {
+            list.push(mut beside, int.narrow(dfa_beside(look_mask, ch)))
+        }
+    }
     Ok(Regex(
         owner: unique.new(),
         forward: take f_program,
         reverse: take r_program,
         edges: take transitions,
         class_map: take map,
+        beside: take beside,
         names: take name_index,
         name_text: take name_text,
         prefilter: take pref,
