@@ -46,7 +46,10 @@ pub opaque type Cache: send {
     walk_at: u64,
     walk_width: u64,
     doomed: u64,
-    marks: Inline[u32, 2]
+    marks: Inline[u32, 2],
+    // One-pass attempts to leave out, and how many the last failure asked for.
+    pass_wait: u8,
+    pass_miss: u8
 }
 
 pub opaque type Groups: send {
@@ -202,6 +205,8 @@ pub fn cache_with_budget(re: Regex, budget: u64) -> Cache {
         walk_width: 0,
         doomed: 0,
         marks: [0; 2],
+        pass_wait: 0,
+        pass_miss: 0,
     )
 }
 
@@ -449,6 +454,40 @@ fn direct(plan: Prefilter) -> bool {
     }
 }
 
+// Records the groups of the match at span. A pattern that needed the general engine tends
+// to need it again, so each failed attempt at one pass in a row leaves out twice as many of
+// the next ones. tried says that this search has already failed one from the match's start.
+fn fill_groups(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    span: Match,
+    groups: u64,
+    tried: bool,
+) -> Match {
+    if c.pass_wait != 0 {
+        c.pass_wait -= 1
+    } else {
+        if !tried
+            && pike_onepass(
+                re,
+                mut c.work,
+                c.slices.saved,
+                2 * groups,
+                data,
+                span.start,
+                span.end,
+            ) {
+            c.pass_miss = 0
+            return span
+        }
+        c.pass_miss = c.pass_miss % 64 * 2 + 1
+        c.pass_wait = c.pass_miss
+    }
+    let _ = pike_search(re, mut c, data, span.start, span.end, re.anchored, groups)
+    span
+}
+
 fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> Option[Match] {
     let width = list.len(data)
     let vm_groups: u64 = if re.capture_offsets != None {
@@ -461,18 +500,7 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
             return None
         }
         if vm_groups > 1 {
-            if pike_onepass(
-                re,
-                mut c.work,
-                c.slices.saved,
-                2 * vm_groups,
-                data,
-                span.start,
-                span.end,
-            ) {
-                return Some(span)
-            }
-            return pike_search(re, mut c, data, span.start, span.end, re.anchored, vm_groups)
+            return Some(fill_groups(re, mut c, data, span, vm_groups, false))
         }
         return Some(span)
     }
@@ -484,10 +512,7 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
             Found(end) => {
                 let span = Match(start: 0, end)
                 if vm_groups > 1 {
-                    if pike_onepass(re, mut c.work, c.slices.saved, 2 * vm_groups, data, 0, end) {
-                        return Some(span)
-                    }
-                    return pike_search(re, mut c, data, 0, end, re.anchored, vm_groups)
+                    return Some(fill_groups(re, mut c, data, span, vm_groups, false))
                 }
                 Some(span)
             },
@@ -500,26 +525,7 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
             Ok(None) => return None,
             Ok(Some(span)) => {
                 if vm_groups > 1 {
-                    if pike_onepass(
-                        re,
-                        mut c.work,
-                        c.slices.saved,
-                        2 * vm_groups,
-                        data,
-                        span.start,
-                        span.end,
-                    ) {
-                        return Some(span)
-                    }
-                    return pike_search(
-                        re,
-                        mut c,
-                        data,
-                        span.start,
-                        span.end,
-                        re.anchored,
-                        vm_groups,
-                    )
+                    return Some(fill_groups(re, mut c, data, span, vm_groups, false))
                 }
                 return Some(span)
             },
@@ -529,7 +535,8 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
     let fwd = forward_run(re, mut c, data, at)
     match fwd.half {
         Found(end) => {
-            if vm_groups > 1
+            let tries = vm_groups > 1 && c.pass_wait == 0
+            if tries
                 && pike_onepass(
                     re,
                     mut c.work,
@@ -539,24 +546,21 @@ fn search(re: Regex, mut c: Cache, data: Bytes, at: u64, groups_wanted: u64) -> 
                     fwd.hit_at,
                     end,
                 ) {
+                c.pass_miss = 0
                 return Some(Match(start: fwd.hit_at, end))
             }
             match reverse_start(re, mut c, data, end, fwd.hit_at) {
                 Found(start) => {
                     let span = Match(start, end)
                     if vm_groups > 1 {
-                        if pike_onepass(
+                        return Some(fill_groups(
                             re,
-                            mut c.work,
-                            c.slices.saved,
-                            2 * vm_groups,
+                            mut c,
                             data,
-                            start,
-                            end,
-                        ) {
-                            return Some(span)
-                        }
-                        return pike_search(re, mut c, data, start, end, re.anchored, vm_groups)
+                            span,
+                            vm_groups,
+                            tries && start == fwd.hit_at,
+                        ))
                     }
                     Some(span)
                 },
@@ -767,18 +771,7 @@ fn search_with_layouts(
             return None
         }
         if vm_groups > 1 {
-            if pike_onepass(
-                re,
-                mut c.work,
-                c.slices.saved,
-                2 * vm_groups,
-                data,
-                span.start,
-                span.end,
-            ) {
-                return Some(span)
-            }
-            return pike_search(re, mut c, data, span.start, span.end, re.anchored, vm_groups)
+            return Some(fill_groups(re, mut c, data, span, vm_groups, false))
         }
         return Some(span)
     }
@@ -797,10 +790,7 @@ fn search_with_layouts(
             Found(end) => {
                 let span = Match(start: 0, end)
                 if vm_groups > 1 {
-                    if pike_onepass(re, mut c.work, c.slices.saved, 2 * vm_groups, data, 0, end) {
-                        return Some(span)
-                    }
-                    return pike_search(re, mut c, data, 0, end, re.anchored, vm_groups)
+                    return Some(fill_groups(re, mut c, data, span, vm_groups, false))
                 }
                 Some(span)
             },
@@ -813,26 +803,7 @@ fn search_with_layouts(
             Ok(None) => return None,
             Ok(Some(span)) => {
                 if vm_groups > 1 {
-                    if pike_onepass(
-                        re,
-                        mut c.work,
-                        c.slices.saved,
-                        2 * vm_groups,
-                        data,
-                        span.start,
-                        span.end,
-                    ) {
-                        return Some(span)
-                    }
-                    return pike_search(
-                        re,
-                        mut c,
-                        data,
-                        span.start,
-                        span.end,
-                        re.anchored,
-                        vm_groups,
-                    )
+                    return Some(fill_groups(re, mut c, data, span, vm_groups, false))
                 }
                 return Some(span)
             },
@@ -849,7 +820,8 @@ fn search_with_layouts(
     let fwd = dfa_search(re, re.forward, mut c.work, f, fq, data)
     match fwd.half {
         Found(end) => {
-            if vm_groups > 1
+            let tries = vm_groups > 1 && c.pass_wait == 0
+            if tries
                 && pike_onepass(
                     re,
                     mut c.work,
@@ -859,6 +831,7 @@ fn search_with_layouts(
                     fwd.hit_at,
                     end,
                 ) {
+                c.pass_miss = 0
                 return Some(Match(start: fwd.hit_at, end))
             }
             let rq = DfaQuery(
@@ -872,18 +845,14 @@ fn search_with_layouts(
                 Found(start) => {
                     let span = Match(start, end)
                     if vm_groups > 1 {
-                        if pike_onepass(
+                        return Some(fill_groups(
                             re,
-                            mut c.work,
-                            c.slices.saved,
-                            2 * vm_groups,
+                            mut c,
                             data,
-                            start,
-                            end,
-                        ) {
-                            return Some(span)
-                        }
-                        return pike_search(re, mut c, data, start, end, re.anchored, vm_groups)
+                            span,
+                            vm_groups,
+                            tries && start == fwd.hit_at,
+                        ))
                     }
                     Some(span)
                 },
@@ -988,18 +957,8 @@ fn walk_search(
     k.at = span.end
     k.after_match = true
     c.walk_at = span.end
-    if groups_wanted > 1
-        && re.capture_offsets == None
-        && !pike_onepass(
-            re,
-            mut c.work,
-            c.slices.saved,
-            2 * groups_wanted,
-            data,
-            span.start,
-            span.end,
-        ) {
-        return pike_search(re, mut c, data, span.start, span.end, re.anchored, groups_wanted)
+    if groups_wanted > 1 && re.capture_offsets == None {
+        return Some(fill_groups(re, mut c, data, span, groups_wanted, false))
     }
     found
 }
