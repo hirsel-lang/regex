@@ -10,6 +10,8 @@ pub opaque type Regex: shareable + cross {
     edges: List[NfaEdge],
     class_map: Bytes,
     routes: List[u64],
+    // The low half of a route entry for each state, if some lie inside a scalar.
+    route_rows: List[u32],
     // The start context that each byte beside a search gives, or empty without assertions.
     beside: Bytes,
     names: List[u32],
@@ -469,10 +471,9 @@ fn groups_at(
         return (known || re.look_mask == 0)
             && follow_route(re, mut c.work, c.slices.saved, data, at, end)
     }
-    match retrace(re, mut c.work, c.slices, 2 * groups, data, at, end) {
-        Traced => true,
-        Absent => false,
-        TooLong => pike_onepass(re, mut c.work, c.slices.saved, 2 * groups, data, at, end),
+    match retrace(re, mut c.work, mut c.marks, c.slices, 2 * groups, data, at, end) {
+        Some(traced) => traced,
+        None => pike_onepass(re, mut c.work, c.slices.saved, 2 * groups, data, at, end),
     }
 }
 

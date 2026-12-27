@@ -2819,9 +2819,12 @@ fn onepass_split_target_differential() -> Result[(), String] {
         }
     }
     // Every other way to find the groups: a start that an assertion refuses, a loop over
-    // the empty text, two splits for one byte, and spans too long to retrace.
+    // the empty text, two splits for one byte, scalars of every width, and spans too long
+    // to retrace.
     let mut long = string.new()
     string.push_repeat(mut long, "abc ", 400)
+    let mut longer = string.new()
+    string.push_repeat(mut longer, long, 8)
     let searches: List[
         (String, String),
     ] = [
@@ -2831,6 +2834,10 @@ fn onepass_split_target_differential() -> Result[(), String] {
         ("([a-z]+)([a-z ]+)([a-z]) ?!", "\(long)!"),
         ("(\\w+) ([\\w ]+)!", "\(long)!"),
         ("([a-z]+) ([^!]*)!", "\(long)!"),
+        ("([a-z]+)([a-z ]+)([a-z]) ?!", "\(longer)!"),
+        ("(\\w+) (\\w+)", "a\u{e9}\u{4e2d}\u{20000}b \u{20000}\u{4e2d}\u{e9}a"),
+        ("(\\w+)-(é|中)?(\\W)", "né中-中\u{1f600}"),
+        ("([^a])(é*)([à-ü]b)", "\u{10ffff}ééüb"),
     ]
     for (pattern, text) in searches {
         let re = result.unwrap(new(pattern))
@@ -2847,6 +2854,51 @@ fn onepass_split_target_differential() -> Result[(), String] {
         publish_groups(re, reference, mut oracle, span)
         if !captures(re, mut c, text, 0, mut g) || g.spans != oracle.spans {
             return Error("wrong groups for \(pattern)")
+        }
+    }
+    // A retrace of every length, one that comes back to every offset of a packed run, and the
+    // PikeVM after each: what is left in the frontiers must not look like threads.
+    let mut tail = string.new()
+    string.push(mut tail, "x")
+    string.push_repeat(mut tail, "abc ", 60)
+    let leftovers: List[
+        (String, String, String, u64),
+    ] = [
+        ("([a-z]+)([a-z ]+)([a-z]) ?!", "abc abc abc abc ", "", 3000),
+        ("([a-z ]+)(x[a-z ]*)!", "a", tail, 1000),
+        ("((?:ab?)*)(b*) ?!", "ab", "", 200),
+        ("(\\w+) (\\w+) ?!", "aé中", " \u{20000}b", 3000),
+    ]
+    for (pattern, chunk, rest, fits) in leftovers {
+        let re = result.unwrap(new(pattern))
+        for n in 1u64 ..= 250 {
+            let mut c = cache(re)
+            let mut reference = cache(re)
+            let mut g = groups(re)
+            let mut oracle = groups(re)
+            let mut text = string.new()
+            string.push_repeat(mut text, chunk, n)
+            string.push(mut text, rest)
+            string.push(mut text, "!")
+            let data = string.as_bytes(text)
+            let end = list.len(data)
+            let span = Match(start: 0, end)
+            let found = pike_search(re, mut reference, data, 0, end, re.start, re.group_count)
+            publish_groups(re, reference, mut oracle, span)
+            if found != Some(span)
+                || !captures(re, mut c, text, 0, mut g)
+                || g.spans != oracle.spans {
+                return Error("wrong groups for \(pattern) at \(end) bytes")
+            }
+            // No match that fits may be left to the PikeVM.
+            if end < fits && !groups_at(re, mut c, data, 0, end, re.group_count, true) {
+                return Error("no groups for \(pattern) at \(end) bytes")
+            }
+            let again = pike_search(re, mut c, data, 0, end, re.start, re.group_count)
+            publish_groups(re, c, mut g, span)
+            if again != Some(span) || g.spans != oracle.spans {
+                return Error("lost threads for \(pattern) at \(end) bytes")
+            }
         }
     }
     Ok(())

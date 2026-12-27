@@ -342,6 +342,9 @@ fn follow_route(
     at: u64,
     width: u64,
 ) -> bool {
+    if list.len(re.route_rows) != 0 {
+        return follow_scalars(re, mut work, saved, data, at, width)
+    }
     let ends: u64 = int.widen(re.class_map[255]) + 1
     list.fill_slice(mut work, saved, 4 * re.group_count, UNSET)
     let mut row = ends + 1
@@ -360,6 +363,60 @@ fn follow_route(
     entry != 0
 }
 
+// follow_route for a table with states inside a scalar, which have no row.
+fn follow_scalars(
+    re: Regex,
+    mut work: List[u32],
+    saved: u64,
+    data: Bytes,
+    at: u64,
+    width: u64,
+) -> bool {
+    let ends: u64 = int.widen(re.class_map[255]) + 1
+    list.fill_slice(mut work, saved, 4 * re.group_count, UNSET)
+    let mut row = ends + 1
+    for pos in at .. width {
+        if row < ROUTE_INSIDE {
+            let entry = re.routes[row + int.widen(re.class_map[int.widen(data[pos])])]
+            row = entry & OFFSET_LIMIT
+            if (entry >> 32) != 0 {
+                save_slots(mut work, saved, entry >> 32, pos)
+            }
+        } else {
+            row = inside_route(re, row - ROUTE_INSIDE - 1, int.widen(data[pos]))
+        }
+        if row == 0 {
+            return false
+        }
+    }
+    if row >= ROUTE_INSIDE {
+        return false
+    }
+    let entry = re.routes[row + ends]
+    save_slots(mut work, saved, entry >> 32, width)
+    entry != 0
+}
+
+// Where a state inside a scalar goes for a byte, as a route entry says it, or 0.
+fn inside_route(re: Regex, state: u64, ch: u32) -> u64 {
+    let inst = re.forward[state]
+    if inst.op == ByteOp {
+        return if (inst.a & 255) <= ch && ch <= (inst.a >> 8) {
+            int.widen(re.route_rows[int.widen(inst.b)])
+        } else {
+            0
+        }
+    }
+    let lo: u64 = int.widen(inst.a)
+    for j in lo .. lo + int.widen(inst.b) {
+        let edge = re.edges[j]
+        if edge.lo <= ch && ch <= edge.hi {
+            return int.widen(re.route_rows[int.widen(edge.target)])
+        }
+    }
+    0
+}
+
 fn save_slots(mut work: List[u32], saved: u64, slots: u64, at: u64) {
     let mut left = slots
     while left != 0 {
@@ -370,42 +427,142 @@ fn save_slots(mut work: List[u32], saved: u64, slots: u64, at: u64) {
     }
 }
 
-type Trace: key = Traced | Absent | TooLong
+type Trace: key = Traced | Absent | Full(u64, u64)
 
 // A pending entry that restores a slot instead of taking a branch.
 const RESTORE: u32 = 0x80000000
+
+// A packed entry that adds the offsets up to its own to the entry below.
+const RUN: u32 = 0x40000000
+
+// The words retrace needs for pending entries before it starts.
+const LEAST_PENDING: u64 = 48
+
+// The most entries of a run that are unpacked at once.
+const UNPACKED: u64 = 16
 
 const UNSET: u32 = 0xFFFFFFFF
 
 // Records the groups of a known match [at, width]: takes the preferred branch of every
 // split and comes back for the other when it fails. The first path to reach the end is the
 // one the PikeVM keeps. Only a join can be reached twice at one position, so only joins are
-// marked, in the capture rows of one frontier. The other's hold the pending branches.
+// marked. The marks and the pending entries share the PikeVM's two frontiers, except for the
+// tags of the first. Returns None if they have no room.
 fn retrace(
     re: Regex,
     mut work: List[u32],
+    mut generations: Inline[u32, 2],
     slices: Layout,
     slots: u64,
     data: Bytes,
     at: u64,
     width: u64,
-) -> Trace {
-    let nf = list.len(re.forward)
-    let room = 4 * re.group_count * nf
-    let bits = re.joins * (width - at + 1)
-    // A loop leaves a pending branch at every byte, and an entry takes two words.
-    if bits > 32 * room || width - at > room / 2 {
-        return TooLong
-    }
-    let marks = slices.front + 2 * nf
-    let bottom = slices.back + 2 * nf
-    let limit = bottom + room
+) -> Option[bool] {
+    let marks = slices.front + 2 * list.len(re.forward)
     let live = slices.row
-    list.fill_slice(mut work, marks, (bits + 31) / 32, 0)
+    let room = live - marks
+    if width - at >= 32 * room || width - at >= OFFSET_LIMIT {
+        return None
+    }
+    let marked = (re.joins * (width - at + 1) + 31) / 32
+    if marked + LEAST_PENDING > room {
+        return None
+    }
+    list.fill_slice(mut work, marks, marked, 0)
     list.fill_slice(mut work, live, slots, UNSET)
-    let mut top = bottom
-    let mut pos = at
-    let mut state: u64 = int.widen(re.forward[re.anchored].b)
+    // An entry takes two words. If the entries reach the tags of the second frontier, its
+    // generation becomes the last one, so that the PikeVM clears them.
+    let bottom = marks + marked
+    let last = live - (live - bottom) % 2
+    let fence = slices.back + list.len(re.forward)
+    let mut limit = last
+    if bottom + LEAST_PENDING > fence {
+        generations[1] = UNSET
+    } else {
+        limit = fence - (fence - bottom) % 2
+    }
+    let mut trail = Trail(marks, live, slots, at, width, bottom, floor: bottom, limit)
+    let first: u64 = int.widen(re.forward[re.anchored].b)
+    let mut trace = follow_splits(re, mut work, trail, data, first, at, bottom)
+    loop {
+        match trace {
+            Traced => {
+                break
+            },
+            Absent => {
+                if trail.floor == bottom {
+                    return Some(false)
+                }
+                trail.floor -= 2
+                let head = work[trail.floor]
+                let value = work[trail.floor + 1]
+                if head >= RESTORE {
+                    work[live + int.widen(head & ~RESTORE)] = value
+                    continue
+                }
+                let mut top = trail.floor
+                if head >= RUN {
+                    top = unpack_run(mut work, mut trail.floor, trail.limit, head & ~RUN, value)
+                }
+                let state: u64 = int.widen(head & ~RUN)
+                trace = follow_splits(re, mut work, trail, data, state, at + int.widen(value), top)
+            },
+            Full(state, pos) => {
+                let top = pack_runs(mut work, bottom, trail.limit)
+                if 4 * (trail.limit - top) < trail.limit - bottom {
+                    if trail.limit == last {
+                        return None
+                    }
+                    trail.limit = last
+                    generations[1] = UNSET
+                }
+                trail.floor = top
+                trace = follow_splits(re, mut work, trail, data, state, pos, top)
+            },
+        }
+    }
+    for slot in 2u64 .. slots {
+        let offset = work[live + slot]
+        let to = slices.saved + 2 * slot
+        if offset == UNSET {
+            work[to] = UNSET
+            work[to + 1] = UNSET
+        } else {
+            let place = at + int.widen(offset)
+            work[to] = int.narrow(place & OFFSET_LIMIT)
+            work[to + 1] = int.narrow(place >> 32)
+        }
+    }
+    Some(true)
+}
+
+// Where follow_splits works. The entries from bottom to floor are packed.
+type Trail: key {
+    marks: u64,
+    live: u64,
+    slots: u64,
+    at: u64,
+    width: u64,
+    bottom: u64,
+    floor: u64,
+    limit: u64
+}
+
+// Follows a match from a state until it ends, until no entry is left above the floor or until
+// an entry has no room, at the state and the offset that Full names.
+fn follow_splits(
+    re: Regex,
+    mut work: List[u32],
+    trail: Trail,
+    data: Bytes,
+    start: u64,
+    from: u64,
+    entries: u64,
+) -> Trace {
+    let Trail(marks, live, slots, at, width, bottom, floor, limit) = trail
+    let mut top = entries
+    let mut pos = from
+    let mut state = start
     loop {
         let inst = re.forward[state]
         let mut dead = false
@@ -424,10 +581,10 @@ fn retrace(
                 }
             },
             SplitOp => {
+                if top == limit {
+                    return Full(state, pos)
+                }
                 if first_visit(mut work, marks, re.joins, pos - at, inst.c) {
-                    if top == limit {
-                        return TooLong
-                    }
                     work[top] = inst.b
                     work[top + 1] = int.narrow(pos - at)
                     top += 2
@@ -443,7 +600,7 @@ fn retrace(
                 if left != 0 && slot < slots {
                     if top != bottom {
                         if top == limit {
-                            return TooLong
+                            return Full(state, pos)
                         }
                         work[top] = RESTORE | int.narrow(slot)
                         work[top + 1] = work[live + slot]
@@ -480,7 +637,7 @@ fn retrace(
             },
             MatchOp => {
                 if pos == width {
-                    break
+                    return Traced
                 }
                 dead = true
             },
@@ -490,7 +647,7 @@ fn retrace(
         }
         if dead {
             loop {
-                if top == bottom {
+                if top == floor {
                     return Absent
                 }
                 top -= 2
@@ -504,19 +661,64 @@ fn retrace(
             }
         }
     }
-    for slot in 2u64 .. slots {
-        let offset = work[live + slot]
-        let to = slices.saved + 2 * slot
-        if offset == UNSET {
-            work[to] = UNSET
-            work[to + 1] = UNSET
+}
+
+// Takes the last offset off the packed run that ends at floor and unpacks the ones before it, as
+// far as there is room, above the rest of the run. Returns the end of the plain entries.
+cold fn unpack_run(mut work: List[u32], mut floor: u64, limit: u64, branch: u32, last: u32) -> u64 {
+    let first = work[floor - 1]
+    let mut low = first
+    let free = (limit - floor - 2) / 2
+    let most: u32 = int.narrow(
+        if free < UNPACKED {
+            free
         } else {
-            let place = at + int.widen(offset)
-            work[to] = int.narrow(place & OFFSET_LIMIT)
-            work[to + 1] = int.narrow(place >> 32)
-        }
+            UNPACKED
+        },
+    )
+    if last - first > most {
+        low = last - most
+        work[floor + 1] = low - 1
+        floor += 2
+    } else {
+        floor -= 2
     }
-    Traced
+    let mut top = floor
+    for offset in low .. last {
+        work[top] = branch
+        work[top + 1] = offset
+        top += 2
+    }
+    top
+}
+
+// Packs the pending entries: a branch that waits at consecutive offsets, as a loop over single
+// bytes leaves behind, keeps two entries, the first offset and a RUN with the last. Returns the
+// new end.
+cold fn pack_runs(mut work: List[u32], bottom: u64, top: u64) -> u64 {
+    let mut end = bottom
+    let mut from = bottom
+    while from < top {
+        let head = work[from]
+        let value = work[from + 1]
+        from += 2
+        let mut entry = head
+        if end != bottom && head < RESTORE {
+            let below = work[end - 2]
+            let follows = head >= RUN || int.wrapping_add(work[end - 1], 1) == value
+            if below < RESTORE && (below & ~RUN) == (head & ~RUN) && follows {
+                if below >= RUN {
+                    work[end - 1] = value
+                    continue
+                }
+                entry |= RUN
+            }
+        }
+        work[end] = entry
+        work[end + 1] = value
+        end += 2
+    }
+    end
 }
 
 // Whether a state is reached for the first time at pos. Marks it if it is a join.

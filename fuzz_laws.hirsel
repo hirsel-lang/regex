@@ -36,6 +36,7 @@ fn strip_prefilter(re: Regex) -> Regex {
         edges: clone(re.edges),
         class_map: clone(re.class_map),
         routes: clone(re.routes),
+        route_rows: clone(re.route_rows),
         beside: clone(re.beside),
         names: clone(re.names),
         name_text: clone(re.name_text),
