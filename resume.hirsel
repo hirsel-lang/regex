@@ -31,7 +31,7 @@ type Advance: key = Halted | Finished | Refused
 
 /// A search for the first match at or after `at`, to run with `resume_captures`.
 pub fn capture_search(at: u64) -> CaptureSearch {
-    let none = Frontier(offset: 0, extent: 0, ready: 0)
+    let none = Frontier(offset: 0, mark: 0, ready: 0)
     CaptureSearch(
         phase: Begin,
         at,
@@ -575,13 +575,7 @@ fn enter_fallback(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch) {
 }
 
 fn thread_flow(re: Regex, c: Cache, slots: u64) -> Pike {
-    Pike(
-        width: list.len(re.forward),
-        slots,
-        row: c.slices.row,
-        saved: c.slices.saved,
-        stack: c.slices.stack,
-    )
+    Pike(width: list.len(re.forward), slots, saved: c.slices.saved, stack: c.slices.stack)
 }
 
 fn enter_threads(
@@ -600,12 +594,12 @@ fn enter_threads(
     s.slots = slots
     s.found = None
     s.rank = 0
-    s.now = Frontier(offset: c.slices.front, extent: 0, ready: 0)
-    s.later = Frontier(offset: c.slices.back, extent: 0, ready: 0)
+    s.now = frontier(mut c, c.slices.front, list.len(re.forward))
+    s.later = frontier(mut c, c.slices.back, list.len(re.forward))
     for k in 0u64 .. 2 * slots {
         c.work[c.slices.row + k] = 0xFFFFFFFF
     }
-    closure(re, thread_flow(re, c, slots), mut c.work, mut s.now, data, at, entry)
+    closure(re, thread_flow(re, c, slots), mut c.work, mut s.now, data, at, entry, c.slices.row)
 }
 
 // `pike_run` in pieces, without its walk or its scans. Whether there is more to do.
@@ -635,9 +629,7 @@ fn step_threads(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut 
                     let hi: u64 = (int.widen(c.work[row + 3]) << 32) | int.widen(c.work[row + 2])
                     if lo != hi || !continues(data, pos) {
                         s.found = Some(Match(start: lo, end: hi))
-                        for k in 0u64 .. words {
-                            c.work[flow.saved + k] = c.work[row + k]
-                        }
+                        list.copy_within(mut c.work, row, flow.saved, words)
                         if !re.longest {
                             s.rank = s.now.ready
                             break
@@ -648,12 +640,7 @@ fn step_threads(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut 
                 ByteOp | SparseOp => {
                     if more {
                         if let Some(target) = target_of(re, inst, ch) {
-                            if words == 4 {
-                                list.copy_within(mut c.work, row, flow.row, 4)
-                            } else {
-                                list.copy_within(mut c.work, row, flow.row, words)
-                            }
-                            closure(re, flow, mut c.work, mut s.later, data, pos + 1, target)
+                            closure(re, flow, mut c.work, mut s.later, data, pos + 1, target, row)
                         }
                     }
                 },
@@ -666,7 +653,7 @@ fn step_threads(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut 
         }
         let spare = s.now.offset
         s.now = s.later
-        s.later = Frontier(offset: spare, extent: 0, ready: 0)
+        s.later = frontier(mut c, spare, flow.width)
         s.rank = 0
         s.pos = pos + 1
     }

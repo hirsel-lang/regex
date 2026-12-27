@@ -207,18 +207,36 @@ pkg fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
 
 type Frontier: key {
     offset: u64,
-    extent: u64,
+    mark: u32,
     ready: u64
+}
+
+// The sparse half tags every visited state. Only consuming and match states
+// need a dense entry and a capture row. Clear tags only on wraparound.
+fn frontier(mut c: Cache, offset: u64, width: u64) -> Frontier {
+    let side: u64 = if offset == c.slices.front {
+        0
+    } else {
+        1
+    }
+    let mut mark = int.wrapping_add(c.marks[side], 1)
+    if mark == 0 {
+        list.fill_slice(mut c.work, offset + width, width, 0)
+        mark = 1
+    }
+    c.marks[side] = mark
+    Frontier(offset, mark, ready: 0)
 }
 
 type Pike: key {
     width: u64,
     slots: u64,
-    row: u64,
     saved: u64,
     stack: u64
 }
 
+// The consuming thread gives up its row. Save instructions edit it in place,
+// restoring captures on the way back to pending alternatives.
 fn closure(
     re: Regex,
     flow: Pike,
@@ -227,18 +245,19 @@ fn closure(
     data: Bytes,
     at: u64,
     entry: u64,
+    row: u64,
 ) {
     let words = 2 * flow.slots
-    let slot_base = into.offset + 2 * flow.width
+    let seen = into.offset + flow.width
+    let slot_base = seen + flow.width
     let mut state = entry
     let mut filled: u64 = 0
     loop {
         loop {
-            let rank: u64 = int.widen(work[into.offset + flow.width + state])
-            let id: u32 = int.narrow(state)
-            if rank < into.extent && work[into.offset + rank] == id {
+            if work[seen + state] == into.mark {
                 break
             }
+            work[seen + state] = into.mark
             let inst = re.forward[state]
             let left: u64 = int.widen(inst.a)
             let right: u64 = int.widen(inst.b)
@@ -248,30 +267,17 @@ fn closure(
                 _ => false,
             }
             if ready {
-                // Keep consuming and match states first in priority order.
-                // The remaining dense entries deduplicate epsilon paths.
                 let position = into.ready
-                if position < into.extent {
-                    let displaced = work[into.offset + position]
-                    let displaced_id: u64 = int.widen(displaced)
-                    work[into.offset + into.extent] = displaced
-                    work[into.offset + flow.width + displaced_id] = int.narrow(into.extent)
-                }
-                work[into.offset + position] = id
-                work[into.offset + flow.width + state] = int.narrow(position)
+                work[into.offset + position] = int.narrow(state)
                 into.ready += 1
-                into.extent += 1
                 let dest = slot_base + words * position
                 if words == 4 {
-                    list.copy_within(mut work, flow.row, dest, 4)
+                    list.copy_within(mut work, row, dest, 4)
                 } else {
-                    list.copy_within(mut work, flow.row, dest, words)
+                    list.copy_within(mut work, row, dest, words)
                 }
                 break
             }
-            work[into.offset + into.extent] = id
-            work[into.offset + flow.width + state] = int.narrow(into.extent)
-            into.extent += 1
             match inst.op {
                 SplitOp => {
                     let pending = flow.stack + 4 * filled
@@ -283,15 +289,17 @@ fn closure(
                 SaveOp => {
                     let slot = 2 * left + third
                     if slot < flow.slots {
-                        let pending = flow.stack + 4 * filled
-                        work[pending] = int.narrow((slot >> 32) + 1)
-                        work[pending + 1] = int.narrow(slot & OFFSET_LIMIT)
-                        let src = flow.row + 2 * slot
-                        work[pending + 2] = work[src]
-                        work[pending + 3] = work[src + 1]
+                        let src = row + 2 * slot
+                        if filled != 0 {
+                            let pending = flow.stack + 4 * filled
+                            work[pending] = int.narrow((slot >> 32) + 1)
+                            work[pending + 1] = int.narrow(slot & OFFSET_LIMIT)
+                            work[pending + 2] = work[src]
+                            work[pending + 3] = work[src + 1]
+                            filled += 1
+                        }
                         work[src] = int.narrow(at & OFFSET_LIMIT)
                         work[src + 1] = int.narrow(at >> 32)
-                        filled += 1
                     }
                     state = right
                 },
@@ -318,7 +326,7 @@ fn closure(
             }
             let hi: u64 = int.widen(mode - 1)
             let lo: u64 = int.widen(work[head + 1])
-            let dst = flow.row + 2 * ((hi << 32) | lo)
+            let dst = row + 2 * ((hi << 32) | lo)
             work[dst] = work[head + 2]
             work[dst + 1] = work[head + 3]
         }
@@ -602,13 +610,12 @@ fn pike_run(
     let flow = Pike(
         width: list.len(re.forward),
         slots: 2 * groups_wanted,
-        row: c.slices.row,
         saved: c.slices.saved,
         stack: c.slices.stack,
     )
     let words = 2 * flow.slots
-    let mut now = Frontier(offset: c.slices.front, extent: 0, ready: 0)
-    let mut later = Frontier(offset: c.slices.back, extent: 0, ready: 0)
+    let mut now = frontier(mut c, c.slices.front, flow.width)
+    let mut later = frontier(mut c, c.slices.back, flow.width)
     let mut lost = if walk {
         c.doomed
     } else {
@@ -618,9 +625,8 @@ fn pike_run(
         let id = c.work[c.slices.doomed + i]
         let state: u64 = int.widen(id)
         c.work[now.offset + i] = id
-        c.work[now.offset + flow.width + state] = int.narrow(i)
+        c.work[now.offset + flow.width + state] = now.mark
     }
-    now.extent = lost
     now.ready = lost
     let mut pos = if lost == 0 {
         at
@@ -638,11 +644,11 @@ fn pike_run(
     let mut found: Option[Match] = None
     let mut ci: u64 = 0
     while ci < words {
-        c.work[flow.row + ci] = 0xFFFFFFFF
+        c.work[c.slices.row + ci] = 0xFFFFFFFF
         ci += 1
     }
     if pos >= at {
-        closure(re, flow, mut c.work, mut now, data, pos, entry)
+        closure(re, flow, mut c.work, mut now, data, pos, entry, c.slices.row)
     }
     while now.ready > lost || pos < at {
         let mut rank: u64 = 0
@@ -673,11 +679,7 @@ fn pike_run(
                             let hi: u64 = (int.widen(c.work[row + 3]) << 32)
                                 | int.widen(c.work[row + 2])
                             found = Some(Match(start: lo, end: hi))
-                            let mut k: u64 = 0
-                            while k < words {
-                                c.work[flow.saved + k] = c.work[row + k]
-                                k += 1
-                            }
+                            list.copy_within(mut c.work, row, flow.saved, words)
                             if walk {
                                 c.doomed = rank
                                 for i in 0u64 .. rank {
@@ -700,15 +702,19 @@ fn pike_run(
                                     }
                                     if hit != next_pos {
                                         next_pos = hit
-                                        later.extent = 0
+                                        later = frontier(mut c, later.offset, flow.width)
                                     }
                                 }
-                                if words == 4 {
-                                    list.copy_within(mut c.work, row, flow.row, 4)
-                                } else {
-                                    list.copy_within(mut c.work, row, flow.row, words)
-                                }
-                                closure(re, flow, mut c.work, mut later, data, next_pos, successor)
+                                closure(
+                                    re,
+                                    flow,
+                                    mut c.work,
+                                    mut later,
+                                    data,
+                                    next_pos,
+                                    successor,
+                                    row,
+                                )
                             }
                         }
                     },
@@ -735,15 +741,19 @@ fn pike_run(
                                     }
                                     if hit != next_pos {
                                         next_pos = hit
-                                        later.extent = 0
+                                        later = frontier(mut c, later.offset, flow.width)
                                     }
                                 }
-                                if words == 4 {
-                                    list.copy_within(mut c.work, row, flow.row, 4)
-                                } else {
-                                    list.copy_within(mut c.work, row, flow.row, words)
-                                }
-                                closure(re, flow, mut c.work, mut later, data, next_pos, successor)
+                                closure(
+                                    re,
+                                    flow,
+                                    mut c.work,
+                                    mut later,
+                                    data,
+                                    next_pos,
+                                    successor,
+                                    row,
+                                )
                             }
                         }
                     },
@@ -766,16 +776,16 @@ fn pike_run(
         }
         let previous_offset = now.offset
         now = later
-        later = Frontier(offset: previous_offset, extent: 0, ready: 0)
+        later = frontier(mut c, previous_offset, flow.width)
         pos = next_pos
         lost = lost_next
         if pos == at {
             let mut k: u64 = 0
             while k < words {
-                c.work[flow.row + k] = 0xFFFFFFFF
+                c.work[c.slices.row + k] = 0xFFFFFFFF
                 k += 1
             }
-            closure(re, flow, mut c.work, mut now, data, pos, entry)
+            closure(re, flow, mut c.work, mut now, data, pos, entry, c.slices.row)
         }
     }
     if let Some(m) = found {

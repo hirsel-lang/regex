@@ -2733,6 +2733,12 @@ fn pike_frontier_capture_priority() -> Result[(), String] {
         let mut c = cache_with_budget(re, 0)
         let mut g = groups(re)
         let d = dfa_layout(re, c, false)
+        // A stale first generation on either side must not suppress live threads on wrap.
+        c.marks = [0xFFFFFFFF; 2]
+        let width = list.len(re.forward)
+        for side in [c.slices.front, c.slices.back] {
+            list.fill_slice(mut c.work, side + width, width, 1)
+        }
         c.work[d.header + H_COOLDOWN] = 1
         if !captures(re, mut c, text, 0, mut g)
             || spans_of(g, true) != want

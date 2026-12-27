@@ -43,7 +43,8 @@ pub opaque type Cache: send {
     walk: Unique,
     walk_at: u64,
     walk_width: u64,
-    doomed: u64
+    doomed: u64,
+    marks: Inline[u32, 2]
 }
 
 pub opaque type Groups: send {
@@ -196,6 +197,7 @@ pub fn cache_with_budget(re: Regex, budget: u64) -> Cache {
         walk_at: 0,
         walk_width: 0,
         doomed: 0,
+        marks: [0; 2],
     )
 }
 
