@@ -1807,6 +1807,16 @@ fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     list.find_bytes(data, at, list.slice(table, 0, p.width))
 }
 
+fn count_literal(data: Bytes, literal: Bytes) -> u64 {
+    let mut at: u64 = 0
+    let mut matches: u64 = 0
+    while let Some(start) = list.find_bytes(data, at, literal) {
+        matches += 1
+        at = start + list.len(literal)
+    }
+    matches
+}
+
 fn teddy_bucket_at(table: Bytes, col: u64, ch: u8) -> u8 {
     let lo: u64 = int.widen(ch & 15)
     let hi: u64 = int.widen(ch >> 4)

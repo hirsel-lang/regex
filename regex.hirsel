@@ -724,6 +724,9 @@ fn next_search(
 
 pub fn next(re: Regex, mut c: Cache, s: String, mut k: Cursor) -> Option[Match] {
     check_cache(re, mut c)
+    if steps_direct(re, 1) {
+        return next_direct(re, string.as_bytes(s), mut k)
+    }
     next_search(re, mut c, string.as_bytes(s), mut k, 1)
 }
 
@@ -781,6 +784,28 @@ fn search_end(re: Regex, mut c: Cache, data: Bytes, begin: u64) -> Option[u64] {
     }
 }
 
+// Whether direct_match alone finds what a cursor's step returns. No match is empty then, and
+// no search reads past one.
+fn steps_direct(re: Regex, groups_wanted: u64) -> bool {
+    re.pref_plan.complete && !re.can_empty && (groups_wanted <= 1 || re.capture_offsets != None)
+}
+
+fn next_direct(re: Regex, data: Bytes, mut k: Cursor) -> Option[Match] {
+    if k.finished {
+        return None
+    }
+    if !k.after_match {
+        check_start(data, k.at)
+    }
+    let Some(span) = direct_match(re, data, k.at) else {
+        k.finished = true
+        return None
+    }
+    k.at = span.end
+    k.after_match = true
+    Some(span)
+}
+
 fn next_search_layouts(
     re: Regex,
     mut c: Cache,
@@ -791,6 +816,9 @@ fn next_search_layouts(
     mut k: Cursor,
     groups_wanted: u64,
 ) -> Option[Match] {
+    if steps_direct(re, groups_wanted) {
+        return next_direct(re, data, mut k)
+    }
     if k.finished {
         return None
     }
@@ -890,6 +918,9 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     }
     if re.pref_plan.kind == ExactSet {
         return count_exact_set(data, re.prefilter, re.pref_plan)
+    }
+    if re.pref_plan.kind == Memmem && re.pref_plan.complete {
+        return count_literal(data, re.prefilter)
     }
     if re.anchored_start {
         return if search_end(re, mut c, data, 0) != None {
