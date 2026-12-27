@@ -1042,7 +1042,23 @@ fn least_width(h: Hir, id: u64, stop: u64, depth: u64) -> u64 {
                 }
                 least
             },
-            _ => 0,
+            regex.Root
+                | regex.Arm
+                | regex.Flags
+                | regex.FixedByte
+                | regex.Dot
+                | regex.Assert
+                | regex.Perl
+                | regex.Property
+                | regex.Class
+                | regex.Segment
+                | regex.Range
+                | regex.Ascii
+                | regex.Empty
+                | regex.Reference
+                | regex.Look
+                | regex.Atomic
+                | regex.KeepStart => 0,
         }
         total = int.saturating_add(total, own)
         at = n.successor
@@ -4357,7 +4373,15 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
     match p.kind {
         Memmem => memmem_at(data, table, p, at),
         Teddy => scan_at(data, table, p, at),
-        _ => memchr_at(data, table, p.literals, at),
+        regex.NoPrefilter
+            | regex.Memchr
+            | regex.LiteralRun(..)
+            | regex.ExactSet
+            | regex.Alternatives(..)
+            | regex.Folded
+            | regex.Delimited(..)
+            | regex.ReverseSuffix
+            | regex.ReverseInner => memchr_at(data, table, p.literals, at),
     }
 }
 

@@ -422,7 +422,12 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
         Folded => folded_at(data, re.prefilter, re.pref_plan, at),
         Alternatives(base) => alternatives_at(data, re.prefilter, re.pref_plan, base, at),
         Delimited(d) => delimited_at(data, d, at),
-        _ => {
+        regex.NoPrefilter
+            | regex.Memchr
+            | regex.Teddy
+            | regex.ExactSet
+            | regex.ReverseSuffix
+            | regex.ReverseInner => {
             let start = scan_at(data, re.prefilter, re.pref_plan, at)?
             Some(Match(start, end: start + re.pref_plan.width))
         },

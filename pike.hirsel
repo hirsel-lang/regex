@@ -72,7 +72,30 @@ fn word_char(c: char) -> bool {
         Me => true,
         Nd => true,
         Pc => true,
-        _ => false,
+        std.char.Lu
+            | std.char.Ll
+            | std.char.Lt
+            | std.char.Lm
+            | std.char.Lo
+            | std.char.Nl
+            | std.char.No
+            | std.char.Pd
+            | std.char.Ps
+            | std.char.Pe
+            | std.char.Pi
+            | std.char.Pf
+            | std.char.Po
+            | std.char.Sm
+            | std.char.Sc
+            | std.char.Sk
+            | std.char.So
+            | std.char.Zs
+            | std.char.Zl
+            | std.char.Zp
+            | std.char.Cc
+            | std.char.Cf
+            | std.char.Co
+            | std.char.Cn => false,
     }
 }
 
@@ -93,7 +116,11 @@ fn word_assertion(kind: AssertKind, left: bool, right: bool) -> bool {
         WordStart => !left && right,
         WordEnd => left && !right,
         WordStartHalf => !left,
-        _ => !right,
+        regex.StartLine
+            | regex.EndLine
+            | regex.StartText
+            | regex.EndText
+            | regex.WordEndHalf => !right,
     }
 }
 
@@ -148,7 +175,12 @@ pkg fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
             }
             return (successor == 10 && (!crlf || prev != 13)) || (crlf && successor == 13)
         },
-        _ => {},
+        regex.WordBoundary
+            | regex.NotWordBoundary
+            | regex.WordStart
+            | regex.WordEnd
+            | regex.WordStartHalf
+            | regex.WordEndHalf => {},
     }
     let prev: u8 = if at != 0 {
         data[at - 1]
@@ -196,7 +228,13 @@ pkg fn assertion(kind: AssertKind, mode: u64, data: Bytes, at: u64) -> bool {
             NotWordBoundary => left_broken || right_broken,
             WordStartHalf => left_broken,
             WordEndHalf => right_broken,
-            _ => false,
+            regex.StartLine
+                | regex.EndLine
+                | regex.StartText
+                | regex.EndText
+                | regex.WordBoundary
+                | regex.WordStart
+                | regex.WordEnd => false,
         }
         if refused {
             return false
@@ -264,7 +302,7 @@ fn closure(
             let third: u64 = int.widen(inst.c)
             let ready = match inst.op {
                 ByteOp | SparseOp | MatchOp => true,
-                _ => false,
+                regex.SplitOp | regex.SaveOp | regex.AssertOp | regex.DeadOp => false,
             }
             if ready {
                 let position = into.ready
@@ -310,7 +348,7 @@ fn closure(
                         break
                     }
                 },
-                _ => break,
+                regex.MatchOp | regex.ByteOp | regex.SparseOp | regex.DeadOp => break,
             }
         }
         loop {
@@ -874,7 +912,7 @@ fn pike_onepass(
                             ra = 0
                             break
                         },
-                        _ => break,
+                        regex.SplitOp | regex.AssertOp => break,
                     }
                 }
                 if ra == 2 {
@@ -933,7 +971,7 @@ fn pike_onepass(
                             rb = 0
                             break
                         },
-                        _ => break,
+                        regex.SplitOp | regex.AssertOp => break,
                     }
                 }
                 if rb == 2 || ra == rb {
@@ -1165,7 +1203,7 @@ fn pike_run(
                             }
                         }
                     },
-                    _ => {},
+                    regex.SplitOp | regex.SaveOp | regex.AssertOp | regex.DeadOp => {},
                 }
                 rank += 1
             }

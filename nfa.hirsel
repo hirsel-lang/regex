@@ -1173,7 +1173,7 @@ fn only_continues(state: NfaState, edges: List[NfaEdge]) -> bool {
             }
             true
         },
-        _ => false,
+        regex.MatchOp | regex.SplitOp | regex.SaveOp | regex.AssertOp | regex.DeadOp => false,
     }
 }
 
@@ -1185,6 +1185,6 @@ fn add_way(mut ways: List[u32], state: u32) {
 pkg cold fn compile_scan(take hir: Hir) -> Option[Regex] {
     match compile_new("", take hir, false) {
         Ok(take re) if !re.can_empty => Some(take re),
-        _ => None,
+        Ok(..) | Error(..) => None,
     }
 }

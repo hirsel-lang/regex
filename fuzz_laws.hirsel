@@ -318,7 +318,7 @@ fn differential_backtrack_against_pike() -> Result[(), String] {
                 }
                 let bt_m = match bt_out {
                     backtrack.Found(m) => Some(m),
-                    _ => None,
+                    backtrack.NotFound | backtrack.StepLimit | backtrack.MemoryLimit => None,
                 }
                 if bt_m != pike_m {
                     return Error("backtrack vs pike mismatch on \(pat) hay=\(hay) at=\(at)")
@@ -461,7 +461,7 @@ fn verify_posix_invariants(
         if bt_out != backtrack.StepLimit && bt_out != backtrack.MemoryLimit {
             let bt_m = match bt_out {
                 backtrack.Found(m) => Some(m),
-                _ => None,
+                backtrack.NotFound | backtrack.StepLimit | backtrack.MemoryLimit => None,
             }
             if bt_m != got_pike {
                 return Error("POSIX backtrack vs Pike mismatch on \(pat) hay=\(hay)")
@@ -682,7 +682,7 @@ fn differential_posix_longest_and_submatches() -> Result[(), String] {
             if bt_out != backtrack.StepLimit && bt_out != backtrack.MemoryLimit {
                 let bt_m = match bt_out {
                     backtrack.Found(m) => Some(m),
-                    _ => None,
+                    backtrack.NotFound | backtrack.StepLimit | backtrack.MemoryLimit => None,
                 }
                 if bt_m != got_dfa {
                     return Error(string.from("POSIX byte-mode DFA vs backtrack mismatch"))

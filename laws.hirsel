@@ -16,12 +16,12 @@ fn raised[R](r: Result[Result[R, Causes], Capacity], want: u64) -> bool {
                     Fail(_) => want == RAISED_FAIL,
                     Bounds => want == RAISED_BOUNDS,
                     Capacity(_) => want == RAISED_CAPACITY,
-                    _ => false,
+                    Overflow | Division | Unwrap | Cancelled | OutOfTime(..) | Stack => false,
                 }
             }
             false
         },
-        _ => false,
+        Ok(Ok(..) | Error(..)) | Error(..) => false,
     }
 }
 
@@ -637,7 +637,7 @@ fn bounded_miss(re: Regex, take c: Cache, s: String, at: u64) -> Option[Cache] {
     }
     match take run {
         Ok((take used, None)) => Some(take used),
-        _ => None,
+        Ok((_, None | Some(..))) | Error(..) => None,
     }
 }
 
@@ -880,12 +880,19 @@ fn caught_capacity[R](r: Result[Result[R, Causes], Capacity]) -> Option[Capacity
             for cause in causes {
                 return match cause.kind {
                     Capacity(c) => Some(c),
-                    _ => None,
+                    Overflow
+                        | Bounds
+                        | Division
+                        | Unwrap
+                        | Fail(..)
+                        | Cancelled
+                        | OutOfTime(..)
+                        | Stack => None,
                 }
             }
             None
         },
-        _ => None,
+        Ok(Ok(..) | Error(..)) | Error(..) => None,
     }
 }
 
@@ -905,7 +912,7 @@ fn denied_cache(re: Regex, budget: u64) -> bool {
         }
         match (attempt, unchanged) {
             (Some(e), Ok(true)) => e.requested == requested && e.available == available,
-            _ => false,
+            (None | Some(..), Ok(..) | Error(..)) => false,
         }
     }
     result.unwrap(scoped_result)
@@ -1001,7 +1008,7 @@ fn regex_inside_scalar() -> bool {
 fn too_big(p: String) -> bool {
     match new(p) {
         Error(TooBig(n)) => n == 10485760,
-        _ => false,
+        Ok(..) | Error(regex.Syntax(..) | regex.TooBig(..)) => false,
     }
 }
 
@@ -2053,7 +2060,7 @@ fn foreign_groups(stepping: bool) -> bool {
 fn refusal(pattern: String) -> Option[SyntaxError] {
     match new(pattern) {
         Error(Syntax(e)) => Some(e),
-        _ => None,
+        Ok(..) | Error(regex.Syntax(..) | regex.TooBig(..)) => None,
     }
 }
 
@@ -2497,7 +2504,9 @@ fn c5_memmem_adversarial_linear() -> Result[(), String] {
     }
     match direct_run {
         Ok((None, Some(99600))) => {},
-        Ok(_) => return Error(string.from("memmem_at wrong result on ab*200+c")),
+        Ok(
+            (None | Some(..), None | Some(..)),
+        ) => return Error(string.from("memmem_at wrong result on ab*200+c")),
         Error(_) => return Error(string.from("memmem_at exceeded linear step bound")),
     }
     let mut pat99 = string.new()
@@ -2518,7 +2527,9 @@ fn c5_memmem_adversarial_linear() -> Result[(), String] {
     }
     match re99_run {
         Ok((None, Some(Match(start: 99902, end: 100001)))) => {},
-        Ok(_) => return Error(string.from("regex ab*49+e wrong result")),
+        Ok(
+            (None | Some(..), None | Some(..)),
+        ) => return Error(string.from("regex ab*49+e wrong result")),
         Error(_) => return Error(string.from("regex ab*49+e exceeded linear step bound")),
     }
     let mut qz_hay = string.new()
@@ -2541,7 +2552,9 @@ fn c5_memmem_adversarial_linear() -> Result[(), String] {
     }
     match qz_run {
         Ok((None, Some(Match(start: 99902, end: 100001)))) => {},
-        Ok(_) => return Error(string.from("regex qz*49+a wrong result")),
+        Ok(
+            (None | Some(..), None | Some(..)),
+        ) => return Error(string.from("regex qz*49+a wrong result")),
         Error(_) => return Error(string.from("regex qz*49+a exceeded linear step bound")),
     }
     Ok(())

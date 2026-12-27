@@ -294,7 +294,7 @@ pub fn check(log: String) -> Report {
             Error(regex.backtrack.Pattern(at: place, ..)) => {
                 list.push(mut report.failures, "\(line): refused at \(place)")
             },
-            Error(_) => list.push(mut report.failures, "\(line): too big"),
+            Error(regex.backtrack.TooBig(..)) => list.push(mut report.failures, "\(line): too big"),
         }
         let Ok(take re) = take got else {
             continue

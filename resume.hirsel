@@ -580,7 +580,7 @@ fn branch_lives(re: Regex, data: Bytes, from: u64, pos: u64, width: u64) -> Opti
                 pos < width && target_of(re, p, int.widen(data[pos])) != None,
             ),
             DeadOp => return Some(false),
-            _ => return None,
+            regex.SplitOp | regex.AssertOp => return None,
         }
     }
     None
@@ -661,7 +661,7 @@ fn step_threads(re: Regex, mut c: Cache, data: Bytes, mut s: CaptureSearch, mut 
                         }
                     }
                 },
-                _ => (),
+                regex.SplitOp | regex.SaveOp | regex.AssertOp | regex.DeadOp => (),
             }
             s.rank += 1
         }

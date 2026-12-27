@@ -61,7 +61,33 @@ fn code(kind: regex.SyntaxKind) -> u64 {
         regex.RepetitionMissing => 13,
         regex.DecimalInvalid => 15,
         regex.GroupUnopened => 16,
-        _ => 0,
+        regex.CaptureLimitExceeded
+            | regex.ClassEscapeInvalid
+            | regex.DecimalEmpty
+            | regex.EscapeHexEmpty
+            | regex.EscapeHexInvalid
+            | regex.EscapeHexInvalidDigit
+            | regex.EscapeUnrecognized
+            | regex.FlagDanglingNegation
+            | regex.FlagDuplicate
+            | regex.FlagRepeatedNegation
+            | regex.FlagUnexpectedEof
+            | regex.FlagUnrecognized
+            | regex.GroupNameDuplicate
+            | regex.GroupNameEmpty
+            | regex.GroupNameInvalid
+            | regex.GroupNameUnexpectedEof
+            | regex.NestLimitExceeded
+            | regex.RepetitionCountDecimalEmpty
+            | regex.SpecialWordBoundaryUnclosed
+            | regex.SpecialWordBoundaryUnrecognized
+            | regex.SpecialWordOrRepetitionUnexpectedEof
+            | regex.UnicodeClassInvalid
+            | regex.UnsupportedLookAround
+            | regex.UnicodeNotAllowed
+            | regex.InvalidUtf8
+            | regex.UnicodePropertyNotFound
+            | regex.UnicodePropertyValueNotFound => 0,
     }
 }
 
@@ -163,7 +189,7 @@ fn check_row(line: String, mut report: Report) {
     let got = regex.new_with(pattern, options)
     let references = match got {
         Error(regex.Syntax(e)) => e.kind == regex.UnsupportedBackreference,
-        _ => false,
+        Ok(..) | Error(regex.Syntax(..) | regex.TooBig(..)) => false,
     }
     let backtracks = regex.backtrack.new(
         pattern,
@@ -180,7 +206,7 @@ fn check_row(line: String, mut report: Report) {
     if list.len(fields) == 3 {
         let kind = match backtracks {
             Error(regex.backtrack.Pattern(kind, ..)) => Some(kind),
-            _ => None,
+            Ok(..) | Error(regex.backtrack.Pattern(..) | regex.backtrack.TooBig(..)) => None,
         }
         if kind == None
             || (
@@ -316,7 +342,8 @@ fn byte_span(
     let walked = match regex.backtrack.byte_find(b, mut w, text, 0, regex.backtrack.DEFAULT_STEPS) {
         Found(m) => shown(Some(m)),
         NotFound => string.from("-"),
-        _ => return Error(string.from("backtrack gave up")),
+        regex.backtrack.StepLimit
+            | regex.backtrack.MemoryLimit => return Error(string.from("backtrack gave up")),
     }
     if let Some(re) = re {
         if let Some(mut c) = c {

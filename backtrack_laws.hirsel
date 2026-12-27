@@ -92,7 +92,15 @@ fn re9_steps_bound_the_work() -> Result[(), String] {
         match run {
             Ok((StepLimit, true)) => {},
             Ok((StepLimit, false)) => return Error("\(pattern): a group after StepLimit"),
-            Ok(_) => return Error("\(pattern): not StepLimit"),
+            Ok(
+                (
+                    backtrack.Found(..)
+                        | backtrack.NotFound
+                        | backtrack.StepLimit
+                        | backtrack.MemoryLimit,
+                    _,
+                ),
+            ) => return Error("\(pattern): not StepLimit"),
             Error(_) => return Error("\(pattern): out of steps"),
         }
     }
@@ -268,7 +276,7 @@ fn re9_program_size() -> Result[(), String] {
     let options = backtrack.Options(syntax: backtrack.Pcre, ignore_case: false, newline: false)
     match backtrack.new(long, options) {
         Error(backtrack.TooBig(_)) => Ok(()),
-        Error(_) => Error("a long pattern: another error"),
+        Error(backtrack.Pattern(..)) => Error("a long pattern: another error"),
         Ok(_) => Error("a long pattern: accepted"),
     }
 }

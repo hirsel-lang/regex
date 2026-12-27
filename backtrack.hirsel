@@ -172,7 +172,7 @@ pub fn new_bytes(
             }
             Error(Pattern(at: at - wide, kind))
         },
-        Error(e) => Error(e),
+        Error(TooBig(size)) => Error(TooBig(size)),
     }
 }
 
@@ -262,7 +262,43 @@ fn posix_regex(pattern: Bytes, options: Options, charset: regex.Charset) -> Resu
             let kind = match e.kind {
                 regex.UnsupportedBackreference => UnknownGroup,
                 regex.UnsupportedCollation | regex.NestLimitExceeded => Unsupported,
-                _ => Invalid,
+                regex.CaptureLimitExceeded
+                    | regex.ClassEscapeInvalid
+                    | regex.ClassNameInvalid
+                    | regex.ClassRangeInvalid
+                    | regex.ClassRangeLiteral
+                    | regex.ClassUnclosed
+                    | regex.DecimalEmpty
+                    | regex.DecimalInvalid
+                    | regex.EscapeHexEmpty
+                    | regex.EscapeHexInvalid
+                    | regex.EscapeHexInvalidDigit
+                    | regex.EscapeUnexpectedEof
+                    | regex.EscapeUnrecognized
+                    | regex.FlagDanglingNegation
+                    | regex.FlagDuplicate
+                    | regex.FlagRepeatedNegation
+                    | regex.FlagUnexpectedEof
+                    | regex.FlagUnrecognized
+                    | regex.GroupNameDuplicate
+                    | regex.GroupNameEmpty
+                    | regex.GroupNameInvalid
+                    | regex.GroupNameUnexpectedEof
+                    | regex.GroupUnclosed
+                    | regex.GroupUnopened
+                    | regex.RepetitionCountInvalid
+                    | regex.RepetitionCountDecimalEmpty
+                    | regex.RepetitionCountUnclosed
+                    | regex.RepetitionMissing
+                    | regex.SpecialWordBoundaryUnclosed
+                    | regex.SpecialWordBoundaryUnrecognized
+                    | regex.SpecialWordOrRepetitionUnexpectedEof
+                    | regex.UnicodeClassInvalid
+                    | regex.UnsupportedLookAround
+                    | regex.UnicodeNotAllowed
+                    | regex.InvalidUtf8
+                    | regex.UnicodePropertyNotFound
+                    | regex.UnicodePropertyValueNotFound => Invalid,
             }
             return Error(Pattern(at: e.at, kind))
         },
@@ -1044,7 +1080,25 @@ fn record(re: Regex, mut w: Scratch, begin: u64, pos: u64) {
 fn pcre_word(c: char) -> bool {
     match char.category(c) {
         Lu | Ll | Lt | Lm | Lo | Mn | Nd | Nl | No | Pc => true,
-        _ => false,
+        std.char.Mc
+            | std.char.Me
+            | std.char.Pd
+            | std.char.Ps
+            | std.char.Pe
+            | std.char.Pi
+            | std.char.Pf
+            | std.char.Po
+            | std.char.Sm
+            | std.char.Sc
+            | std.char.Sk
+            | std.char.So
+            | std.char.Zs
+            | std.char.Zl
+            | std.char.Zp
+            | std.char.Cc
+            | std.char.Cf
+            | std.char.Co
+            | std.char.Cn => false,
     }
 }
 
@@ -1096,7 +1150,7 @@ fn holds(charset: regex.Charset, code: u64, data: Bytes, at: u64, pos: u64) -> b
             stray = false
             pcre_word(c)
         },
-        _ => false,
+        None | Some(..) => false,
     }
     let after = match regex.scalar_at(data, pos) {
         Some((c, _)) => {

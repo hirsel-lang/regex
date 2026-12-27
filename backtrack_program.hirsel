@@ -425,7 +425,28 @@ fn raise_fence(b: Compiler, mut start: Start) {
                 start.loose = inst.b == 0
                 return
             },
-            _ => return,
+            backtrack.Char
+                | backtrack.CharFolded
+                | backtrack.OneOf
+                | backtrack.RunGreedy
+                | backtrack.RunLazy
+                | backtrack.RunAll
+                | backtrack.Split
+                | backtrack.Jump
+                | backtrack.GroupEnd
+                | backtrack.GroupLast
+                | backtrack.Same
+                | backtrack.SameFolded
+                | backtrack.LookEnd
+                | backtrack.AtomicEnd
+                | backtrack.StepBack
+                | backtrack.Zero
+                | backtrack.Count
+                | backtrack.Enter
+                | backtrack.Mark
+                | backtrack.Again
+                | backtrack.Leave
+                | backtrack.Accept => return,
         }
     }
 }
@@ -440,7 +461,32 @@ fn copied(b: Compiler, from: u64) -> u32 {
                 pc += 1
             },
             Same => return COPY | inst.a,
-            _ => return 0,
+            backtrack.Char
+                | backtrack.CharFolded
+                | backtrack.OneOf
+                | backtrack.RunGreedy
+                | backtrack.RunLazy
+                | backtrack.RunAll
+                | backtrack.Split
+                | backtrack.Jump
+                | backtrack.GroupStart
+                | backtrack.GroupEnd
+                | backtrack.GroupLast
+                | backtrack.SameFolded
+                | backtrack.LookStart
+                | backtrack.LookEnd
+                | backtrack.LookText
+                | backtrack.AtomicStart
+                | backtrack.AtomicEnd
+                | backtrack.StepBack
+                | backtrack.Zero
+                | backtrack.Count
+                | backtrack.Enter
+                | backtrack.Mark
+                | backtrack.Again
+                | backtrack.Leave
+                | backtrack.Keep
+                | backtrack.Accept => return 0,
         }
     }
 }
@@ -485,7 +531,33 @@ fn find_twin(b: Compiler, mut start: Start) {
                 }
                 return
             },
-            _ => return,
+            backtrack.Char
+                | backtrack.CharFolded
+                | backtrack.OneOf
+                | backtrack.RunGreedy
+                | backtrack.RunLazy
+                | backtrack.RunAll
+                | backtrack.Split
+                | backtrack.Jump
+                | backtrack.GroupStart
+                | backtrack.GroupEnd
+                | backtrack.GroupLast
+                | backtrack.Same
+                | backtrack.SameFolded
+                | backtrack.LookStart
+                | backtrack.LookEnd
+                | backtrack.LookText
+                | backtrack.AtomicStart
+                | backtrack.AtomicEnd
+                | backtrack.StepBack
+                | backtrack.Zero
+                | backtrack.Count
+                | backtrack.Enter
+                | backtrack.Mark
+                | backtrack.Again
+                | backtrack.Leave
+                | backtrack.Keep
+                | backtrack.Accept => return,
         }
     }
 }
@@ -526,7 +598,32 @@ fn plain_steps(b: Compiler, back: u64, mut conditions: List[Condition]) -> u64 {
                 behind = false
             },
             Accept => return cost,
-            _ => return 0,
+            backtrack.RunGreedy
+                | backtrack.RunLazy
+                | backtrack.RunAll
+                | backtrack.Split
+                | backtrack.Jump
+                | backtrack.GroupStart
+                | backtrack.GroupEnd
+                | backtrack.GroupLast
+                | backtrack.Check
+                | backtrack.PosixCheck
+                | backtrack.Same
+                | backtrack.SameFolded
+                | backtrack.LookStart
+                | backtrack.LookEnd
+                | backtrack.LookText
+                | backtrack.AtomicStart
+                | backtrack.AtomicEnd
+                | backtrack.StepBack
+                | backtrack.Zero
+                | backtrack.Count
+                | backtrack.Enter
+                | backtrack.Mark
+                | backtrack.Again
+                | backtrack.Leave
+                | backtrack.Keep
+                | backtrack.Visit => return 0,
         }
     }
     0
@@ -592,7 +689,22 @@ fn follower(b: Compiler, from: u64) -> u64 {
             Jump => {
                 pc = int.widen(inst.a)
             },
-            _ => return pc,
+            backtrack.Char
+                | backtrack.CharFolded
+                | backtrack.OneOf
+                | backtrack.RunGreedy
+                | backtrack.RunLazy
+                | backtrack.RunAll
+                | backtrack.Split
+                | backtrack.Same
+                | backtrack.SameFolded
+                | backtrack.LookEnd
+                | backtrack.AtomicEnd
+                | backtrack.StepBack
+                | backtrack.Count
+                | backtrack.Again
+                | backtrack.Leave
+                | backtrack.Accept => return pc,
         }
     }
 }
@@ -658,7 +770,21 @@ fn measure(mut b: Compiler, i: u64) -> Width {
                 measure(mut b, b.groups[n.a])
             }
         },
-        _ => Width(lo: 0, hi: 0),
+        regex.Root
+            | regex.Arm
+            | regex.Flags
+            | regex.FixedByte
+            | regex.Dot
+            | regex.Assert
+            | regex.Perl
+            | regex.Property
+            | regex.Class
+            | regex.Segment
+            | regex.Range
+            | regex.Ascii
+            | regex.Empty
+            | regex.Look
+            | regex.KeepStart => Width(lo: 0, hi: 0),
     }
     b.depth -= 1
     b.widths[i] = w
@@ -950,7 +1076,18 @@ fn emit_node(mut b: Compiler, i: u64) -> Result[(), Error] {
             b.code[start].c = int.narrow(here(b))
         },
         regex.Repeat => emit_repeat(mut b, i)?,
-        _ => {},
+        regex.Root
+            | regex.Arm
+            | regex.Flags
+            | regex.FixedByte
+            | regex.Dot
+            | regex.Perl
+            | regex.Property
+            | regex.Class
+            | regex.Segment
+            | regex.Range
+            | regex.Ascii
+            | regex.Empty => {},
     }
     if 20 * list.len(b.code) + 4 * list.len(b.ranges) > regex.SIZE_LIMIT {
         return Error(TooBig(regex.SIZE_LIMIT))
@@ -1161,7 +1298,24 @@ fn anchored(b: Compiler, i: u64, lines: bool) -> bool {
                 || n.a == regex.START_TEXT
                 || (n.a == regex.START_LINE && (n.b & regex.MULTILINE) == 0),
             regex.Capture | regex.Scoped | regex.Atomic => anchored(b, first, lines),
-            _ => false,
+            regex.Root
+                | regex.Arm
+                | regex.Flags
+                | regex.Repeat
+                | regex.Literal
+                | regex.FixedByte
+                | regex.Dot
+                | regex.Perl
+                | regex.Property
+                | regex.Class
+                | regex.Segment
+                | regex.Range
+                | regex.Ascii
+                | regex.Empty
+                | regex.CharSet
+                | regex.Reference
+                | regex.Look
+                | regex.KeepStart => false,
         }
         if !holds {
             return false
@@ -1318,7 +1472,19 @@ fn held_in(
             regex.Capture
                 | regex.Scoped
                 | regex.Atomic => held_in(nodes, ranges, i, mut best, mut now),
-            _ => end_text(mut best, mut now),
+            regex.Root
+                | regex.Arm
+                | regex.Flags
+                | regex.Repeat
+                | regex.FixedByte
+                | regex.Dot
+                | regex.Perl
+                | regex.Property
+                | regex.Class
+                | regex.Segment
+                | regex.Range
+                | regex.Ascii
+                | regex.Reference => end_text(mut best, mut now),
         }
         i = n.successor
     }
@@ -1330,7 +1496,24 @@ cold fn merge_arms(mut nodes: List[regex.Node], mut ranges: List[u32], charset: 
         let group = list.len(nodes) - 1 - k
         match nodes[group].kind {
             regex.Capture | regex.Scoped | regex.Atomic | regex.Look => {},
-            _ => {
+            regex.Root
+                | regex.Arm
+                | regex.Flags
+                | regex.Repeat
+                | regex.Literal
+                | regex.FixedByte
+                | regex.Dot
+                | regex.Assert
+                | regex.Perl
+                | regex.Property
+                | regex.Class
+                | regex.Segment
+                | regex.Range
+                | regex.Ascii
+                | regex.Empty
+                | regex.CharSet
+                | regex.Reference
+                | regex.KeepStart => {
                 if group != 0 {
                     continue
                 }
@@ -1462,7 +1645,19 @@ fn walk_lead(nodes: List[regex.Node], ranges: List[u32], group: u64, mut walk: L
                     return false
                 }
             },
-            _ => return false,
+            regex.Root
+                | regex.Arm
+                | regex.Flags
+                | regex.Repeat
+                | regex.FixedByte
+                | regex.Dot
+                | regex.Perl
+                | regex.Property
+                | regex.Class
+                | regex.Segment
+                | regex.Range
+                | regex.Ascii
+                | regex.Reference => return false,
         }
         if walk.far > LEAD_REACH {
             return false
@@ -1574,6 +1769,20 @@ fn loosen_node(mut nodes: List[regex.Node], i: u64, copies: u64) {
         regex.Assert | regex.Look | regex.KeepStart => {
             nodes[i].kind = regex.Empty
         },
-        _ => {},
+        regex.Root
+            | regex.Arm
+            | regex.Flags
+            | regex.Literal
+            | regex.FixedByte
+            | regex.Dot
+            | regex.Perl
+            | regex.Property
+            | regex.Class
+            | regex.Segment
+            | regex.Range
+            | regex.Ascii
+            | regex.Empty
+            | regex.CharSet
+            | regex.Reference => {},
     }
 }

@@ -258,7 +258,12 @@ fn dfa_look(kind: AssertKind, mode: u64, left: u32, right: u32) -> bool {
                         )
                 )
         },
-        _ => {
+        regex.WordBoundary
+            | regex.NotWordBoundary
+            | regex.WordStart
+            | regex.WordEnd
+            | regex.WordStartHalf
+            | regex.WordEndHalf => {
             let unicode = (mode & UNICODE) != 0
             word_assertion(
                 kind,

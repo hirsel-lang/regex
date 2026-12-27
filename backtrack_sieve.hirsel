@@ -206,7 +206,21 @@ fn reach(b: Compiler, i: u64, from: u64, mut r: Reach) -> u64 {
             out
         },
         regex.Reference => reach_open(mut r, from),
-        _ => from,
+        regex.Root
+            | regex.Arm
+            | regex.Flags
+            | regex.FixedByte
+            | regex.Dot
+            | regex.Assert
+            | regex.Perl
+            | regex.Property
+            | regex.Class
+            | regex.Segment
+            | regex.Range
+            | regex.Ascii
+            | regex.Empty
+            | regex.Look
+            | regex.KeepStart => from,
     }
 }
 
