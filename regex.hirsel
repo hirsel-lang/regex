@@ -385,10 +385,17 @@ pub fn byte_find(re: ByteRegex, mut c: Cache, data: Bytes, at: u64) -> Option[Ma
     find_bytes(re.regex, mut c, data, at)
 }
 
+// After this many misses, a literal closer than MISS_BYTES on average has saved nothing.
+const MANY_MISSES: u64 = 16
+
+// About the bytes the automaton reads in the time one miss takes.
+const MISS_BYTES: u64 = 64
+
 fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Option[Match], ()] {
     let end = list.len(data)
     let mut lo = at
     let mut min_pre_start = at
+    let mut misses = 0u64
     // A prefix takes gap bytes at least, so no needle is nearer to lo.
     let mut from = int.saturating_add(at, re.pref_plan.gap)
     while from <= end {
@@ -416,6 +423,11 @@ fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Op
             },
             Missing => {},
             Retry => return Error(()),
+        }
+        misses += 1
+        if misses >= MANY_MISSES && needle - at < misses * MISS_BYTES {
+            // Every match still to find holds a later needle, so little is read again.
+            return Error(())
         }
         // The eligibility proof excludes the needle's first byte from the
         // prefix, so a later prefix cannot cross this rejected literal.

@@ -587,6 +587,9 @@ type ChainEnd: key = Matched(Match) | Absent | Undecided(u64, u64)
 // A failed candidate may read this far before it counts as read text.
 const CHAIN_FREE: u64 = 64
 
+// About the bytes the automaton reads in the time one miss of a chain takes.
+const CHAIN_MISS_BYTES: u64 = 24
+
 fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
     let len = list.len(data)
     let back = scans_reverse(re.pref_plan.kind)
@@ -596,6 +599,7 @@ fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
     let mut floor = at
     let mut read = at
     let mut hits = re.pref_plan.hits
+    let mut misses = 0u64
     loop {
         let found = if single {
             list.next_hit(data, re.prefilter, mut hits, from)
@@ -615,6 +619,10 @@ fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
         if hit < read {
             return Undecided(resume, read)
         }
+        if misses >= MANY_MISSES && hit - at < misses * CHAIN_MISS_BYTES {
+            return Undecided(resume, resume)
+        }
+        misses += 1
         from = hit + 1
         floor = from
         if let RunBack(run) = chain.steps[0].op {
