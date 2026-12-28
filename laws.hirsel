@@ -1649,6 +1649,26 @@ fn exact_set_rejects_partial_prefixes() -> Result[(), ()] {
     holds(find(re, mut c, "axby", 0) == Some(Match(start: 2, end: 4)))
 }
 
+/// The first place without a word boundary is inside the scalar, however much ASCII is before it.
+@test
+fn an_empty_match_inside_a_scalar_after_ascii() -> Result[(), String] {
+    let re = new("(?-u:\\B)") ?=> |_| "compile"
+    let mut c = cache(re)
+    for n in 0u64 .. 70 {
+        let mut text = string.new()
+        string.push_repeat(mut text, "a.", n)
+        string.push(mut text, "a€")
+        let place = 2 * n + 2
+        for at in [0u64, n, place] {
+            if find_bytes(re, mut c, string.as_bytes(text), at)
+                != Some(Match(start: place, end: place)) {
+                return Error("n=\(n) at=\(at)")
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Literals go on past a group, and the group still holds its own text.
 @test
 fn groups_inside_literals() -> Result[(), String] {

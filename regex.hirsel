@@ -841,6 +841,20 @@ fn holds_invalid(data: Bytes, span: Match) -> bool {
     false
 }
 
+fn past_ascii(data: Bytes, from: u64, end: u64) -> u64 {
+    let mut at = from
+    while end - at >= 32 && simd.bitmask((list.lanes(data, at) : Simd[u8, 32])) == 0 {
+        at += 32
+    }
+    while end - at >= 8 && (list.word_le(data, at) : u64) & 0x8080808080808080 == 0 {
+        at += 8
+    }
+    while at < end && data[at] < 0x80 {
+        at += 1
+    }
+    at
+}
+
 /// The first match at or after `at` in bytes that need not be text. `at` is any offset up to
 /// the length, inside a scalar too, and past the length the call fails with `Bounds`. A byte
 /// that is no part of a UTF-8 scalar matches nothing. An empty match may stand at any offset,
@@ -868,7 +882,13 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
         None => list.len(data),
     }
     let mut fails_inside = false
-    for i in at .. end {
+    let mut next = at
+    while next < end {
+        let i = past_ascii(data, next, end)
+        if i == end {
+            break
+        }
+        next = i + 1
         if !continues(data, i) {
             continue
         }

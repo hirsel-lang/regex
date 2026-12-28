@@ -59,11 +59,13 @@ jobs:
         hirsel.ai/regex@2/posix_cases/byte_cases_agree
         hirsel.ai/regex@2/posix_cases/posix_cases_agree
         hirsel.ai/regex@2/re2_search/re2_search_log
+        hirsel.ai/regex@2/regex/an_empty_match_inside_a_scalar_after_ascii
         hirsel.ai/regex@2/regex/backreference_run_suffixes
         hirsel.ai/regex@2/regex/c5_dfa_accel_differential_against_pike
         hirsel.ai/regex@2/regex/c5_memmem_adversarial_linear
         hirsel.ai/regex@2/regex/c5_teddy_widths_and_alignments_differential
         hirsel.ai/regex@2/regex/cached_terminal_edges
+        hirsel.ai/regex@2/regex/column_scans_agree_with_the_unfiltered_search
         hirsel.ai/regex@2/regex/count_nullable_cached_starts
         hirsel.ai/regex@2/regex/delimited_nonempty_and_fallback
         hirsel.ai/regex@2/regex/delimited_simd_boundaries
@@ -78,6 +80,7 @@ jobs:
         hirsel.ai/regex@2/regex/exact_single_literal_differential
         hirsel.ai/regex@2/regex/full_literal_and_bounded_tail
         hirsel.ai/regex@2/regex/go_find_tests
+        hirsel.ai/regex@2/regex/groups_inside_literals
         hirsel.ai/regex@2/regex/lazy_stage_replace_parity
         hirsel.ai/regex@2/regex/literal_arms_preserve_priority_and_confirm_every_bucket
         hirsel.ai/regex@2/regex/nested_alt_prefilter_and_replacements
