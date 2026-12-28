@@ -1620,16 +1620,16 @@ fn ends_anywhere(h: Hir, node: u64) -> bool {
 
 // A search for literals that every match holds, where they are much rarer than what plan looks
 // for. Only the lines that hold one can hold a match. The plan's node_id is where the pattern
-// before the literal ends, if a search can check that part. The number is the bytes to skip for
+// before the literal ends, if a search can run that part back from there. The number is the bytes to skip for
 // each line, or 0 to look for what plan does and then for the literal in the rest of the line.
 cold fn choose_required(
     h: Hir,
     plan: Prefilter,
     chosen: Needles,
     mut needles: Needles,
-) -> (Prefilter, u64) {
+) -> (Prefilter, u64, bool) {
     if plan.complete {
-        return (no_prefilter(), 0)
+        return (no_prefilter(), 0, false)
     }
     let cost = if plan.kind == NoPrefilter {
         NO_COST
@@ -1637,7 +1637,7 @@ cold fn choose_required(
         needles_cost(chosen)
     }
     if cost < 4 || !stays_in_line(h) {
-        return (no_prefilter(), 0)
+        return (no_prefilter(), 0, false)
     }
     let mut best = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST, node: 0)
     let mut nodes_left = REQUIRED_NODES
@@ -1655,17 +1655,18 @@ cold fn choose_required(
     } else {
         required_in_arms(h, 0, mut needles, mut best, true, 0, mut nodes_left)
     }
-    if scans_reverse(plan.kind) || ends_anywhere(h, best.node) {
+    if scans_reverse(plan.kind) {
         best.node = 0
     }
-    let most = if best.node == 0 {
-        REQUIRED_COST
-    } else {
+    let checked = best.node != 0 && !ends_anywhere(h, best.node)
+    let most = if checked {
         CHECKED_COST
+    } else {
+        REQUIRED_COST
     }
     // At the same cost it is most likely the literal that plan looks for.
     if best.cost > most || best.cost == cost || (root.more != 0 && best.cost > cost) {
-        return (no_prefilter(), 0)
+        return (no_prefilter(), 0, false)
     }
     let pace = if best.cost <= cost / 4 {
         RARE_PACE
@@ -1675,7 +1676,7 @@ cold fn choose_required(
         best.node = 0
         0
     } else {
-        return (no_prefilter(), 0)
+        return (no_prefilter(), 0, false)
     }
     for i in 0u64 .. best.end {
         needles.values[i] = best.values[i]
@@ -1683,7 +1684,7 @@ cold fn choose_required(
     needles.end = best.end
     let mut wanted = choose_prefix(mut needles)
     wanted.node_id = best.node
-    (wanted, pace)
+    (wanted, pace, checked && best.node != 0)
 }
 
 fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {

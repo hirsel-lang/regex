@@ -1631,6 +1631,8 @@ type DfaQuery: key {
     entry: u64,
     ordinary_entry: bool,
     skip_enabled: bool,
+    // Whether the first match seen ends the search.
+    early: bool,
 }
 
 type DfaRun: key {
@@ -1772,7 +1774,7 @@ fn dfa_search(
                     row = edge
                 } else {
                     let after = edge ^ int.widen(DFA_MATCH)
-                    if after >= live || after == 0 {
+                    if query.early || after >= live || after == 0 {
                         break
                     }
                     matched_pos = pos
@@ -1789,7 +1791,7 @@ fn dfa_search(
                     row = edge
                 } else {
                     let after = edge ^ int.widen(DFA_MATCH)
-                    if after >= live || after == 0 {
+                    if query.early || after >= live || after == 0 {
                         terminal = after == 0
                         break
                     }
@@ -1848,6 +1850,9 @@ fn dfa_search(
         }
         if (edge & DFA_MATCH) != 0 {
             matched_pos = pos
+            if query.early {
+                break
+            }
         }
         state = edge & DFA_TARGET
         if pos == limit || state == DFA_DEAD {
@@ -1900,6 +1905,7 @@ fn scan_ahead(
     data: Bytes,
     begin: u64,
     start: u32,
+    early: bool,
 ) -> Scan {
     // A direction that is sitting out searches has no start states, and stops here.
     let mut row: u64 = int.widen(start)
@@ -1944,7 +1950,7 @@ fn scan_ahead(
             row = edge
         } else {
             let after = edge ^ int.widen(DFA_MATCH)
-            if after >= live || after == 0 {
+            if early || after >= live || after == 0 {
                 break
             }
             matched = pos
@@ -1962,7 +1968,8 @@ fn scan_ahead(
     if edge == DFA_UNKNOWN || edge == DFA_QUIT {
         return Scan(row, pos, matched, hit_at: begin, done: false)
     }
-    if pos != list.len(data) && edge & DFA_TARGET != DFA_DEAD {
+    let over = early && edge >= DFA_MATCH
+    if pos != list.len(data) && edge & DFA_TARGET != DFA_DEAD && !over {
         return Scan(row, pos, matched, hit_at: begin, done: false)
     }
     if edge >= DFA_MATCH {
@@ -1987,6 +1994,7 @@ fn scan_behind(
     begin: u64,
     limit: u64,
     start: u32,
+    early: bool,
 ) -> Scan {
     // A direction that is sitting out searches has no start states, and stops here.
     let mut row: u64 = int.widen(start)
@@ -2032,7 +2040,7 @@ fn scan_behind(
             row = edge
         } else {
             let after = edge ^ int.widen(DFA_MATCH)
-            if after >= live || after == 0 {
+            if early || after >= live || after == 0 {
                 break
             }
             matched = pos
@@ -2050,7 +2058,8 @@ fn scan_behind(
     if edge == DFA_UNKNOWN || edge == DFA_QUIT {
         return Scan(row, pos, matched, hit_at: begin, done: false)
     }
-    if pos != limit && edge & DFA_TARGET != DFA_DEAD {
+    let over = early && edge >= DFA_MATCH
+    if pos != limit && edge & DFA_TARGET != DFA_DEAD && !over {
         return Scan(row, pos, matched, hit_at: begin, done: false)
     }
     if edge >= DFA_MATCH {
@@ -2072,9 +2081,11 @@ fn scan_half(scan: Scan) -> Half {
     }
 }
 
-// Finds where the leftmost-first match that starts at at ends.
-fn confirm_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
-    let scan = scan_ahead(re, mut c.work, c.forward, data, at, stored_entry(c.work, c.forward))
+// Finds where the leftmost-first match that starts at at ends, or if early where the first of
+// the matches that start there does.
+fn confirm_run(re: Regex, mut c: Cache, data: Bytes, at: u64, early: bool) -> DfaRun {
+    let entry = stored_entry(c.work, c.forward)
+    let scan = scan_ahead(re, mut c.work, c.forward, data, at, entry, early)
     if scan.done {
         return DfaRun(half: scan_half(scan), stopped_at: scan.pos, hit_at: at)
     }
@@ -2084,16 +2095,21 @@ fn confirm_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
         entry: re.anchored,
         ordinary_entry: false,
         skip_enabled: false,
+        early,
     )
     dfa_search(re, re.forward, mut c.work, c.forward, q, data, scan)
 }
 
-// Finds the leftmost start, not before limit, of a prefix that ends at end.
-fn prefix_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
-    prefix_run(re, mut c, data, end, limit).half
-}
-
-fn prefix_run(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> DfaRun {
+// Finds the leftmost start, not before limit, of a prefix that ends at end, or if early the
+// rightmost.
+fn prefix_run(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    end: u64,
+    limit: u64,
+    early: bool,
+) -> DfaRun {
     let scan = scan_behind(
         re,
         mut c.work,
@@ -2102,6 +2118,7 @@ fn prefix_run(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Dfa
         end,
         limit,
         stored_entry(c.work, c.reverse),
+        early,
     )
     if scan.done {
         return DfaRun(half: scan_half(scan), stopped_at: scan.pos, hit_at: end)
@@ -2112,11 +2129,12 @@ fn prefix_run(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Dfa
         entry: re.pref_reverse_start,
         ordinary_entry: false,
         skip_enabled: false,
+        early,
     )
     dfa_search(re, re.reverse, mut c.work, c.reverse, q, data, scan)
 }
 
-fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
+fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64, early: bool) -> DfaRun {
     let mut first = at
     if c.forward.start_bit != 0 && c.work[c.forward.header + H_COOLDOWN] == 0 {
         // Every match starts with the literal, so the scan does too.
@@ -2126,7 +2144,7 @@ fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
         first = hit
     }
     let start = stored_start(re, c.work, c.forward, data, first)
-    let scan = scan_ahead(re, mut c.work, c.forward, data, first, start)
+    let scan = scan_ahead(re, mut c.work, c.forward, data, first, start, early)
     if scan.done {
         // The bytes that the literal skipped count as read when the table thrashes.
         if first != at && c.work[c.forward.header + H_CLEARS] != 0 {
@@ -2140,17 +2158,18 @@ fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
         entry: re.start,
         ordinary_entry: true,
         skip_enabled: true,
+        early,
     )
     dfa_search(re, re.forward, mut c.work, c.forward, q, data, scan)
 }
 
 fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
-    forward_run(re, mut c, data, at).half
+    forward_run(re, mut c, data, at, false).half
 }
 
 fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
     let entry = stored_start(re, c.work, c.reverse, data, end)
-    let scan = scan_behind(re, mut c.work, c.reverse, data, end, limit, entry)
+    let scan = scan_behind(re, mut c.work, c.reverse, data, end, limit, entry, false)
     if scan.done {
         return scan_half(scan)
     }
@@ -2160,6 +2179,7 @@ fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> 
         entry: re.reverse_start,
         ordinary_entry: true,
         skip_enabled: false,
+        early: false,
     )
     dfa_search(re, re.reverse, mut c.work, c.reverse, q, data, scan).half
 }

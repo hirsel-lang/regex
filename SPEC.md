@@ -50,6 +50,7 @@ pub fn group_index(re: Regex, name: String) -> Option[u64]
 pub fn is_match(re: Regex, mut c: Cache, s: String, at: u64) -> bool
 pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match]
 pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match]
+pub fn find_end_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u64]
 pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> bool
 pub type Progress: key = Found | NotFound | Paused
 pub fn capture_search(at: u64) -> CaptureSearch
@@ -196,6 +197,7 @@ A search of `s` from `at` gives the crate's `find_at(s, at)` answer: the **leftm
   - **Bytes that belong to no scalar**, such as a lone continuation byte or a scalar cut short by the end of `data`, match nothing: not `.`, not a negated class, not `\W`. So a match that is not empty starts and ends at scalar boundaries, and from inside a scalar it starts after that scalar.
   - **Empty matches** may stand at any offset, inside a scalar too: `[a-z]*` on `"é"` from 1 gives `[1,1)`. Only there can the answer on valid UTF-8 differ from `find`'s, and from a scalar boundary only through an ASCII assertion such as `(?-u:\B)`.
   - **Assertions.** `^`, `$` and the ASCII word assertions look at single bytes. A Unicode word assertion takes a byte that belongs to no scalar for a non-word scalar, and `\B`, `\b{start-half}` and `\b{end-half}` fail beside one on a side they look at. So no Unicode word assertion holds inside a scalar. In a POSIX syntax such a byte counts, as in glibc, for the Latin-1 character with its value: `\xc3` is a word scalar there and `\xa9` is not, and `\B` may hold beside either. The crate differs in one place: behind stray continuation bytes that follow a whole scalar it still sees that scalar, so `\bbar` is missing from `foo\x80bar` there though found in `foo\xFFbar`. Here it is found in both.
+- `find_end_bytes(re, mut c, data, at)` is `None` exactly when `find_bytes` is. Otherwise it gives the end of some match that starts no earlier than the match of `find_bytes`. When no match of the pattern holds a line feed, that end is on the line of the match of `find_bytes`. It reads no more of `data` than shows that there is a match, so a search for matching lines needs neither the start nor the full length.
 
 ```hirsel
 fn leftmost_first(re: regex.Regex) -> Option[regex.Match] {   // re from new("ab|abc")
@@ -277,7 +279,7 @@ The package is ordinary Hirsel code: it has no bodiless function and adds no cor
 - **`cache(re)`** is `cache_with_budget(re, b)`, and `cache_bytes(re)` is `cache_bytes_with_budget(re, b)`, for the budget `b` the pattern asks for: `4 × W(S)` bytes with `S = 16 × Nf`, at least 64 and at most 512, or `DEFAULT_CACHE_BUDGET` (262,144) when that is less. The pattern `a` gets 96 states in 21,528 bytes.
 - **`groups(re)`** makes one `List[u64]` of `2 × group_len(re)` words and admits `round8(16 × group_len(re))` bytes in one admission, or raises `Capacity`.
 - **Clones.** Every word of a cache's and a groups' list is written, so a list's length is its capacity, and `clone` admits exactly the cache's `cache_bytes_with_budget(re, budget)` or `round8(16 × group_len(re))` again ([MEM-17](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/memory.md#mem-17-clone)).
-- **Searching admits nothing.** `is_match`, `find`, `find_bytes`, `captures`, `next`, `next_captures` and `count` call no allocating operation, on any path: clearing, restarting and falling back included. They write only into the `Cache`, `Groups` and `Cursor` they are lent.
+- **Searching admits nothing.** `is_match`, `find`, `find_bytes`, `find_end_bytes`, `captures`, `next`, `next_captures` and `count` call no allocating operation, on any path: clearing, restarting and falling back included. They write only into the `Cache`, `Groups` and `Cursor` they are lent.
 
 **Automaton states.** A state is named by its set of automaton states and the byte context beside it. A forward key lists the states in priority order. A reverse key has no order, so when its states outnumber the 32-bit words of one bit per reverse state, it is stored as those bits instead; the states of a class's reversed byte automaton that share a last byte make such keys. Either form is one entry of the same key arena.
 

@@ -46,6 +46,7 @@ fn strip_prefilter(re: Regex) -> Regex {
         required: list.new(),
         required_plan: no_prefilter(),
         required_pace: 0,
+        required_checked: false,
         chain: None,
         pref_reverse_start: re.pref_reverse_start,
         charge: re.charge,
@@ -998,6 +999,48 @@ fn gen_chain_haystack(mut r: LawRng) -> String {
     take out
 }
 
+/// Whether `find_end_bytes` answers when the oracle does. By line its end is on the line of the
+/// oracle's match, so walking the lines by it stops at the lines the oracle stops at.
+fn ends_agree(
+    re: Regex,
+    mut c: Cache,
+    mut pike: Cache,
+    mut g: Groups,
+    data: Bytes,
+    by_line: bool,
+) -> bool {
+    let mut at = 0u64
+    loop {
+        // The oracle takes no empty match inside a scalar, where find_bytes does.
+        let want = if re.can_empty && !re.anywhere {
+            find_bytes(re, mut pike, data, at)
+        } else {
+            pike_captures_oracle(re, mut pike, data, at, mut g)
+        }
+        let got = find_end_bytes(re, mut c, data, at)
+        let (Some(m), Some(end)) = (want, got) else {
+            return want == None && got == None
+        }
+        if end < m.start || end > list.len(data) {
+            return false
+        }
+        if !by_line {
+            return true
+        }
+        let line = match list.find_byte(data, m.start, list.len(data), b'\n') {
+            Some(at) => at,
+            None => list.len(data),
+        }
+        if end > line {
+            return false
+        }
+        if line == list.len(data) {
+            return true
+        }
+        at = line + 1
+    }
+}
+
 /// Randomized cross-engine differential oracle across 300 PRNG patterns, 2000 patterns that are
 /// chains or nearly so, 800 patterns that hold a rare literal, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
 /// default DFA+prefilter, tiny-cache DFA, pure PikeVM (no prefilter), walk cursor,
@@ -1032,7 +1075,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
             lined += 1
             if re.required_pace == 0 {
                 led += 1
-            } else if re.required_plan.node_id != 0 {
+            } else if re.required_checked {
                 checked += 1
             }
         }
@@ -1070,6 +1113,12 @@ fn differential_engines_and_iteration() -> Result[(), String] {
             }
             if cap && !groups_equal(re, g_dfa, g_pike) {
                 return Error("cross-engine captures mismatch on \(pat) hay=\(hay)")
+            }
+
+            let stays = by_line && re.required_plan.kind != NoPrefilter
+            if !ends_agree(re, mut c_dfa, mut c_pike, mut g_pike, data, stays)
+                || !ends_agree(re, mut c_tiny, mut c_pike, mut g_pike, data, stays) {
+                return Error("find_end_bytes mismatch on \(pat) hay=\(hay)")
             }
 
             // Full find_iter (next / next_captures) vs pure PikeVM iteration vs walk cursor.
@@ -1192,6 +1241,10 @@ fn differential_engines_and_iteration() -> Result[(), String] {
             let fb_tiny = find_bytes(re, mut c_tiny, raw, 0)
             if fb_dfa != fb_tiny {
                 return Error("find_bytes DFA vs tiny-cache mismatch on \(pat)")
+            }
+            if !ends_agree(re, mut c_dfa, mut c_pike, mut g_pike, raw, false)
+                || !ends_agree(re, mut c_tiny, mut c_pike, mut g_pike, raw, false) {
+                return Error("find_end_bytes mismatch on \(pat) in bytes")
             }
             if let Some(m) = fb_dfa {
                 if m.start > m.end || m.end > list.len(raw) {

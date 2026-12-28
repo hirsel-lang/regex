@@ -8,6 +8,11 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.8.0
+
+`find_end_bytes` answers where a match is without finding its start or full length. `is_match`
+stops at the first proof of a match too. The rest of the package is unchanged.
+
 ## Changes in 2.7.0
 
 - Both engines let you share a compiled `Regex` or `ByteRegex` across units. Wrap it in
@@ -206,6 +211,10 @@ of the crate's `regex::bytes`. A byte that belongs to no scalar matches nothing.
 any offset up to the length, and an empty match may stand at any offset, inside a character
 too: to step past one, search again from the next byte, or from the next character if your
 caller must not split them.
+
+`find_end_bytes` is for a caller that wants the line of a match, as `grep` does. It stops as
+soon as it knows of a match and returns where that one ends, on the line of the match that
+`find_bytes` gives if the pattern matches no line feed.
 
 ### Patterns of bytes
 

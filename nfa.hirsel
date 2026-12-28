@@ -764,8 +764,8 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         full: false,
         has_assertion: false,
     )
-    let (mut required_plan, required_pace) = if anchored_start {
-        (no_prefilter(), 0u64)
+    let (mut required_plan, required_pace, required_checked) = if anchored_start {
+        (no_prefilter(), 0u64, false)
     } else {
         choose_required(hir, plan, candidates, mut wanted)
     }
@@ -925,6 +925,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         required: take required,
         required_plan,
         required_pace,
+        required_checked,
         chain: take steps,
         pref_reverse_start: pre_reverse,
         charge: charge + 8 * list.len(routes) + 4 * list.len(route_rows),
