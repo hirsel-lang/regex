@@ -2130,6 +2130,7 @@ cold fn folded_steps(h: Hir) -> Option[FoldedSteps] {
     if root.more != 0 {
         return None
     }
+    let mut has_class = false
     let mut steps = FoldedSteps(items: [[0; 6]; 100], end: 0)
     let mut at = solid_item(h, root.first)
     while at != 0 {
@@ -2146,12 +2147,13 @@ cold fn folded_steps(h: Hir) -> Option[FoldedSteps] {
             if n.kind != CharSet || steps.end == MAX_LITERAL_WIDTH {
                 return None
             }
+            has_class = true
             steps.items[steps.end] = folded_step(h, n)?
             steps.end += 1
         }
         at = solid_item(h, n.successor)
     }
-    if steps.end < 2 {
+    if !has_class || steps.end < 2 {
         return None
     }
     Some(steps)
@@ -2166,38 +2168,35 @@ fn step_weight(step: Inline[u8, 6]) -> u64 {
     }
 }
 
-// The scan tests two steps at once. Steps after one that may take several bytes have no fixed
-// offset, so it tests the rarest two before the first of those, or else the leading two.
+// A rare byte suffices on its own. Each earlier wide spelling can move it by up to
+// three bytes. Otherwise compare the first byte with a second, selective column.
 cold fn plan_folded(steps: FoldedSteps) -> Prefilter {
     let mut p = no_prefilter()
     p.kind = Folded
     p.complete = true
     p.width = steps.end
     p.bytes_count = FOLDED_STEP * steps.end
-    let mut fixed = 0u64
-    while fixed < order.min(steps.end, 16) && steps.items[fixed][2] == 0 {
-        fixed += 1
-    }
-    let mut left = 0u64
-    let mut right = 1u64
-    if fixed >= 2 {
-        if step_weight(steps.items[1]) < step_weight(steps.items[0]) {
-            left = 1
-            right = 0
+    let mut gap = 0u64
+    let mut best = 1u64
+    for i in 0u64 .. order.min(steps.end, 16) {
+        let step = steps.items[i]
+        let weight = step_weight(step)
+        if step[2] != 0 {
+            gap += 3
+        } else if weight <= 8 {
+            p.scan_bytes[0] = step[1]
+            p.scan_bytes[1] = step[1] ^ step[0]
+            p.rare_a = i
+            p.gap = gap
+            return p
         }
-        for i in 2u64 .. fixed {
-            let weight = step_weight(steps.items[i])
-            if weight < step_weight(steps.items[left]) {
-                right = left
-                left = i
-            } else if weight < step_weight(steps.items[right]) {
-                right = i
-            }
+        if i > 0 && weight <= step_weight(steps.items[best]) {
+            best = i
         }
     }
-    p.rare_a = left
-    p.rare_b = right
-    p.scan_exact = fixed >= 2
+    p.rare_a = best
+    p.scan_crossed = true
+    p.scan_exact = gap == 0
     p
 }
 
@@ -2209,45 +2208,105 @@ cold fn write_folded(mut table: Bytes, steps: FoldedSteps) {
     }
 }
 
-fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] {
-    let left = p.rare_a
-    let right = p.rare_b
-    let reach = order.max(left, right) + 32
-    let left_mask: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * left])
-    let left_want: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * left + 1])
-    let right_mask: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * right])
-    let right_want: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * right + 1])
-    let mut pos = at
-    while list.len(data) - pos >= reach {
-        let x: Simd[u8, 32] = list.lanes(data, pos + left)
-        let y: Simd[u8, 32] = list.lanes(data, pos + right)
-        let mut votes = simd.eq(x | left_mask, left_want)
-        if p.scan_exact {
-            votes = votes & simd.eq(y | right_mask, right_want)
+// The second column is at most 15 bytes ahead. Together with the first 32 bytes it
+// covers every place where a wide spelling could shift a vote in this block.
+fn skip_folded(data: Bytes, steps: Bytes, col: u64, exact: bool, from: u64) -> u64 noalloc {
+    let xs = list.slice(data, col, list.len(data))
+    let left_mask: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * col])
+    let left_want: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP * col + 1])
+    let right_mask: Simd[u8, 32] = simd.splat(steps[0])
+    let right_want: Simd[u8, 32] = simd.splat(steps[1])
+    let mut pos = from
+    if list.len(xs) < 64 || list.len(data) < 64 {
+        return pos
+    }
+    let last = list.len(xs) - 64
+    let last_y = list.len(data) - 64
+    let high: Simd[u8, 32] = simd.splat(
+        if exact {
+            0u8
         } else {
-            // The first bytes of the other scalars. A zero byte only adds candidates.
-            let first: Simd[u8, 32] = simd.splat(steps[2])
-            let second: Simd[u8, 32] = simd.splat(steps[FOLDED_STEP + 2])
-            let next = simd.eq(y | right_mask, right_want) | simd.eq(y, second)
-            votes = (votes & next) | simd.eq(x, first)
-        }
-        let mut hits = simd.bitmask(votes)
-        while hits != 0 {
-            let start = pos + int.widen(int.trailing_zeros(hits))
-            let end = folded_end(data, steps, start)
-            if end != 0 {
-                return Some(Match(start, end))
+            128u8
+        },
+    )
+    while pos <= last && pos <= last_y {
+        let j = int.wrapping_add(pos, 32)
+        let x0: Simd[u8, 32] = list.lanes(xs, pos)
+        let x1: Simd[u8, 32] = list.lanes(xs, j)
+        let y0: Simd[u8, 32] = list.lanes(data, pos)
+        let y1: Simd[u8, 32] = list.lanes(data, j)
+        let wide = (x0 | x1 | y0) & high
+        let a = simd.eq(x0 | left_mask, left_want) & simd.eq(y0 | right_mask, right_want)
+        let b = simd.eq(x1 | left_mask, left_want) & simd.eq(y1 | right_mask, right_want)
+        if simd.bitmask(wide | a | b) != 0 {
+            if simd.bitmask(wide) != 0 {
+                return pos
             }
-            hits &= int.wrapping_sub(hits, 1)
+            let hits = simd.bitmask(a) | (simd.bitmask(b) << 32)
+            return int.wrapping_add(pos, int.widen(int.trailing_zeros(hits)))
+        }
+        pos = int.wrapping_add(pos, 64)
+    }
+    pos
+}
+
+fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] {
+    let len = list.len(data)
+    if len - at < p.width {
+        return None
+    }
+    let end = len - p.width + 1
+    let mut pos = at
+    while pos < end {
+        if len - pos >= 128 {
+            if p.scan_crossed {
+                pos = skip_folded(data, steps, p.rare_a, p.scan_exact, pos)
+            } else {
+                let next = skip_two(data, p.rare_a, pos, p.scan_bytes[0], p.scan_bytes[1])
+                pos = order.max(pos, int.saturating_sub(next, p.gap))
+            }
+        }
+        if pos >= end {
+            return None
+        }
+        let finish = folded_end(data, steps, pos)
+        if finish != 0 {
+            return Some(Match(start: pos, end: finish))
+        }
+        pos += 1
+        if pos + 32 > end {
+            break
+        }
+        let x: Simd[u8, 32] = list.lanes(data, pos)
+        let y: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let first = simd.eq(x | simd.splat(steps[0]), simd.splat(steps[1]))
+        let second = simd.eq(y | simd.splat(steps[FOLDED_STEP]), simd.splat(steps[FOLDED_STEP + 1]))
+        let votes = (first & (second | simd.eq(y, simd.splat(steps[FOLDED_STEP + 2]))))
+            | simd.eq(x, simd.splat(steps[2]))
+        if let Some(hit) = folded_in(data, steps, pos, simd.bitmask(votes)) {
+            return Some(hit)
         }
         pos += 32
     }
-    while list.len(data) - pos >= p.width {
-        let end = folded_end(data, steps, pos)
-        if end != 0 {
-            return Some(Match(start: pos, end))
+    while pos < end {
+        let finish = folded_end(data, steps, pos)
+        if finish != 0 {
+            return Some(Match(start: pos, end: finish))
         }
         pos += 1
+    }
+    None
+}
+
+fn folded_in(data: Bytes, steps: Bytes, pos: u64, votes: u64) -> Option[Match] {
+    let mut hits = votes
+    while hits != 0 {
+        let start = pos + int.widen(int.trailing_zeros(hits))
+        let end = folded_end(data, steps, start)
+        if end != 0 {
+            return Some(Match(start, end))
+        }
+        hits &= int.wrapping_sub(hits, 1)
     }
     None
 }

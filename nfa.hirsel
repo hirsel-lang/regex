@@ -751,8 +751,15 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         full: false,
         has_assertion: false,
     )
+    let folded = if anchored_start || list.is_empty(hir.ranges) {
+        None
+    } else {
+        folded_steps(hir)
+    }
     let mut plan = if anchored_start {
         no_prefilter()
+    } else if let Some(steps) = folded {
+        plan_folded(steps)
     } else {
         choose_prefilter(hir, mut candidates)
     }
@@ -771,14 +778,6 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     }
     let mut ns = NameLayout(total_count: 0, length: 0)
     names_size(hir, 0, mut ns)
-    let folded = if plan.kind == Teddy {
-        folded_steps(hir)
-    } else {
-        None
-    }
-    if let Some(steps) = folded {
-        plan = plan_folded(steps)
-    }
     let extra = if !longest && plan.kind == Teddy && read(hir.nodes, 0).more != 0 {
         alternatives_size(hir)
     } else {

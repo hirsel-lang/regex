@@ -2562,6 +2562,44 @@ fn c5_dfa_accel_differential_against_pike() -> Result[(), String] {
             }
         }
     }
+    // A wide spelling can move the byte that the scan is looking for, even into the
+    // next block. Check both choices of match priority and a last, incomplete spelling.
+    for (
+        word,
+        spelling,
+    ) in [
+        ("sigma7", "ſIGMA7"),
+        ("lookup_k", "LOOKUP_K"),
+        ("measure_", "MEAſURE_"),
+        ("skew", "ſKEW"),
+        ("jv_parse", "JV_PARſE"),
+    ] {
+        for longest in [false, true] {
+            let options = Options(syntax: Basic, longest, ignore_case: true, newline: true)
+            let re = result.unwrap(new_with(word, options))
+            let mut fast = cache(re)
+            let mut plain = cache(re)
+            let sample = string.as_bytes(spelling)
+            for align in 0u64 .. 64 {
+                let mut data: Bytes = [0xff]
+                for _ in 0u64 .. 95 + align {
+                    list.push(mut data, b'.')
+                }
+                list.extend(mut data, sample)
+                for _ in 0u64 .. 128 {
+                    list.push(mut data, b'.')
+                }
+                list.extend(mut data, sample)
+                list.extend(mut data, list.slice(sample, 0, list.len(sample) - 1))
+                for start in [0u64, 97 + align, list.len(data) - list.len(sample)] {
+                    if find_bytes(re, mut fast, data, start)
+                        != pike_no_prefilter(re, mut plain, data, start) {
+                        return Error("folded mismatch for \(word) align=\(align) start=\(start)")
+                    }
+                }
+            }
+        }
+    }
     // Verify state acceleration actually activates on forward, reverse, multiline, and byte DFAs.
     let mut big = string.from("foo")
     string.push_repeat(mut big, "x", 256)
