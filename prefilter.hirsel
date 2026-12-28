@@ -1378,6 +1378,214 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
     }
 }
 
+// The rarest literals of which every match holds one, among those the walk has seen.
+type Required: key {
+    values: Inline[Needle, 32],
+    end: u64,
+    cost: u64
+}
+
+const MAX_REQUIRED: u64 = 32
+
+const NO_COST: u64 = 0xFFFFFFFFFFFFFFFF
+
+// Literals seen more often than about once in 170 bytes are in too many lines to help.
+const REQUIRED_COST: u64 = 768
+
+// The places in a pattern where a required literal is looked for.
+const REQUIRED_NODES: u64 = 128
+
+// How often a literal comes up, from its two rarest bytes and its length.
+fn needle_cost(needle: Needle) -> u64 {
+    let mut least = 200u64
+    let mut second = 200u64
+    let width = needle_width(needle)
+    for i in 0u64 .. width {
+        let weight = byte_weight(needle.items[i])
+        if weight < least {
+            second = least
+            least = weight
+        } else if weight < second {
+            second = weight
+        }
+    }
+    if width == 1 {
+        least * 64
+    } else {
+        order.max((least * second / 8) >> (width - 2), 1)
+    }
+}
+
+fn needles_cost(needles: Needles) -> u64 {
+    let mut cost = 0u64
+    for i in 0u64 .. needles.end {
+        if needles.values[i].width == 0 {
+            return NO_COST
+        }
+        cost += needle_cost(needles.values[i])
+    }
+    cost
+}
+
+fn required_in_sequence(
+    h: Hir,
+    first: u64,
+    mut scratch: Needles,
+    mut best: Required,
+    depth: u64,
+    mut nodes_left: u64,
+) {
+    let mut id = first
+    while id != 0 && nodes_left != 0 && depth < MAX_WALK_DEPTH {
+        nodes_left -= 1
+        let n = read(h.nodes, id)
+        if n.kind != Assert {
+            scratch.values[0] = blank_needle()
+            scratch.end = 1
+            extract_sequence(h, id, mut scratch, 0, MAX_REQUIRED, 0)
+            let cost = needles_cost(scratch)
+            if cost < best.cost {
+                for i in 0u64 .. scratch.end {
+                    best.values[i] = scratch.values[i]
+                }
+                best.end = scratch.end
+                best.cost = cost
+            }
+        }
+        if n.kind == Repeat && n.a != 0 {
+            required_in_sequence(h, n.first, mut scratch, mut best, depth + 1, mut nodes_left)
+        } else if n.kind == Capture || n.kind == Scoped {
+            required_in_arms(h, id, mut scratch, mut best, depth + 1, mut nodes_left)
+        }
+        id = n.successor
+    }
+}
+
+// Every arm must require a literal, and the set is one from each.
+cold fn required_in_arms(
+    h: Hir,
+    id: u64,
+    mut scratch: Needles,
+    mut best: Required,
+    depth: u64,
+    mut nodes_left: u64,
+) {
+    let head = read(h.nodes, id)
+    if head.more == 0 {
+        required_in_sequence(h, head.first, mut scratch, mut best, depth, mut nodes_left)
+        return
+    }
+    let mut all = Required(values: [blank_needle(); 32], end: 0, cost: 0)
+    let mut arm = id
+    loop {
+        let branch = read(h.nodes, arm)
+        let mut own = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST)
+        required_in_sequence(h, branch.first, mut scratch, mut own, depth, mut nodes_left)
+        if own.cost == NO_COST || all.end + own.end > MAX_REQUIRED {
+            return
+        }
+        for i in 0u64 .. own.end {
+            all.values[all.end + i] = own.values[i]
+        }
+        all.end += own.end
+        all.cost += own.cost
+        if branch.more == 0 {
+            break
+        }
+        arm = branch.more
+    }
+    if all.cost < best.cost {
+        best = all
+    }
+}
+
+// Whether every match lies within one line and no assertion can tell the end of a line from
+// the end of the text.
+fn stays_in_line(h: Hir) -> bool {
+    let mut seen: Inline[bool, 128] = [false; 128]
+    let mut arm = 0u64
+    loop {
+        let branch = read(h.nodes, arm)
+        let mut id = branch.first
+        while id != 0 {
+            possible_ascii(h, id, mut seen, 0)
+            if seen[10] || asserts_end(h, id, 0) {
+                return false
+            }
+            id = read(h.nodes, id).successor
+        }
+        if branch.more == 0 {
+            return true
+        }
+        arm = branch.more
+    }
+}
+
+fn asserts_end(h: Hir, id: u64, depth: u64) -> bool {
+    let n = read(h.nodes, id)
+    if n.kind == Assert {
+        let kind = assert_kind(n.a)
+        let at_lines = (n.b & (MULTILINE | CRLF)) == MULTILINE
+        return kind == EndText || (kind == EndLine && !at_lines)
+    }
+    if depth >= MAX_WALK_DEPTH {
+        return true
+    }
+    if n.kind == Repeat {
+        return asserts_end(h, n.first, depth + 1)
+    }
+    if n.kind == Capture || n.kind == Scoped {
+        let mut arm = id
+        loop {
+            let branch = read(h.nodes, arm)
+            let mut node_id = branch.first
+            while node_id != 0 {
+                if asserts_end(h, node_id, depth + 1) {
+                    return true
+                }
+                node_id = read(h.nodes, node_id).successor
+            }
+            if branch.more == 0 {
+                break
+            }
+            arm = branch.more
+        }
+    }
+    false
+}
+
+// A search for literals that every match holds, where they are much rarer than what plan looks
+// for. Only the lines that hold one can hold a match.
+cold fn choose_required(
+    h: Hir,
+    plan: Prefilter,
+    chosen: Needles,
+    mut needles: Needles,
+) -> Prefilter {
+    if plan.complete {
+        return no_prefilter()
+    }
+    let cost = if plan.kind == NoPrefilter {
+        NO_COST
+    } else {
+        needles_cost(chosen)
+    }
+    if cost < 4 || !stays_in_line(h) {
+        return no_prefilter()
+    }
+    let mut best = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST)
+    let mut nodes_left = REQUIRED_NODES
+    required_in_arms(h, 0, mut needles, mut best, 0, mut nodes_left)
+    if best.cost > REQUIRED_COST || best.cost > cost / 4 {
+        return no_prefilter()
+    }
+    for i in 0u64 .. best.end {
+        needles.values[i] = best.values[i]
+    }
+    needles.end = best.end
+    choose_prefix(mut needles)
+}
+
 fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
     if p.kind == Teddy || p.kind == ExactSet {
         if p.scan_exact {

@@ -19,6 +19,9 @@ pub opaque type Regex: shareable + cross {
     name_text: Bytes,
     prefilter: Bytes,
     pref_plan: Prefilter,
+    // Literals of which every match holds one. Matches of such a pattern stay in one line.
+    required: Bytes,
+    required_plan: Prefilter,
     chain: Option[Chain],
     pref_reverse_start: u64,
     charge: u64,
@@ -489,7 +492,69 @@ fn groups_at(
     }
 }
 
+// A walk over the lines that hold a required literal.
+type LineWalk: key {
+    at: u64,
+    misses: u64,
+    skipped: u64,
+    hits: list.ByteHits,
+}
+
+// How far past a literal its line's end is looked for.
+const LINE_AHEAD: u64 = 512
+
+fn line_walk(re: Regex, at: u64) -> LineWalk {
+    LineWalk(at, misses: 0, skipped: 0, hits: re.required_plan.hits)
+}
+
+// The next stretch that may hold a match, as where its search starts and where the bytes it
+// sees end. It is the rest of the data once the lines passed over no longer pay for the walk.
+fn next_line(re: Regex, data: Bytes, mut w: LineWalk) -> Option[(u64, u64)] {
+    let width = list.len(data)
+    if w.misses >= MANY_MISSES && w.skipped < w.misses * MISS_BYTES {
+        return Some((w.at, width))
+    }
+    let hit = if re.required_plan.kind == Memmem {
+        list.next_hit(data, re.required, mut w.hits, w.at)?
+    } else {
+        prefilter_at(data, re.required, re.required_plan, w.at)?
+    }
+    let line = match list.rfind_byte(data, w.at, hit, b'\n') {
+        Some(before) => before + 1,
+        None => w.at,
+    }
+    let near = order.min(width, hit + LINE_AHEAD)
+    let stop = match list.find_byte(data, hit, near, b'\n') {
+        Some(end) => end,
+        None => width,
+    }
+    w.misses += 1
+    w.skipped += line - w.at
+    w.at = order.min(stop + 1, width)
+    Some((line, stop))
+}
+
 fn search(re: Regex, mut c: Cache, data: Bytes, begin: u64, groups_wanted: u64) -> Option[Match] {
+    if re.required_plan.kind == NoPrefilter {
+        return search_span(re, mut c, data, begin, groups_wanted)
+    }
+    let mut w = line_walk(re, begin)
+    loop {
+        let (line, stop) = next_line(re, data, mut w)?
+        let found = search_span(re, mut c, list.slice(data, 0, stop), line, groups_wanted)
+        if found != None || stop == list.len(data) {
+            return found
+        }
+    }
+}
+
+fn search_span(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    begin: u64,
+    groups_wanted: u64,
+) -> Option[Match] {
     let mut at = begin
     let width = list.len(data)
     let vm_groups: u64 = if re.capture_offsets != None {
@@ -775,6 +840,20 @@ pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: G
 }
 
 fn search_end(re: Regex, mut c: Cache, data: Bytes, begin: u64) -> Option[u64] {
+    if re.required_plan.kind == NoPrefilter {
+        return search_span_end(re, mut c, data, begin)
+    }
+    let mut w = line_walk(re, begin)
+    loop {
+        let (line, stop) = next_line(re, data, mut w)?
+        let found = search_span_end(re, mut c, list.slice(data, 0, stop), line)
+        if found != None || stop == list.len(data) {
+            return found
+        }
+    }
+}
+
+fn search_span_end(re: Regex, mut c: Cache, data: Bytes, begin: u64) -> Option[u64] {
     let mut at = begin
     if re.pref_plan.complete {
         let Some(span) = direct_match(re, data, at) else {

@@ -43,6 +43,8 @@ fn strip_prefilter(re: Regex) -> Regex {
         name_text: clone(re.name_text),
         prefilter: list.new(),
         pref_plan: no_prefilter(),
+        required: list.new(),
+        required_plan: no_prefilter(),
         chain: None,
         pref_reverse_start: re.pref_reverse_start,
         charge: re.charge,
@@ -899,6 +901,79 @@ fn gen_chain_pattern(mut r: LawRng) -> String {
     take out
 }
 
+// A pattern that holds a rare literal behind something that can take it too.
+fn gen_line_pattern(mut r: LawRng) -> String {
+    let rare: List[
+        String,
+    ] = [
+        "q",
+        "zq",
+        "(?:q|zz)",
+        "(?i:q)",
+        "(q|[ab]+zz)",
+        "(?:zq)+",
+        "(?:e+q|zz|kq)",
+        "[qz]",
+        "xzqxzqxzqx",
+    ]
+    let around: List[
+        String,
+    ] = [
+        "e",
+        "[a-z]+",
+        "\\w+",
+        "[^\\n]*",
+        ".",
+        ".*?",
+        "(\\w*)",
+        "e?",
+        "[a-z]{2}",
+        "(e|a)",
+        "é*",
+        "\\s?",
+    ]
+    let looks: List[
+        String,
+    ] = ["\\b", "$", "\\B", "(?m:$)", "(?m:^)", "(?Rm:$)", "\\z", "\\b{end}", "\\b{start-half}"]
+    let mut out = string.new()
+    let arms = 1 + rng_below(mut r, 5) / 4
+    for arm in 0u64 .. arms {
+        if arm != 0 {
+            string.push(mut out, "|")
+        }
+        let count = 2 + rng_below(mut r, 4)
+        let fixed = rng_below(mut r, count)
+        for i in 0u64 .. count {
+            if i == fixed {
+                string.push(mut out, rng_pick(mut r, rare))
+            } else if rng_below(mut r, 5) == 0 {
+                string.push(mut out, rng_pick(mut r, looks))
+            } else {
+                string.push(mut out, rng_pick(mut r, around))
+            }
+        }
+    }
+    take out
+}
+
+// Lines of which some hold a rare literal, and now and then one longer than a search looks ahead.
+fn gen_line_haystack(mut r: LawRng) -> String {
+    let units: List[
+        String,
+    ] = ["\n", "e", "ab", "\n", " ", "é", "\r\n", "q", "zz", "zq", "xzqxzqxzqx", "Q", "kq"]
+    let kinds = 5 + rng_below(mut r, 9)
+    let mut out = string.new()
+    for _ in 0u64 .. rng_below(mut r, 70) {
+        let again = if rng_below(mut r, 60) == 0 {
+            1 + rng_below(mut r, 700)
+        } else {
+            1
+        }
+        string.push_repeat(mut out, units[rng_below(mut r, kinds)], again)
+    }
+    take out
+}
+
 fn gen_chain_haystack(mut r: LawRng) -> String {
     let units: List[String] = ["a", "b", "ab", "=", "a=", "b==", "é=", "\n", " ", "é"]
     let mut out = string.new()
@@ -916,7 +991,7 @@ fn gen_chain_haystack(mut r: LawRng) -> String {
 }
 
 /// Randomized cross-engine differential oracle across 300 PRNG patterns, 2000 patterns that are
-/// chains or nearly so, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
+/// chains or nearly so, 800 patterns that hold a rare literal, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
 /// default DFA+prefilter, tiny-cache DFA, pure PikeVM (no prefilter), walk cursor,
 /// find_iter progress/non-overlap, captures, count, split, replace, and find_bytes.
 @test
@@ -924,11 +999,15 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     let mut r = rng_new(0x44494646_00000006)
     let mut compiled: u64 = 0
     let mut chains: u64 = 0
-    for idx in 0u64 .. 2340u64 {
-        let chained = idx >= 340
+    let mut lined: u64 = 0
+    for idx in 0u64 .. 3140u64 {
+        let chained = idx >= 340 && idx < 2340
+        let by_line = idx >= 2340
         let mut named: u64 = 0
         let pat = if chained {
             gen_chain_pattern(mut r)
+        } else if by_line {
+            gen_line_pattern(mut r)
         } else {
             gen_rust_alt(mut r, 0, mut named)
         }
@@ -938,6 +1017,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         compiled += 1
         if let Some(_) = re.chain {
             chains += 1
+        }
+        if by_line && re.required_plan.kind != NoPrefilter {
+            lined += 1
         }
         let mut c_dfa = cache(re)
         let mut c_tiny = cache_with_budget(re, 0)
@@ -950,6 +1032,8 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         // (>140 bytes) to exercise SIMD prefilters, Teddy, DFA acceleration, and cache clears.
         let hays: List[String] = if chained {
             [gen_chain_haystack(mut r), gen_chain_haystack(mut r), gen_chain_haystack(mut r)]
+        } else if by_line {
+            [gen_line_haystack(mut r), gen_line_haystack(mut r), gen_line_haystack(mut r)]
         } else if idx % 3 == 0 {
             [gen_utf8_haystack(mut r, 0, 24), gen_utf8_haystack(mut r, 140, 190)]
         } else {
@@ -1106,6 +1190,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     }
     if chains < 400 {
         return Error("too few chains: \(chains)")
+    }
+    if lined < 250 {
+        return Error("too few patterns searched by line: \(lined)")
     }
     Ok(())
 }

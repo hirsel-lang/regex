@@ -735,8 +735,8 @@ fn find_in_pieces(re: Regex, mut c: Cache, s: String) -> Option[Match] {
 
 fn regex_thrash_recovery() -> bool {
     // The pattern's DFA has 2^18 states and the cache holds fifteen, so noise builds a
-    // state for nearly every byte.
-    let re = result.unwrap(new("[01]*1[01]{18}"))
+    // state for nearly every byte. It can match a line break, so no search skips the DFA.
+    let re = result.unwrap(new("[01\\n]*1[01]{18}"))
     let mut c = cache_with_budget(re, 0)
     let block = binary_noise(4096)
     let mut defaults = cache(re)

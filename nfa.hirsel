@@ -757,6 +757,18 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         choose_prefilter(hir, mut candidates)
     }
     finish_literal(hir, mut plan)
+    let mut wanted = Needles(
+        values: [Needle(items: [0; 8], width: 0, exact: false); 250],
+        linear: [0; 100],
+        end: 0,
+        full: false,
+        has_assertion: false,
+    )
+    let mut required_plan = if anchored_start {
+        no_prefilter()
+    } else {
+        choose_required(hir, plan, candidates, mut wanted)
+    }
     let mut ns = NameLayout(total_count: 0, length: 0)
     names_size(hir, 0, mut ns)
     let folded = if plan.kind == Teddy {
@@ -781,6 +793,10 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         chain.used = 0
     }
     charge += CHAIN_STEP_BYTES * chain.used
+    if charge + required_plan.bytes_count > SIZE_LIMIT {
+        required_plan = no_prefilter()
+    }
+    charge += required_plan.bytes_count
     let forward = admit_states(nf)?
     let reverse = admit_states(nr)?
     let edges = admit_edges(f.edges + r.edges)?
@@ -795,6 +811,11 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     }
     if plan.literals == 1 {
         plan.hits = list.byte_hits(list.slice(pref, 0, order.min(plan.width, list.len(pref))))
+    }
+    let mut required = admit_u8(required_plan.bytes_count)?
+    write_prefilter(mut required, required_plan, wanted)
+    if required_plan.kind == Memmem {
+        required_plan.hits = list.byte_hits(required)
     }
     if extra != 0 {
         write_alternatives(hir, mut pref, plan.bytes_count)
@@ -894,6 +915,8 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         name_text: take name_text,
         prefilter: take pref,
         pref_plan: plan,
+        required: take required,
+        required_plan,
         chain: take steps,
         pref_reverse_start: pre_reverse,
         charge: charge + 8 * list.len(routes) + 4 * list.len(route_rows),
