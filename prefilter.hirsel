@@ -2225,39 +2225,43 @@ fn step_weight(step: Inline[u8, 6]) -> u64 {
     }
 }
 
-// A rare byte suffices on its own. Each earlier wide spelling can move it by up to
-// three bytes. Otherwise compare the first byte with a second, selective column.
+// A rare byte can skip a whole block. On a false positive switch to a pair,
+// preferring a distant column that a wide spelling cannot move.
 cold fn plan_folded(steps: FoldedSteps) -> Prefilter {
     let mut p = no_prefilter()
     p.kind = Folded
     p.complete = true
     p.width = steps.end
     p.bytes_count = FOLDED_STEP * steps.end
+    p.scan_crossed = true
     let mut gap = 0u64
-    let mut best = if steps.end > 1 {
-        1u64
-    } else {
-        0u64
-    }
+    let mut fixed = order.min(steps.end, 16)
     for i in 0u64 .. order.min(steps.end, 16) {
         let step = steps.items[i]
-        let weight = step_weight(step)
         if step[2] != 0 {
+            fixed = order.min(fixed, i)
             gap += 3
-        } else if weight <= 8 {
+        } else if p.scan_crossed && step_weight(step) <= 8 {
+            p.scan_crossed = false
             p.scan_bytes[0] = step[1]
             p.scan_bytes[1] = step[1] ^ step[0]
             p.rare_a = i
             p.gap = gap
-            return p
         }
-        if i > 0 && weight <= step_weight(steps.items[best]) {
+    }
+    let limit = if fixed >= 2 {
+        fixed
+    } else {
+        order.min(steps.end, 16)
+    }
+    let mut best = limit / 2
+    for i in best .. limit {
+        if step_weight(steps.items[i]) <= step_weight(steps.items[best]) {
             best = i
         }
     }
-    p.rare_a = best
-    p.scan_crossed = true
-    p.scan_exact = gap == 0
+    p.rare_b = best
+    p.scan_exact = best < fixed
     p
 }
 
@@ -2319,9 +2323,10 @@ fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] 
     let end = len - p.width + 1
     let mut pos = at
     while pos < end {
+        let from = pos
         if len - pos >= 128 {
-            if p.scan_crossed {
-                pos = skip_folded(data, steps, p.rare_a, p.scan_exact, pos)
+            if p.scan_crossed || pos != at {
+                pos = skip_folded(data, steps, p.rare_b, p.scan_exact, pos)
             } else {
                 let next = skip_two(data, p.rare_a, pos, p.scan_bytes[0], p.scan_bytes[1])
                 pos = order.max(pos, int.saturating_sub(next, p.gap))
@@ -2335,6 +2340,9 @@ fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] 
             return Some(Match(start: pos, end: finish))
         }
         pos += 1
+        if pos - from >= 32 {
+            continue
+        }
         if pos + 32 > end {
             break
         }
