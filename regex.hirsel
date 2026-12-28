@@ -881,14 +881,32 @@ fn past_ascii(data: Bytes, from: u64, end: u64) -> u64 {
 /// inside a scalar too, which is where the answer on valid UTF-8 can differ from `find`'s.
 pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match] {
     check_cache(re, mut c)
+    search_bytes(re, mut c, data, at, 1)
+}
+
+fn search_bytes(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    at: u64,
+    groups_wanted: u64,
+) -> Option[Match] {
     if at > list.len(data) {
         let _ = data[list.len(data)]
     }
-    let mut found = search(re, mut c, data, at, 1)
+    let mut found = search(re, mut c, data, at, groups_wanted)
     if takes_invalid(re) {
         if let Some(m) = found {
             if holds_invalid(data, m) {
-                found = pike_search(re, mut c, data, m.start, list.len(data), re.start, 1)
+                found = pike_search(
+                    re,
+                    mut c,
+                    data,
+                    m.start,
+                    list.len(data),
+                    re.start,
+                    groups_wanted,
+                )
             }
         }
     }
@@ -899,7 +917,7 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
         Some(m) => m.start,
         None => list.len(data),
     }
-    if let Some(m) = empty_inside(re, mut c, data, at, end) {
+    if let Some(m) = empty_inside(re, mut c, data, at, end, groups_wanted) {
         return Some(m)
     }
     found
@@ -908,7 +926,14 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
 // The first empty match at an offset inside a scalar, at or after at and before end. The other
 // searches take none there. Every assertion gives the same answer at all offsets inside
 // scalars, so one failure there decides the others.
-fn empty_inside(re: Regex, mut c: Cache, data: Bytes, at: u64, end: u64) -> Option[Match] {
+fn empty_inside(
+    re: Regex,
+    mut c: Cache,
+    data: Bytes,
+    at: u64,
+    end: u64,
+    groups_wanted: u64,
+) -> Option[Match] {
     let mut fails_inside = false
     let mut next = at
     while next < end {
@@ -924,7 +949,7 @@ fn empty_inside(re: Regex, mut c: Cache, data: Bytes, at: u64, end: u64) -> Opti
         if inside && fails_inside {
             continue
         }
-        let empty = pike_search(re, mut c, data, i, i, re.anchored, 1)
+        let empty = pike_search(re, mut c, data, i, i, re.anchored, groups_wanted)
         if empty != None {
             return empty
         }
@@ -962,7 +987,7 @@ pub fn find_end_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u
             Some(end) => end,
             None => list.len(data),
         }
-        if let Some(m) = empty_inside(re, mut c, data, at, end) {
+        if let Some(m) = empty_inside(re, mut c, data, at, end, 1) {
             return Some(m.end)
         }
     }
@@ -972,8 +997,22 @@ pub fn find_end_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u
 pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> bool {
     check_cache(re, mut c)
     check_groups(re, g)
-    check_start(string.as_bytes(s), at)
-    match search(re, mut c, string.as_bytes(s), at, re.group_count) {
+    let data = string.as_bytes(s)
+    check_start(data, at)
+    let found = search(re, mut c, data, at, re.group_count)
+    finish_captures(re, c, mut g, found)
+}
+
+/// Captures for the match of `find_bytes`, with offsets into the original bytes.
+pub fn captures_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64, mut g: Groups) -> bool {
+    check_cache(re, mut c)
+    check_groups(re, g)
+    let found = search_bytes(re, mut c, data, at, re.group_count)
+    finish_captures(re, c, mut g, found)
+}
+
+fn finish_captures(re: Regex, c: Cache, mut g: Groups, found: Option[Match]) -> bool {
+    match found {
         Some(span) => {
             publish_groups(re, c, mut g, span)
             true
@@ -1020,16 +1059,7 @@ pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: G
     } else {
         next_search(re, mut c, data, mut k, re.group_count)
     }
-    match found {
-        Some(span) => {
-            publish_groups(re, c, mut g, span)
-            true
-        },
-        None => {
-            init_group_spans(mut g.spans)
-            false
-        },
-    }
+    finish_captures(re, c, mut g, found)
 }
 
 // Where a match that holds the first literal of required_plan any match can hold ends. The bytes

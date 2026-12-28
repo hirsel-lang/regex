@@ -237,6 +237,9 @@ any offset up to the length, and an empty match may stand at any offset, inside 
 too: to step past one, search again from the next byte, or from the next character if your
 caller must not split them.
 
+`captures_bytes(re, mut cache, line, at, mut groups)` gives the groups of that same match.
+The spans index the original bytes, even after a stray byte. A miss clears every group.
+
 `find_end_bytes` is for a caller that wants the line of a match, as `grep` does. It stops as
 soon as it knows of a match and returns where that one ends, on the line of the match that
 `find_bytes` gives if the pattern matches no line feed.

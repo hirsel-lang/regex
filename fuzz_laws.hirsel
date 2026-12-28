@@ -1093,6 +1093,34 @@ fn ends_agree(
 /// find_iter progress/non-overlap, captures, count, split, replace, and find_bytes.
 @test
 fn differential_engines_and_iteration() -> Result[(), String] {
+    for (
+        pat,
+        data,
+        whole,
+        inner,
+    ) in [
+        ("<([^>]*)>", b"<\xff><\xc3\xa9>\x80", Match(start: 3, end: 7), Match(start: 4, end: 6)),
+        ("\\b(?i:(é))x\\b", b"\x80\xc3\x89x\xff", Match(start: 1, end: 4), Match(start: 1, end: 3)),
+        ("a(.)", b"a\xffab\xe2\x82", Match(start: 2, end: 4), Match(start: 3, end: 4)),
+        ("(.+)", b"\xffab\xf0\x9f", Match(start: 1, end: 3), Match(start: 1, end: 3)),
+        ("((?-u:\\B))|(z)", b"a\xe2\x82\xacz", Match(start: 2, end: 2), Match(start: 2, end: 2)),
+    ] {
+        let re = new(pat) ?=> |_| "compile \(pat)"
+        let mut g = groups(re)
+        for budget in [0u64, 1048576u64] {
+            let mut c = cache_with_budget(re, budget)
+            for at in 0u64 .. list.len(data) + 1 {
+                let hit = find_bytes(re, mut c, data, at)
+                let got = captures_bytes(re, mut c, data, at, mut g)
+                if got != (hit != None)
+                    || group(g, 0) != hit
+                    || at == 0 && (hit != Some(whole) || group(g, 1) != Some(inner))
+                    || !got && group(g, 1) != None {
+                    return Error("captures_bytes mismatch on \(pat) at \(at) budget \(budget)")
+                }
+            }
+        }
+    }
     let mut r = rng_new(0x44494646_00000006)
     let mut compiled: u64 = 0
     let mut chains: u64 = 0
@@ -1145,6 +1173,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         let mut c_walk = cache(re)
         let mut g_dfa = groups(re)
         let mut g_pike = groups(re)
+        let mut g_bytes = groups(re)
 
         // Two haystacks per pattern: a compact edge/UTF-8 one, and (every 3rd) a long one
         // (>140 bytes) to exercise SIMD prefilters, Teddy, DFA acceleration, and cache clears.
@@ -1173,6 +1202,19 @@ fn differential_engines_and_iteration() -> Result[(), String] {
             }
             if cap && !groups_equal(re, g_dfa, g_pike) {
                 return Error("cross-engine captures mismatch on \(pat) hay=\(hay)")
+            }
+            let bytes_hit = find_bytes(re, mut c_dfa, data, 0)
+            let bytes_cap = captures_bytes(re, mut c_dfa, data, 0, mut g_bytes)
+            if bytes_cap != (bytes_hit != None) || group(g_bytes, 0) != bytes_hit {
+                return Error("captures_bytes vs find_bytes mismatch on \(pat) hay=\(hay)")
+            }
+            // Only a byte search can take an empty match inside a scalar.
+            if let Some(m) = bytes_hit && inside_scalar(data, m.start) {
+                if m.start != m.end {
+                    return Error("nonempty match inside a scalar on \(pat) hay=\(hay)")
+                }
+            } else if bytes_cap != cap || !groups_equal(re, g_dfa, g_bytes) {
+                return Error("captures_bytes vs captures mismatch on \(pat) hay=\(hay)")
             }
 
             let stays = outlined || (by_line && re.required_plan.kind != NoPrefilter)
@@ -1301,6 +1343,11 @@ fn differential_engines_and_iteration() -> Result[(), String] {
             let fb_tiny = find_bytes(re, mut c_tiny, raw, 0)
             if fb_dfa != fb_tiny {
                 return Error("find_bytes DFA vs tiny-cache mismatch on \(pat)")
+            }
+            if captures_bytes(re, mut c_dfa, raw, 0, mut g_bytes) != (fb_dfa != None)
+                || group(g_bytes, 0) != fb_dfa
+                || !groups_equal(re, g_bytes, g_pike) {
+                return Error("captures_bytes vs find_bytes or PikeVM mismatch on \(pat)")
             }
             if !ends_agree(re, mut c_dfa, mut c_pike, mut g_pike, raw, outlined)
                 || !ends_agree(re, mut c_tiny, mut c_pike, mut g_pike, raw, outlined) {
