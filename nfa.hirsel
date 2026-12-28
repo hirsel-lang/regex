@@ -764,8 +764,8 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         full: false,
         has_assertion: false,
     )
-    let mut required_plan = if anchored_start {
-        no_prefilter()
+    let (mut required_plan, required_pace) = if anchored_start {
+        (no_prefilter(), 0u64)
     } else {
         choose_required(hir, plan, candidates, mut wanted)
     }
@@ -786,6 +786,9 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     }
     let mut chain = chain_plan()
     choose_chain(hir, plan, mut chain)
+    if chain.used != 0 && required_pace == 0 {
+        required_plan = no_prefilter()
+    }
     let size = plan.bytes_count + extra
     let mut charge = check_size(nf, nr, f.edges + r.edges, ns.total_count, ns.length, size)?
     // A chain is an extra: it never makes a pattern too big.
@@ -839,7 +842,11 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         ops_used: 0,
         edges_used: 0,
         look_mask: 0,
-        pref_node: plan.node_id,
+        pref_node: if required_plan.node_id != 0 {
+            required_plan.node_id
+        } else {
+            plan.node_id
+        },
         pref_start: 0,
     )
     // No class of bytes mixes continuation bytes with bytes that start a scalar, so
@@ -917,6 +924,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         pref_plan: plan,
         required: take required,
         required_plan,
+        required_pace,
         chain: take steps,
         pref_reverse_start: pre_reverse,
         charge: charge + 8 * list.len(routes) + 4 * list.len(route_rows),

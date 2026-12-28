@@ -1382,7 +1382,9 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
 type Required: key {
     values: Inline[Needle, 32],
     end: u64,
-    cost: u64
+    cost: u64,
+    // The node the literals start at, where every match passes it once, or zero.
+    node: u64
 }
 
 const MAX_REQUIRED: u64 = 32
@@ -1391,6 +1393,15 @@ const NO_COST: u64 = 0xFFFFFFFFFFFFFFFF
 
 // Literals seen more often than about once in 170 bytes are in too many lines to help.
 const REQUIRED_COST: u64 = 768
+
+// The same where the pattern before the literal can turn most of them away.
+const CHECKED_COST: u64 = 5120
+
+// About the bytes a search has to skip for each line it looks at.
+const RARE_PACE: u64 = 64
+
+// The same where the plan may well look for something as rare.
+const CLOSE_PACE: u64 = 1024
 
 // The places in a pattern where a required literal is looked for.
 const REQUIRED_NODES: u64 = 128
@@ -1432,6 +1443,7 @@ fn required_in_sequence(
     first: u64,
     mut scratch: Needles,
     mut best: Required,
+    once: bool,
     depth: u64,
     mut nodes_left: u64,
 ) {
@@ -1450,12 +1462,25 @@ fn required_in_sequence(
                 }
                 best.end = scratch.end
                 best.cost = cost
+                best.node = if once {
+                    id
+                } else {
+                    0
+                }
             }
         }
         if n.kind == Repeat && n.a != 0 {
-            required_in_sequence(h, n.first, mut scratch, mut best, depth + 1, mut nodes_left)
+            required_in_sequence(
+                h,
+                n.first,
+                mut scratch,
+                mut best,
+                false,
+                depth + 1,
+                mut nodes_left,
+            )
         } else if n.kind == Capture || n.kind == Scoped {
-            required_in_arms(h, id, mut scratch, mut best, depth + 1, mut nodes_left)
+            required_in_arms(h, id, mut scratch, mut best, once, depth + 1, mut nodes_left)
         }
         id = n.successor
     }
@@ -1467,20 +1492,21 @@ cold fn required_in_arms(
     id: u64,
     mut scratch: Needles,
     mut best: Required,
+    once: bool,
     depth: u64,
     mut nodes_left: u64,
 ) {
     let head = read(h.nodes, id)
     if head.more == 0 {
-        required_in_sequence(h, head.first, mut scratch, mut best, depth, mut nodes_left)
+        required_in_sequence(h, head.first, mut scratch, mut best, once, depth, mut nodes_left)
         return
     }
-    let mut all = Required(values: [blank_needle(); 32], end: 0, cost: 0)
+    let mut all = Required(values: [blank_needle(); 32], end: 0, cost: 0, node: 0)
     let mut arm = id
     loop {
         let branch = read(h.nodes, arm)
-        let mut own = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST)
-        required_in_sequence(h, branch.first, mut scratch, mut own, depth, mut nodes_left)
+        let mut own = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST, node: 0)
+        required_in_sequence(h, branch.first, mut scratch, mut own, false, depth, mut nodes_left)
         if own.cost == NO_COST || all.end + own.end > MAX_REQUIRED {
             return
         }
@@ -1554,16 +1580,56 @@ fn asserts_end(h: Hir, id: u64, depth: u64) -> bool {
     false
 }
 
+// Whether a run before a node takes all printable text, so that failing costs a whole line.
+fn runs_on(h: Hir, node: u64) -> bool {
+    let mut at = read(h.nodes, 0).first
+    while at != 0 && at != node {
+        let n = read(h.nodes, at)
+        if n.kind == Repeat && n.b == UNBOUNDED {
+            let mut seen: Inline[bool, 128] = [false; 128]
+            possible_ascii(h, at, mut seen, 0)
+            let mut all = true
+            for ch in 32u64 .. 127 {
+                all = all && seen[ch]
+            }
+            if all {
+                return true
+            }
+        }
+        at = n.successor
+    }
+    false
+}
+
+// Whether what comes before a node matches nearly anywhere: no bytes, or any one letter.
+fn ends_anywhere(h: Hir, node: u64) -> bool {
+    let mut seen: Inline[bool, 128] = [false; 128]
+    let mut width = 0u64
+    let mut at = read(h.nodes, 0).first
+    while at != 0 && at != node {
+        let next = read(h.nodes, at).successor
+        width = int.saturating_add(width, least_width(h, at, next, 0))
+        if width > 1 {
+            return false
+        }
+        possible_ascii(h, at, mut seen, 0)
+        at = next
+    }
+    width == 0 || seen[b'e']
+}
+
 // A search for literals that every match holds, where they are much rarer than what plan looks
-// for. Only the lines that hold one can hold a match.
+// for. Only the lines that hold one can hold a match. The plan's node_id is where the pattern
+// before the literal ends, if a search can check that part. The number is the bytes to skip for
+// each line, or 0 to look for what plan does and then for the literal in the rest of the line.
 cold fn choose_required(
     h: Hir,
     plan: Prefilter,
     chosen: Needles,
     mut needles: Needles,
-) -> Prefilter {
+) -> (Prefilter, u64) {
     if plan.complete {
-        return no_prefilter()
+        return (no_prefilter(), 0)
     }
     let cost = if plan.kind == NoPrefilter {
         NO_COST
@@ -1571,19 +1637,53 @@ cold fn choose_required(
         needles_cost(chosen)
     }
     if cost < 4 || !stays_in_line(h) {
-        return no_prefilter()
+        return (no_prefilter(), 0)
     }
-    let mut best = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST)
+    let mut best = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST, node: 0)
     let mut nodes_left = REQUIRED_NODES
-    required_in_arms(h, 0, mut needles, mut best, 0, mut nodes_left)
-    if best.cost > REQUIRED_COST || best.cost > cost / 4 {
-        return no_prefilter()
+    let root = read(h.nodes, 0)
+    if root.more == 0 && scans_prefix(plan.kind) {
+        // The plan looks for the literals at the start, or for what the first node starts with.
+        let mut rest = root.first
+        while rest != 0 && read(h.nodes, rest).kind == Literal {
+            rest = read(h.nodes, rest).successor
+        }
+        if rest == root.first {
+            rest = read(h.nodes, rest).successor
+        }
+        required_in_sequence(h, rest, mut needles, mut best, true, 0, mut nodes_left)
+    } else {
+        required_in_arms(h, 0, mut needles, mut best, true, 0, mut nodes_left)
+    }
+    if scans_reverse(plan.kind) || ends_anywhere(h, best.node) {
+        best.node = 0
+    }
+    let most = if best.node == 0 {
+        REQUIRED_COST
+    } else {
+        CHECKED_COST
+    }
+    // At the same cost it is most likely the literal that plan looks for.
+    if best.cost > most || best.cost == cost || (root.more != 0 && best.cost > cost) {
+        return (no_prefilter(), 0)
+    }
+    let pace = if best.cost <= cost / 4 {
+        RARE_PACE
+    } else if best.cost / 2 <= cost {
+        CLOSE_PACE
+    } else if root.more == 0 && scans_prefix(plan.kind) && runs_on(h, best.node) {
+        best.node = 0
+        0
+    } else {
+        return (no_prefilter(), 0)
     }
     for i in 0u64 .. best.end {
         needles.values[i] = best.values[i]
     }
     needles.end = best.end
-    choose_prefix(mut needles)
+    let mut wanted = choose_prefix(mut needles)
+    wanted.node_id = best.node
+    (wanted, pace)
 }
 
 fn write_prefilter(mut table: Bytes, p: Prefilter, needles: Needles) {
@@ -2015,8 +2115,10 @@ fn pair_at(data: Bytes, left: u8, right: u8, at: u64) -> Option[u64] {
     None
 }
 
+// The only literal of a plan, by its rarest bytes.
 fn memmem_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
-    list.find_bytes(data, at, list.slice(table, 0, p.width))
+    let mut hits = p.hits
+    list.next_hit(data, list.slice(table, 0, p.width), mut hits, at)
 }
 
 fn count_literal(data: Bytes, literal: Bytes, p: Prefilter) -> u64 {
@@ -4416,7 +4518,7 @@ fn replace_delimited(s: String, d: Delimiter, replacement: String, mut out: Stri
 
 fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     match p.kind {
-        Memmem => list.find_bytes(data, at, list.slice(table, 0, p.width)),
+        Memmem => memmem_at(data, table, p, at),
         Teddy => scan_at(data, table, p, at),
         regex.NoPrefilter
             | regex.Memchr
@@ -4433,7 +4535,7 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
 // The first needle at or after at.
 fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     if p.width > 1 {
-        return list.find_bytes(data, at, list.slice(table, 0, p.width))
+        return memmem_at(data, table, p, at)
     }
     match p.reverse_prev {
         // The prefix ends with the left byte, so at is past the start of the search.

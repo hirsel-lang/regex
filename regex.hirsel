@@ -22,7 +22,11 @@ pub opaque type Regex: shareable + cross {
     // Literals of which every match holds one. Matches of such a pattern stay in one line.
     required: Bytes,
     required_plan: Prefilter,
+    // The bytes to skip for each such line, or 0 where the search looks for the prefix first.
+    required_pace: u64,
     chain: Option[Chain],
+    // Where the reverse program enters to match only what is before the literal of pref_plan,
+    // or of required_plan if that has a node_id.
     pref_reverse_start: u64,
     charge: u64,
     group_count: u64,
@@ -443,7 +447,7 @@ fn reverse_prefilter(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Result[Op
 fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
     match re.pref_plan.kind {
         Memmem => {
-            let start = list.find_bytes(data, at, re.prefilter)?
+            let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
             Some(Match(start, end: start + re.pref_plan.width))
         },
         LiteralRun(run) => literal_run(data, re.prefilter, re.pref_plan, run, at),
@@ -494,9 +498,16 @@ fn groups_at(
 
 // A walk over the lines that hold a required literal.
 type LineWalk: key {
+    begin: u64,
     at: u64,
+    // No literal from at up to here is part of a match.
+    from: u64,
     misses: u64,
     skipped: u64,
+    // Whether to match what is before a literal, and the bytes that has read.
+    checked: bool,
+    read: u64,
+    passed: u64,
     hits: list.ByteHits,
 }
 
@@ -504,34 +515,112 @@ type LineWalk: key {
 const LINE_AHEAD: u64 = 512
 
 fn line_walk(re: Regex, at: u64) -> LineWalk {
-    LineWalk(at, misses: 0, skipped: 0, hits: re.required_plan.hits)
+    LineWalk(
+        begin: at,
+        at,
+        from: at,
+        misses: 0,
+        skipped: 0,
+        checked: re.required_plan.node_id != 0,
+        read: 0,
+        passed: 0,
+        hits: if re.required_pace == 0 {
+            re.pref_plan.hits
+        } else {
+            re.required_plan.hits
+        },
+    )
+}
+
+// Whether the pattern before the literal at hit can match there. The walk stops asking once
+// most answers are yes, they have read far more than the walk has passed, or the automaton
+// gives up.
+fn follows_prefix(re: Regex, mut c: Cache, data: Bytes, mut w: LineWalk, hit: u64) -> bool {
+    let run = prefix_run(re, mut c, data, hit, w.at)
+    w.read += hit - order.min(hit, run.stopped_at)
+    if run.half != Missing {
+        w.passed += 1
+    }
+    let common = w.misses >= MANY_MISSES && w.passed > w.misses / 2
+    if common || run.half == Retry || w.read > 4 * (hit - w.begin) + 1024 {
+        w.checked = false
+    }
+    run.half != Missing
 }
 
 // The next stretch that may hold a match, as where its search starts and where the bytes it
 // sees end. It is the rest of the data once the lines passed over no longer pay for the walk.
-fn next_line(re: Regex, data: Bytes, mut w: LineWalk) -> Option[(u64, u64)] {
+fn next_line(re: Regex, mut c: Cache, data: Bytes, mut w: LineWalk) -> Option[(u64, u64)] {
     let width = list.len(data)
-    if w.misses >= MANY_MISSES && w.skipped < w.misses * MISS_BYTES {
-        return Some((w.at, width))
+    if re.required_pace == 0 {
+        return next_prefix(re, data, mut w)
     }
-    let hit = if re.required_plan.kind == Memmem {
-        list.next_hit(data, re.required, mut w.hits, w.at)?
-    } else {
-        prefilter_at(data, re.required, re.required_plan, w.at)?
+    loop {
+        if w.misses >= MANY_MISSES && w.skipped < w.misses * re.required_pace {
+            return Some((line_start(data, w.at, w.from), width))
+        }
+        let hit = if re.required_plan.kind == Memmem {
+            list.next_hit(data, re.required, mut w.hits, w.from)?
+        } else {
+            prefilter_at(data, re.required, re.required_plan, w.from)?
+        }
+        w.misses += 1
+        if w.checked && !follows_prefix(re, mut c, data, mut w, hit) {
+            w.skipped += hit - w.from
+            w.from = hit + 1
+            continue
+        }
+        let line = line_start(data, w.at, hit)
+        let stop = line_stop(data, hit)
+        w.skipped += order.max(line, w.from) - w.from
+        w.at = order.min(stop + 1, width)
+        w.from = w.at
+        return Some((line, stop))
     }
-    let line = match list.rfind_byte(data, w.at, hit, b'\n') {
-        Some(before) => before + 1,
-        None => w.at,
+}
+
+// The same where the prefix is the rarer one: the next line that holds the required literal
+// after it.
+fn next_prefix(re: Regex, data: Bytes, mut w: LineWalk) -> Option[(u64, u64)] {
+    let width = list.len(data)
+    loop {
+        let hit = if re.pref_plan.kind == Memmem {
+            list.next_hit(data, re.prefilter, mut w.hits, w.at)?
+        } else {
+            prefilter_at(data, re.prefilter, re.pref_plan, w.at)?
+        }
+        let stop = line_stop(data, hit)
+        w.misses += 1
+        w.at = order.min(stop + 1, width)
+        let line = list.slice(data, 0, stop)
+        if prefilter_at(line, re.required, re.required_plan, hit) != None {
+            w.passed += 1
+            if w.misses >= MANY_MISSES && w.passed > w.misses / 2 {
+                return Some((hit, width))
+            }
+            return Some((hit, stop))
+        }
+        if stop == width {
+            return None
+        }
     }
+}
+
+// Where the line of the literal at hit ends, or the end of the data if that is far.
+fn line_stop(data: Bytes, hit: u64) -> u64 {
+    let width = list.len(data)
     let near = order.min(width, hit + LINE_AHEAD)
-    let stop = match list.find_byte(data, hit, near, b'\n') {
+    match list.find_byte(data, hit, near, b'\n') {
         Some(end) => end,
         None => width,
     }
-    w.misses += 1
-    w.skipped += line - w.at
-    w.at = order.min(stop + 1, width)
-    Some((line, stop))
+}
+
+fn line_start(data: Bytes, at: u64, hit: u64) -> u64 {
+    match list.rfind_byte(data, at, hit, b'\n') {
+        Some(before) => before + 1,
+        None => at,
+    }
 }
 
 fn search(re: Regex, mut c: Cache, data: Bytes, begin: u64, groups_wanted: u64) -> Option[Match] {
@@ -540,7 +629,7 @@ fn search(re: Regex, mut c: Cache, data: Bytes, begin: u64, groups_wanted: u64) 
     }
     let mut w = line_walk(re, begin)
     loop {
-        let (line, stop) = next_line(re, data, mut w)?
+        let (line, stop) = next_line(re, mut c, data, mut w)?
         let found = search_span(re, mut c, list.slice(data, 0, stop), line, groups_wanted)
         if found != None || stop == list.len(data) {
             return found
@@ -689,12 +778,12 @@ pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
     }
     if re.pref_plan.literals == 1 && re.pref_plan.kind == Memmem {
         let width = re.pref_plan.width
-        let start = list.find_bytes(data, at, re.prefilter)?
+        let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
         return Some(Match(start, end: start + width))
     }
     if re.pref_plan.literals == 1 && re.pref_plan.kind == ExactSet {
         let width = re.pref_plan.width
-        let start = list.find_bytes(data, at, list.slice(re.prefilter, 0, width))?
+        let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
         return Some(Match(start, end: start + width))
     }
     direct_match(re, data, at)
@@ -845,7 +934,7 @@ fn search_end(re: Regex, mut c: Cache, data: Bytes, begin: u64) -> Option[u64] {
     }
     let mut w = line_walk(re, begin)
     loop {
-        let (line, stop) = next_line(re, data, mut w)?
+        let (line, stop) = next_line(re, mut c, data, mut w)?
         let found = search_span_end(re, mut c, list.slice(data, 0, stop), line)
         if found != None || stop == list.len(data) {
             return found

@@ -45,6 +45,7 @@ fn strip_prefilter(re: Regex) -> Regex {
         pref_plan: no_prefilter(),
         required: list.new(),
         required_plan: no_prefilter(),
+        required_pace: 0,
         chain: None,
         pref_reverse_start: re.pref_reverse_start,
         charge: re.charge,
@@ -901,7 +902,8 @@ fn gen_chain_pattern(mut r: LawRng) -> String {
     take out
 }
 
-// A pattern that holds a rare literal behind something that can take it too.
+// A pattern that holds a rare literal behind something that can take it too, or starts with
+// one and holds a common literal later in the line.
 fn gen_line_pattern(mut r: LawRng) -> String {
     let rare: List[
         String,
@@ -943,8 +945,14 @@ fn gen_line_pattern(mut r: LawRng) -> String {
         }
         let count = 2 + rng_below(mut r, 4)
         let fixed = rng_below(mut r, count)
+        let led = rng_below(mut r, 4) == 0
+        if led {
+            string.push(mut out, "q[^\\n]*")
+        }
         for i in 0u64 .. count {
-            if i == fixed {
+            if i == fixed && led {
+                string.push(mut out, rng_pick(mut r, ["b", "k", "(k|bb)"]))
+            } else if i == fixed {
                 string.push(mut out, rng_pick(mut r, rare))
             } else if rng_below(mut r, 5) == 0 {
                 string.push(mut out, rng_pick(mut r, looks))
@@ -1000,6 +1008,8 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     let mut compiled: u64 = 0
     let mut chains: u64 = 0
     let mut lined: u64 = 0
+    let mut checked: u64 = 0
+    let mut led: u64 = 0
     for idx in 0u64 .. 3140u64 {
         let chained = idx >= 340 && idx < 2340
         let by_line = idx >= 2340
@@ -1020,6 +1030,11 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         }
         if by_line && re.required_plan.kind != NoPrefilter {
             lined += 1
+            if re.required_pace == 0 {
+                led += 1
+            } else if re.required_plan.node_id != 0 {
+                checked += 1
+            }
         }
         let mut c_dfa = cache(re)
         let mut c_tiny = cache_with_budget(re, 0)
@@ -1191,8 +1206,8 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     if chains < 400 {
         return Error("too few chains: \(chains)")
     }
-    if lined < 250 {
-        return Error("too few patterns searched by line: \(lined)")
+    if lined < 250 || checked < 40 || led < 40 {
+        return Error("too few patterns searched by line: \(lined), \(checked), \(led)")
     }
     Ok(())
 }

@@ -2090,6 +2090,10 @@ fn confirm_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
 
 // Finds the leftmost start, not before limit, of a prefix that ends at end.
 fn prefix_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
+    prefix_run(re, mut c, data, end, limit).half
+}
+
+fn prefix_run(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> DfaRun {
     let scan = scan_behind(
         re,
         mut c.work,
@@ -2100,7 +2104,7 @@ fn prefix_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> H
         stored_entry(c.work, c.reverse),
     )
     if scan.done {
-        return scan_half(scan)
+        return DfaRun(half: scan_half(scan), stopped_at: scan.pos, hit_at: end)
     }
     let q = DfaQuery(
         begin: end,
@@ -2109,7 +2113,7 @@ fn prefix_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> H
         ordinary_entry: false,
         skip_enabled: false,
     )
-    dfa_search(re, re.reverse, mut c.work, c.reverse, q, data, scan).half
+    dfa_search(re, re.reverse, mut c.work, c.reverse, q, data, scan)
 }
 
 fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64) -> DfaRun {
