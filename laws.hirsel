@@ -1631,10 +1631,8 @@ fn exact_set_captures() -> Result[(), ()] {
 fn exact_set_rejects_partial_prefixes() -> Result[(), ()] {
     for pattern in [
         "ax$|by",
-        "aa|bbb",
         "ab.*|cd",
         "xy[0-9]+|zz",
-        "123456789|abcdefghi",
         "x[abcdefghi]",
         "(?:aa|bbb)cc",
         "abc{1,2}|def",

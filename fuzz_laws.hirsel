@@ -48,6 +48,7 @@ fn strip_prefilter(re: Regex) -> Regex {
         required_pace: 0,
         required_checked: false,
         chain: None,
+        outline: None,
         pref_reverse_start: re.pref_reverse_start,
         charge: re.charge,
         group_count: re.group_count,
@@ -999,6 +1000,40 @@ fn gen_chain_haystack(mut r: LawRng) -> String {
     take out
 }
 
+/// Literals with `.*` between them, whole lines, and a few literals to choose from.
+fn gen_outline_pattern(mut r: LawRng) -> String {
+    let pieces: List[String] = ["a", "ab", "=", "é", "b=", "a=ab", "(a)"]
+    let arms: List[String] = ["ab", "b=", "a=a", "abab", "é=", "=ab=ab=ab=", "bb", "aba"]
+    let mut out = string.new()
+    if rng_below(mut r, 3) == 0 {
+        for i in 0u64 .. (2 + rng_below(mut r, 7)) {
+            if i != 0 {
+                string.push(mut out, "|")
+            }
+            string.push(mut out, rng_pick(mut r, arms))
+        }
+        return take out
+    }
+    string.push(mut out, "(?m)")
+    if rng_below(mut r, 2) == 0 {
+        string.push(mut out, "^")
+    }
+    let kinds = 6 + rng_below(mut r, 8) / 7
+    for i in 0u64 .. rng_below(mut r, 4) {
+        if i != 0 || rng_below(mut r, 3) == 0 {
+            string.push(mut out, rng_pick(mut r, [".*", ".*?"]))
+        }
+        string.push(mut out, pieces[rng_below(mut r, kinds)])
+    }
+    if rng_below(mut r, 3) == 0 {
+        string.push(mut out, ".*")
+    }
+    if rng_below(mut r, 2) == 0 {
+        string.push(mut out, "$")
+    }
+    take out
+}
+
 /// Whether `find_end_bytes` answers when the oracle does. By line its end is on the line of the
 /// oracle's match, so walking the lines by it stops at the lines the oracle stops at.
 fn ends_agree(
@@ -1042,7 +1077,8 @@ fn ends_agree(
 }
 
 /// Randomized cross-engine differential oracle across 300 PRNG patterns, 2000 patterns that are
-/// chains or nearly so, 800 patterns that hold a rare literal, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
+/// chains or nearly so, 800 patterns that hold a rare literal, 900 that are outlines of a line or a
+/// few literals, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
 /// default DFA+prefilter, tiny-cache DFA, pure PikeVM (no prefilter), walk cursor,
 /// find_iter progress/non-overlap, captures, count, split, replace, and find_bytes.
 @test
@@ -1051,16 +1087,20 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     let mut compiled: u64 = 0
     let mut chains: u64 = 0
     let mut lined: u64 = 0
+    let mut outlines: u64 = 0
     let mut checked: u64 = 0
     let mut led: u64 = 0
-    for idx in 0u64 .. 3140u64 {
+    for idx in 0u64 .. 4040u64 {
         let chained = idx >= 340 && idx < 2340
-        let by_line = idx >= 2340
+        let by_line = idx >= 2340 && idx < 3140
+        let outlined = idx >= 3140
         let mut named: u64 = 0
         let pat = if chained {
             gen_chain_pattern(mut r)
         } else if by_line {
             gen_line_pattern(mut r)
+        } else if outlined {
+            gen_outline_pattern(mut r)
         } else {
             gen_rust_alt(mut r, 0, mut named)
         }
@@ -1070,6 +1110,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         compiled += 1
         if let Some(_) = re.chain {
             chains += 1
+        }
+        if let Some(_) = re.outline {
+            outlines += 1
         }
         if by_line && re.required_plan.kind != NoPrefilter {
             lined += 1
@@ -1088,7 +1131,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
 
         // Two haystacks per pattern: a compact edge/UTF-8 one, and (every 3rd) a long one
         // (>140 bytes) to exercise SIMD prefilters, Teddy, DFA acceleration, and cache clears.
-        let hays: List[String] = if chained {
+        let hays: List[String] = if chained || outlined {
             [gen_chain_haystack(mut r), gen_chain_haystack(mut r), gen_chain_haystack(mut r)]
         } else if by_line {
             [gen_line_haystack(mut r), gen_line_haystack(mut r), gen_line_haystack(mut r)]
@@ -1115,7 +1158,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
                 return Error("cross-engine captures mismatch on \(pat) hay=\(hay)")
             }
 
-            let stays = by_line && re.required_plan.kind != NoPrefilter
+            let stays = outlined || (by_line && re.required_plan.kind != NoPrefilter)
             if !ends_agree(re, mut c_dfa, mut c_pike, mut g_pike, data, stays)
                 || !ends_agree(re, mut c_tiny, mut c_pike, mut g_pike, data, stays) {
                 return Error("find_end_bytes mismatch on \(pat) hay=\(hay)")
@@ -1223,7 +1266,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         // Also exercise find_bytes on raw bytes with invalid UTF-8 sequences (every 2nd pattern).
         if idx % 2 == 0 {
             let mut raw = gen_raw_haystack(mut r, 0, 48)
-            if chained {
+            if chained || outlined {
                 raw = clone(string.as_bytes(gen_chain_haystack(mut r)))
                 let width = list.len(raw)
                 if width != 0 {
@@ -1242,8 +1285,8 @@ fn differential_engines_and_iteration() -> Result[(), String] {
             if fb_dfa != fb_tiny {
                 return Error("find_bytes DFA vs tiny-cache mismatch on \(pat)")
             }
-            if !ends_agree(re, mut c_dfa, mut c_pike, mut g_pike, raw, false)
-                || !ends_agree(re, mut c_tiny, mut c_pike, mut g_pike, raw, false) {
+            if !ends_agree(re, mut c_dfa, mut c_pike, mut g_pike, raw, outlined)
+                || !ends_agree(re, mut c_tiny, mut c_pike, mut g_pike, raw, outlined) {
                 return Error("find_end_bytes mismatch on \(pat) in bytes")
             }
             if let Some(m) = fb_dfa {
@@ -1258,6 +1301,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     }
     if chains < 400 {
         return Error("too few chains: \(chains)")
+    }
+    if outlines < 400 {
+        return Error("too few outlines: \(outlines)")
     }
     if lined < 250 || checked < 40 || led < 40 {
         return Error("too few patterns searched by line: \(lined), \(checked), \(led)")

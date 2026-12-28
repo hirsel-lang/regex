@@ -784,6 +784,20 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     } else {
         0
     }
+    if extra != 0 {
+        required_plan = no_prefilter()
+    }
+    // Votes over every byte leave the fewest starts to check, and each start costs a look in the
+    // table of arms.
+    if extra != 0 && plan.scan == ScanBytes && plan.scan_crossed {
+        plan.scan = ScanTeddy
+        plan.bytes_count = plan.width * (32 + plan.literals)
+    }
+    let wide = extra != 0 && widens_votes(hir, plan)
+    if wide {
+        plan.width = WIDE_VOTES
+        plan.bytes_count = 32 * WIDE_VOTES
+    }
     let mut chain = chain_plan()
     choose_chain(hir, plan, mut chain)
     if chain.used != 0 && required_pace == 0 {
@@ -809,7 +823,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     let mut pref = admit_u8(size)?
     if let Some(steps) = folded {
         write_folded(mut pref, steps)
-    } else {
+    } else if !wide {
         write_prefilter(mut pref, plan, candidates)
     }
     if plan.literals == 1 {
@@ -821,12 +835,19 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         required_plan.hits = list.byte_hits(required)
     }
     if extra != 0 {
-        write_alternatives(hir, mut pref, plan.bytes_count)
+        write_alternatives(hir, mut pref, plan.bytes_count, wide)
         plan.kind = Alternatives(plan.bytes_count)
         plan.complete = true
         plan.bytes_count = size
     }
     let steps = admit_chain(chain)
+    let mut outline: Option[Outline] = None
+    if !plan.complete || required_plan.kind != NoPrefilter {
+        outline = choose_outline(hir, SIZE_LIMIT - charge)
+    }
+    if let Some(o) = outline {
+        charge += round8(list.len(o.text))
+    }
     let mut metadata = NameTable(index: take index, text: take text, pos: 0, slot: 0)
     write_names(pattern, hir, 0, mut metadata)
     link_backwards(mut hir.nodes)
@@ -927,6 +948,7 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
         required_pace,
         required_checked,
         chain: take steps,
+        outline: take outline,
         pref_reverse_start: pre_reverse,
         charge: charge + 8 * list.len(routes) + 4 * list.len(route_rows),
         routes: take routes,

@@ -27,6 +27,7 @@ pub opaque type Regex: shareable + cross {
     // Whether what is before such a literal is likely to turn it away.
     required_checked: bool,
     chain: Option[Chain],
+    outline: Option[Outline],
     // Where the reverse program enters to match only what is before the literal of pref_plan,
     // or of required_plan if that has a node_id.
     pref_reverse_start: u64,
@@ -910,12 +911,23 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
 /// that matches no line feed the end is on the line of `find_bytes`'s match, and `None` is the
 /// answer for the same bytes.
 pub fn find_end_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u64] {
-    if takes_invalid(re) || (re.can_empty && !re.anywhere) {
-        return Some(find_bytes(re, mut c, data, at)?.end)
-    }
     check_cache(re, mut c)
     if at > list.len(data) {
         let _ = data[list.len(data)]
+    }
+    if re.pref_plan.complete && re.required_plan.kind == NoPrefilter && !takes_invalid(re) {
+        return Some(direct_match(re, data, at)?.end)
+    }
+    if let Some(outline) = re.outline {
+        return outline_end(re, mut c, outline, data, at)
+    }
+    if re.can_empty
+        && re.look_mask == 0
+        && (re.anywhere || at == list.len(data) || !continues(data, at)) {
+        return Some(at)
+    }
+    if takes_invalid(re) || (re.can_empty && !re.anywhere) {
+        return Some(find_bytes(re, mut c, data, at)?.end)
     }
     search_end(re, mut c, data, at, true)
 }

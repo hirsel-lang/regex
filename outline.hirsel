@@ -1,0 +1,347 @@
+// An outline is a pattern of literals with nothing but `.*` between them and at most `^` before
+// and `$` after them. Which line holds a match then follows from the literals and the bounds of
+// the line. A line past ASCII is left to the automata where the match needs a `.*`, as a `.` takes
+// no byte that is not text.
+
+const OUTLINE_PIECES: u64 = 8
+
+const OUTLINE_BYTES: u64 = 64
+
+type Outline: shareable + cross {
+    // The pieces, between two line feeds. Piece i is the bytes from bounds[i] to bounds[i + 1].
+    text: Bytes,
+    bounds: Inline[u8, 9],
+    count: u64,
+    // Whether the match starts where a line does, and whether a `.*` comes before the first piece.
+    starts: bool,
+    leads: bool,
+    ends: bool,
+    trails: bool,
+    // Where in text the piece to look for is, with the line feed beside it where the pattern puts
+    // one there. It is empty where every line has to be looked at.
+    needle_start: u64,
+    needle_end: u64,
+    hits: list.ByteHits,
+    before: bool,
+    after: bool,
+    // Whether the first needle on a line is where a match can start first.
+    first: bool,
+    // Whether one byte then ends the match.
+    pair: bool
+}
+
+cold fn any_but_line_feed(h: Hir, id: u64) -> bool {
+    let n = read(h.nodes, id)
+    n.kind == CharSet
+        && n.b == n.a + 3
+        && h.ranges[2 * n.a] == 0
+        && h.ranges[2 * n.a + 1] == 9
+        && h.ranges[2 * n.a + 2] == 11
+        && h.ranges[2 * n.a + 3] == 0xD7FF
+        && h.ranges[2 * n.a + 4] == 0xE000
+        && h.ranges[2 * n.a + 5] == 0x10FFFF
+}
+
+// An outline is an extra: it takes at most spare bytes.
+cold fn choose_outline(h: Hir, spare: u64) -> Option[Outline] {
+    let root = read(h.nodes, 0)
+    if root.more != 0 || h.anywhere {
+        return None
+    }
+    let mut spelled: Inline[u8, 66] = [b'\n'; 66]
+    let mut used = 1u64
+    let mut bounds: Inline[u8, 9] = [1; 9]
+    let mut count = 0u64
+    let mut starts = false
+    let mut leads = false
+    let mut ends = false
+    // Whether a `.*` is the last thing seen.
+    let mut gap = false
+    let mut open = false
+    let mut id = solid_item(h, root.first)
+    while id != 0 {
+        let n = read(h.nodes, id)
+        if ends {
+            return None
+        }
+        if n.kind == Assert {
+            if (n.b & (MULTILINE | CRLF)) != MULTILINE {
+                return None
+            }
+            let kind = assert_kind(n.a)
+            if kind == EndLine {
+                ends = true
+            } else if kind == StartLine && !starts && !gap && count == 0 {
+                starts = true
+            } else {
+                return None
+            }
+        } else if n.kind == Literal {
+            if n.a == 10 {
+                return None
+            }
+            if !open {
+                if count == OUTLINE_PIECES {
+                    return None
+                }
+                leads = leads || (count == 0 && gap)
+                count += 1
+                open = true
+            }
+            let width = unit_width(n.a)
+            if used + width > OUTLINE_BYTES + 1 {
+                return None
+            }
+            for i in 0u64 .. width {
+                spelled[used + i] = unit_byte(n.a, i)
+            }
+            used += width
+            bounds[count] = int.narrow(used)
+            gap = false
+        } else if n.kind == Repeat
+            && n.a == 0
+            && n.b == UNBOUNDED
+            && any_but_line_feed(h, n.first) {
+            gap = true
+            open = false
+        } else {
+            return None
+        }
+        id = solid_item(h, n.successor)
+    }
+    let size = used + 1
+    if round8(size) > spare {
+        return None
+    }
+    let trails = gap
+    let mut needle_start = 0u64
+    let mut needle_end = 0u64
+    let mut before = false
+    let mut after = false
+    let mut first = false
+    let mut pair = false
+    if count == 0 {
+        if starts && ends && !gap {
+            before = true
+            after = true
+            needle_end = size
+        }
+    } else {
+        let mut least = NO_COST
+        let mut key = 0u64
+        for i in 0u64 .. count {
+            let cost = needle_cost(piece_needle(spelled, bounds, i))
+            let at_end = i + 1 == count && ends && !trails
+            if cost < least || (cost == least && at_end) {
+                least = cost
+                key = i
+            }
+        }
+        before = key == 0 && starts && !leads
+        after = key + 1 == count && ends && !trails
+        first = key == 0 && !starts && !after
+        pair = first && !ends && count == 2 && bounds[1] + 1 == bounds[2]
+        needle_start = int.widen(bounds[key])
+        needle_end = int.widen(bounds[key + 1])
+        if before {
+            needle_start -= 1
+        }
+        if after {
+            needle_end += 1
+        }
+    }
+    let mut text: Bytes = list.with_capacity(size)
+    for i in 0u64 .. size {
+        list.push(mut text, spelled[i])
+    }
+    let hits = list.byte_hits(list.slice(text, needle_start, needle_end))
+    Some(Outline(
+        text: take text,
+        bounds,
+        count,
+        starts,
+        leads,
+        ends,
+        trails,
+        needle_start,
+        needle_end,
+        hits,
+        before,
+        after,
+        first,
+        pair,
+    ))
+}
+
+cold fn piece_needle(spelled: Inline[u8, 66], bounds: Inline[u8, 9], i: u64) -> Needle {
+    let mut needle = blank_needle()
+    let from: u64 = int.widen(bounds[i])
+    let width = order.min(int.widen(bounds[i + 1]) - from, SHARED_LITERAL_WIDTH)
+    for j in 0u64 .. width {
+        needle.items[j] = spelled[from + j]
+    }
+    needle.width = int.narrow(width)
+    needle
+}
+
+fn line_end(data: Bytes, from: u64) -> u64 {
+    match list.find_byte(data, from, list.len(data), b'\n') {
+        Some(end) => end,
+        None => list.len(data),
+    }
+}
+
+// Where the first needle from from is, past the line feed it may start with. from is where a line
+// starts if the needle does.
+fn outline_hit(o: Outline, data: Bytes, from: u64) -> Option[u64] {
+    let len = list.len(data)
+    let lead: u64 = if o.before {
+        1
+    } else {
+        0
+    }
+    let tail: u64 = if o.after {
+        1
+    } else {
+        0
+    }
+    let needle = list.slice(o.text, o.needle_start, o.needle_end)
+    let body = list.slice(needle, lead, list.len(needle) - tail)
+    let width = list.len(body)
+    if o.before && from == 0 && list.starts_with_at(data, 0, body) {
+        if !o.after || width == len || data[width] == b'\n' {
+            return Some(0)
+        }
+    }
+    let mut hits = o.hits
+    if let Some(hit) = list.next_hit(data, needle, mut hits, from - order.min(from, lead)) {
+        return Some(hit + lead)
+    }
+    // The last line may have no line feed.
+    if o.after && len - from >= width && list.starts_with_at(data, len - width, body) {
+        if !o.before || len == width || data[len - width - 1] == b'\n' {
+            return Some(len - width)
+        }
+    }
+    None
+}
+
+fn piece_from(data: Bytes, piece: Bytes, from: u64, stop: u64) -> Option[u64] {
+    let width = list.len(piece)
+    let mut at = from
+    while stop - at >= width {
+        let hit = list.find_byte(data, at, stop - width + 1, piece[0])?
+        if width == 1 || list.starts_with_at(data, hit, piece) {
+            return Some(hit)
+        }
+        at = hit + 1
+    }
+    None
+}
+
+// Where a match on the line ends, if each `.` takes any byte.
+fn outline_on(o: Outline, data: Bytes, line: u64, stop: u64) -> Option[u64] {
+    let mut at = line
+    for i in 0u64 .. o.count {
+        let piece = list.slice(o.text, int.widen(o.bounds[i]), int.widen(o.bounds[i + 1]))
+        let width = list.len(piece)
+        if i == 0 && o.starts && !o.leads {
+            if stop - at < width || !list.starts_with_at(data, at, piece) {
+                return None
+            }
+        } else if i + 1 == o.count && o.ends && !o.trails {
+            if stop - at < width || !list.starts_with_at(data, stop - width, piece) {
+                return None
+            }
+            at = stop - width
+        } else if width > 1
+            && i + 1 == o.count
+            && stop - at >= width
+            && list.starts_with_at(data, stop - width, piece) {
+            // Lines often end with what closes them.
+            at = stop - width
+        } else {
+            at = piece_from(data, piece, at, stop)?
+        }
+        at += width
+    }
+    if !o.ends {
+        return Some(at)
+    }
+    if o.trails || at == stop || (o.count == 0 && !o.starts) {
+        Some(stop)
+    } else {
+        None
+    }
+}
+
+fn outline_end(re: Regex, mut c: Cache, o: Outline, data: Bytes, at: u64) -> Option[u64] {
+    let len = list.len(data)
+    let mut from = at
+    if o.starts && at != 0 && data[at - 1] != b'\n' {
+        from = line_end(data, at) + 1
+    }
+    let runs = o.count > 1 || (o.starts && o.leads) || (o.ends && o.trails)
+    while from <= len {
+        let mut line = from
+        let mut stop = from
+        if o.needle_start == o.needle_end {
+            if !o.ends {
+                return Some(from)
+            }
+            stop = line_end(data, from)
+        } else {
+            let hit = outline_hit(o, data, from)?
+            let width = o.needle_end - o.needle_start
+            if o.count <= 1 && !runs && o.starts == o.before && o.ends == o.after {
+                return Some(
+                    hit
+                        + width -
+                        if o.before {
+                            1
+                        } else {
+                            0
+                        } -
+                        if o.after {
+                            1
+                        } else {
+                            0
+                        },
+                )
+            }
+            if o.pair {
+                let next = hit + width
+                stop = match list.find_byte2(data, next, len, o.text[o.needle_end], b'\n') {
+                    Some(place) => place,
+                    None => return None,
+                }
+                if data[stop] != b'\n' && past_ascii(data, next, stop) == stop {
+                    return Some(stop + 1)
+                }
+                if data[stop] == b'\n' {
+                    from = stop + 1
+                    continue
+                }
+                stop = line_end(data, stop)
+            }
+            line = if o.first {
+                hit
+            } else {
+                line_start(data, from, hit)
+            }
+            if !o.pair {
+                stop = line_end(data, hit)
+            }
+        }
+        if let Some(end) = outline_on(o, data, line, stop) {
+            if !runs || past_ascii(data, line, end) == end {
+                return Some(end)
+            }
+            if let Some(found) = find_bytes(re, mut c, list.slice(data, 0, stop), line) {
+                return Some(found.end)
+            }
+        }
+        from = stop + 1
+    }
+    None
+}

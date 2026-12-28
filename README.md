@@ -8,6 +8,13 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.8.3
+
+- `find_end_bytes` answers from the literals and the line breaks alone for patterns such as `^$`,
+  `^.*;$` and `if .*return`. `hgrep` takes 74%, 36% and 14% fewer instructions for these three.
+- Alternations of two to eight literals of different lengths (`to|the`, `foo|bar|TODO`) are matched
+  without an automaton, as longer ones were.
+
 ## Changes in 2.8.0
 
 `find_end_bytes` answers where a match is without finding its start or full length. `is_match`

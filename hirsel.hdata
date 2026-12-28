@@ -2,7 +2,7 @@ pkg_v1.Workspace(
     members: ["bench", "examples", "tools/re2", "tools/posix", "tools/pcre"],
     root_package: Some(Package(
         name: "hirsel.ai/regex",
-        version: "2.8.2",
+        version: "2.8.3",
         min_hirsel: "0.7.0",
         description: Some(
             "Regular expressions over strings and bytes with the syntax and leftmost-first semantics of Rust's regex crate, or POSIX basic and extended syntax and leftmost-longest matching, Unicode 18.0.0 properties, a lazy DFA over every UTF-8 byte, bounded caches and exact charges. POSIX and PCRE2 patterns can also be bytes, for ASCII or ISO-8859-1 text. A separate step-limited engine adds look-around and back-references in PCRE2 or POSIX syntax.",
@@ -17,6 +17,7 @@ pkg_v1.Workspace(
             ("nfa.hirsel", "regex"),
             ("prefilter.hirsel", "regex"),
             ("chain.hirsel", "regex"),
+            ("outline.hirsel", "regex"),
             ("dfa.hirsel", "regex"),
             ("pike.hirsel", "regex"),
             ("regex.hirsel", "regex"),

@@ -1827,14 +1827,58 @@ cold fn alternatives_size(h: Hir) -> u64 {
         }
         arm = n.more
     }
-    if count > 8 {
+    if count > 1 {
         total
     } else {
         0
     }
 }
 
-cold fn write_alternatives(h: Hir, mut table: Bytes, base: u64) {
+// Two bytes tell little apart. Where an arm has a third the votes take it in, and any byte passes
+// for the third of an arm that has none.
+const WIDE_VOTES: u64 = 3
+
+cold fn widens_votes(h: Hir, p: Prefilter) -> bool {
+    if p.scan != ScanTeddy || p.width + 1 != WIDE_VOTES {
+        return false
+    }
+    let mut arm = 0u64
+    loop {
+        let n = read(h.nodes, arm)
+        let mut at = solid_item(h, n.first)
+        let mut width = 0u64
+        while at != 0 {
+            let item = read(h.nodes, at)
+            width += unit_width(item.a)
+            at = solid_item(h, item.successor)
+        }
+        if width >= WIDE_VOTES {
+            return true
+        }
+        if n.more == 0 {
+            return false
+        }
+        arm = n.more
+    }
+}
+
+cold fn write_votes(mut table: Bytes, arm: u64, width: u64, bucket: u64) {
+    let shift: u8 = int.narrow(bucket % 8)
+    let bit: u8 = 1 << shift
+    for i in 0u64 .. WIDE_VOTES {
+        if i < width {
+            let ch = table[arm + i]
+            table[32 * i + int.widen(ch & 15)] |= bit
+            table[32 * i + 16 + int.widen(ch >> 4)] |= bit
+        } else {
+            for j in 0u64 .. 32 {
+                table[32 * i + j] |= bit
+            }
+        }
+    }
+}
+
+cold fn write_alternatives(h: Hir, mut table: Bytes, base: u64, wide: bool) {
     let mut next = base + ARM_HEADS + 1
     let mut shared = 8u64
     let mut arm = 0u64
@@ -1861,6 +1905,7 @@ cold fn write_alternatives(h: Hir, mut table: Bytes, base: u64) {
     table[base + ARM_HEADS] = int.narrow(shared)
     // The limit of 250 arms of at most 100 bytes keeps relative links within u16.
     let mut tails = [0u64; 256]
+    let mut bucket = 0u64
     let mut at = base + ARM_HEADS + 1
     while at < next {
         let head = arm_head(list.word_le(table, at + ARM_BYTES), shared)
@@ -1873,6 +1918,10 @@ cold fn write_alternatives(h: Hir, mut table: Bytes, base: u64) {
         list.set_word_le(mut table, link, offset)
         tails[head / 2] = at
         let width: u64 = int.widen(table[at + 2])
+        if wide {
+            write_votes(mut table, at + ARM_BYTES, width, bucket)
+            bucket += 1
+        }
         at += ARM_BYTES + order.max(width, 8)
     }
 }
@@ -1901,9 +1950,22 @@ fn alternative_at(data: Bytes, table: Bytes, base: u64, pos: u64) -> u64 {
 fn alternatives_at(data: Bytes, table: Bytes, p: Prefilter, base: u64, at: u64) -> Option[Match] {
     // Some scanners address their last vector relative to the end of the prefix table.
     let prefix = list.slice(table, 0, base)
+    let len = list.len(data)
     let mut from = at
     if p.scan != ScanTeddy {
-        while let Some(start) = scan_at(data, prefix, p, from) {
+        while p.scan == ScanBytes && p.scan_crossed && len - from >= 40 {
+            let (pos, hits) = skip_columns(data, p, from)
+            if let Some(found) = alternative_in(data, table, base, pos, hits) {
+                return Some(found)
+            }
+            if hits == 0 {
+                from = pos
+                break
+            }
+            from = pos + 32
+        }
+        while from < len {
+            let start = scan_at(data, prefix, p, from)?
             let width = alternative_at(data, table, base, start)
             if width != 0 {
                 return Some(Match(start, end: start + width))
@@ -1912,26 +1974,44 @@ fn alternatives_at(data: Bytes, table: Bytes, p: Prefilter, base: u64, at: u64) 
         }
         return None
     }
-    if list.len(data) - at < p.width {
-        return None
-    }
-    let end = list.len(data) - p.width + 1
-    loop {
-        let (pos, found, next) = teddy_next(data, prefix, p.width, from, end)
-        if found == 0 {
-            return None
-        }
-        let mut hits = found
-        while hits != 0 {
-            let start = pos + int.widen(int.trailing_zeros(hits))
-            let width = alternative_at(data, table, base, start)
-            if width != 0 {
-                return Some(Match(start, end: start + width))
+    if len - at >= p.width {
+        let end = len - p.width + 1
+        loop {
+            let (pos, hits, next) = teddy_next(data, prefix, p.width, from, end)
+            if hits == 0 {
+                break
             }
-            hits &= int.wrapping_sub(hits, 1)
+            if let Some(found) = alternative_in(data, table, base, pos, hits) {
+                return Some(found)
+            }
+            from = next
         }
-        from = next
+        from = order.max(at, end)
     }
+    // The votes may be wider than the arms that fit here.
+    let least: u64 = int.widen(table[base + ARM_HEADS])
+    while from + least <= len {
+        let width = alternative_at(data, table, base, from)
+        if width != 0 {
+            return Some(Match(start: from, end: from + width))
+        }
+        from += 1
+    }
+    None
+}
+
+// The first arm that matches at one of the starts that hits has a bit for.
+fn alternative_in(data: Bytes, table: Bytes, base: u64, pos: u64, starts: u64) -> Option[Match] {
+    let mut hits = starts
+    while hits != 0 {
+        let start = pos + int.widen(int.trailing_zeros(hits))
+        let width = alternative_at(data, table, base, start)
+        if width != 0 {
+            return Some(Match(start, end: start + width))
+        }
+        hits &= int.wrapping_sub(hits, 1)
+    }
+    None
 }
 
 const FOLDED_STEP: u64 = 6
@@ -2349,69 +2429,63 @@ fn teddy_confirm(data: Bytes, table: Bytes, p: Prefilter, pos: u64) -> bool {
 }
 
 // `teddy_votes_wN` finds the first block of 32 starts from `at` where some start's first N bytes
-// share a bucket, and leaves the block's buckets in `votes`. Past `last` there is none. The votes
-// leave through memory because a vector mask in the loop would keep it out of 256-bit registers.
-// A compared word is all ones or all zeros. The shuffle gives each word half of two verdicts, so
-// one read inside a word tests both; a read across two words waits for the store on some cores.
-fn teddy_votes_w1(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inline[u8, 64]) -> u64 {
+// share a bucket, and which starts those are. With no such block it stops past the last whole one.
+// The loop runs in 256-bit registers only while every branch in it leaves it.
+fn teddy_votes_w1(data: Bytes, table: Bytes, at: u64) -> (u64, u64) noalloc {
     let low0: Simd[u8, 16] = list.lanes(table, 0)
     let high0: Simd[u8, 16] = list.lanes(table, 16)
     let mask: Simd[u8, 32] = simd.splat(15)
-    let nil: Simd[u64, 4] = simd.splat(0)
+    let nil: Simd[u8, 32] = simd.splat(0)
     let mut pos = at
+    if list.len(data) < 32 {
+        return (pos, 0)
+    }
+    let last = list.len(data) - 32
     while pos <= last {
         let i0: Simd[u8, 32] = list.lanes(data, pos)
         let p0: Simd[u16, 16] = simd.cast(i0)
         let h0: Simd[u8, 32] = simd.cast(p0 >> 4)
         let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, h0 & mask)
-        let words: Simd[u64, 4] = simd.cast(v0)
-        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
-        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
-        inline.set_lanes(mut votes, 32, none)
-        let lower: u32 = inline.word_le(votes, 34)
-        let upper: u32 = inline.word_le(votes, 50)
-        if lower & upper != 0xFFFFFFFF {
-            inline.set_lanes(mut votes, 0, v0)
-            return pos
+        let none = simd.bitmask(simd.eq(v0, nil))
+        if none != 0xFFFFFFFF {
+            return (pos, none ^ 0xFFFFFFFF)
         }
-        pos += 32
+        pos = int.wrapping_add(pos, 32)
     }
-    pos
+    (pos, 0)
 }
 
-fn teddy_votes_w2(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inline[u8, 64]) -> u64 {
+fn teddy_votes_w2(data: Bytes, table: Bytes, at: u64) -> (u64, u64) noalloc {
     let low0: Simd[u8, 16] = list.lanes(table, 0)
     let high0: Simd[u8, 16] = list.lanes(table, 16)
     let low1: Simd[u8, 16] = list.lanes(table, 32)
     let high1: Simd[u8, 16] = list.lanes(table, 48)
     let mask: Simd[u8, 32] = simd.splat(15)
-    let nil: Simd[u64, 4] = simd.splat(0)
+    let nil: Simd[u8, 32] = simd.splat(0)
     let mut pos = at
+    if list.len(data) < 33 {
+        return (pos, 0)
+    }
+    let last = list.len(data) - 33
     while pos <= last {
-        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
         let i0: Simd[u8, 32] = list.lanes(data, pos)
         let p0: Simd[u16, 16] = simd.cast(i0)
         let h0: Simd[u8, 32] = simd.cast(p0 >> 4)
         let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, h0 & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, 1))
         let p1: Simd[u16, 16] = simd.cast(i1)
         let h1: Simd[u8, 32] = simd.cast(p1 >> 4)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, h1 & mask)
-        let words: Simd[u64, 4] = simd.cast(v1)
-        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
-        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
-        inline.set_lanes(mut votes, 32, none)
-        let lower: u32 = inline.word_le(votes, 34)
-        let upper: u32 = inline.word_le(votes, 50)
-        if lower & upper != 0xFFFFFFFF {
-            inline.set_lanes(mut votes, 0, v1)
-            return pos
+        let v1 = simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, h1 & mask)
+        let none = simd.bitmask(simd.eq(v0 & v1, nil))
+        if none != 0xFFFFFFFF {
+            return (pos, none ^ 0xFFFFFFFF)
         }
-        pos += 32
+        pos = int.wrapping_add(pos, 32)
     }
-    pos
+    (pos, 0)
 }
 
-fn teddy_votes_w3(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inline[u8, 64]) -> u64 {
+fn teddy_votes_w3(data: Bytes, table: Bytes, at: u64) -> (u64, u64) noalloc {
     let low0: Simd[u8, 16] = list.lanes(table, 0)
     let high0: Simd[u8, 16] = list.lanes(table, 16)
     let low1: Simd[u8, 16] = list.lanes(table, 32)
@@ -2419,82 +2493,36 @@ fn teddy_votes_w3(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inli
     let low2: Simd[u8, 16] = list.lanes(table, 64)
     let high2: Simd[u8, 16] = list.lanes(table, 80)
     let mask: Simd[u8, 32] = simd.splat(15)
-    let nil: Simd[u64, 4] = simd.splat(0)
+    let nil: Simd[u8, 32] = simd.splat(0)
     let mut pos = at
+    if list.len(data) < 34 {
+        return (pos, 0)
+    }
+    let last = list.len(data) - 34
     while pos <= last {
-        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
         let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
         let p0: Simd[u16, 16] = simd.cast(i0)
         let h0: Simd[u8, 32] = simd.cast(p0 >> 4)
         let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, h0 & mask)
+        let i1: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, 1))
         let p1: Simd[u16, 16] = simd.cast(i1)
         let h1: Simd[u8, 32] = simd.cast(p1 >> 4)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, h1 & mask)
+        let v1 = simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, h1 & mask)
+        let i2: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, 2))
         let p2: Simd[u16, 16] = simd.cast(i2)
         let h2: Simd[u8, 32] = simd.cast(p2 >> 4)
-        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, h2 & mask)
-        let words: Simd[u64, 4] = simd.cast(v2)
-        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
-        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
-        inline.set_lanes(mut votes, 32, none)
-        let lower: u32 = inline.word_le(votes, 34)
-        let upper: u32 = inline.word_le(votes, 50)
-        if lower & upper != 0xFFFFFFFF {
-            inline.set_lanes(mut votes, 0, v2)
-            return pos
+        let v2 = simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, h2 & mask)
+        let none = simd.bitmask(simd.eq(v0 & v1 & v2, nil))
+        if none != 0xFFFFFFFF {
+            return (pos, none ^ 0xFFFFFFFF)
         }
-        pos += 32
+        pos = int.wrapping_add(pos, 32)
     }
-    pos
+    (pos, 0)
 }
 
-fn teddy_votes_w4(data: Bytes, table: Bytes, at: u64, last: u64, mut votes: Inline[u8, 64]) -> u64 {
-    let low0: Simd[u8, 16] = list.lanes(table, 0)
-    let high0: Simd[u8, 16] = list.lanes(table, 16)
-    let low1: Simd[u8, 16] = list.lanes(table, 32)
-    let high1: Simd[u8, 16] = list.lanes(table, 48)
-    let low2: Simd[u8, 16] = list.lanes(table, 64)
-    let high2: Simd[u8, 16] = list.lanes(table, 80)
-    let low3: Simd[u8, 16] = list.lanes(table, 96)
-    let high3: Simd[u8, 16] = list.lanes(table, 112)
-    let mask: Simd[u8, 32] = simd.splat(15)
-    let nil: Simd[u64, 4] = simd.splat(0)
-    let mut pos = at
-    while pos <= last {
-        let i3: Simd[u8, 32] = list.lanes(data, pos + 3)
-        let i0: Simd[u8, 32] = list.lanes(data, pos)
-        let i1: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let i2: Simd[u8, 32] = list.lanes(data, pos + 2)
-        let p0: Simd[u16, 16] = simd.cast(i0)
-        let h0: Simd[u8, 32] = simd.cast(p0 >> 4)
-        let v0 = simd.swizzle(low0, i0 & mask) & simd.swizzle(high0, h0 & mask)
-        let p1: Simd[u16, 16] = simd.cast(i1)
-        let h1: Simd[u8, 32] = simd.cast(p1 >> 4)
-        let v1 = v0 & simd.swizzle(low1, i1 & mask) & simd.swizzle(high1, h1 & mask)
-        let p2: Simd[u16, 16] = simd.cast(i2)
-        let h2: Simd[u8, 32] = simd.cast(p2 >> 4)
-        let v2 = v1 & simd.swizzle(low2, i2 & mask) & simd.swizzle(high2, h2 & mask)
-        let p3: Simd[u16, 16] = simd.cast(i3)
-        let h3: Simd[u8, 32] = simd.cast(p3 >> 4)
-        let v3 = v2 & simd.swizzle(low3, i3 & mask) & simd.swizzle(high3, h3 & mask)
-        let words: Simd[u64, 4] = simd.cast(v3)
-        let same: Simd[u32, 8] = simd.cast(simd.eq(words, nil))
-        let none: Simd[u8, 32] = simd.cast(simd.shuffle(same, same, [0, 2, 0, 2, 4, 6, 4, 6]))
-        inline.set_lanes(mut votes, 32, none)
-        let lower: u32 = inline.word_le(votes, 34)
-        let upper: u32 = inline.word_le(votes, 50)
-        if lower & upper != 0xFFFFFFFF {
-            inline.set_lanes(mut votes, 0, v3)
-            return pos
-        }
-        pos += 32
-    }
-    pos
-}
-
-// The first block from `at` where some start before `end` has its first `width` bytes, at most
-// four, share a bucket: where the block starts, a bit for each such start, and where the next
+// The first block from `at` where some start before `end` has its first `width` bytes, or the
+// first three of more, share a bucket: where the block starts, a bit for each such start, and where the next
 // block starts. No bit is set when there is none.
 fn teddy_next(data: Bytes, table: Bytes, width: u64, at: u64, end: u64) -> (u64, u64, u64) {
     if end < 32 {
@@ -2506,23 +2534,20 @@ fn teddy_next(data: Bytes, table: Bytes, width: u64, at: u64, end: u64) -> (u64,
         return (end, 0, end)
     }
     let last = end - 32
-    let mut votes: Inline[u8, 64] = [0; 64]
+    // The tables for a fourth byte would take the loop out of 256-bit registers.
+    let near = list.slice(data, 0, end - 1 + order.min(width, 3))
     let mut from = at
     loop {
         // The last block may cover starts again. Those already seen don't count.
         let first = order.min(from, last)
-        let pos = if width >= 4 {
-            teddy_votes_w4(data, table, first, last, mut votes)
-        } else if width == 3 {
-            teddy_votes_w3(data, table, first, last, mut votes)
+        let (pos, hits) = if width >= 3 {
+            teddy_votes_w3(near, table, first)
         } else if width == 2 {
-            teddy_votes_w2(data, table, first, last, mut votes)
+            teddy_votes_w2(data, table, first)
         } else {
-            teddy_votes_w1(data, table, first, last, mut votes)
+            teddy_votes_w1(data, table, first)
         }
-        if pos <= last {
-            let buckets: Simd[u8, 32] = inline.lanes(votes, 0)
-            let hits = simd.bitmask(simd.eq(buckets, simd.splat(0))) ^ 0xFFFFFFFF
+        if hits != 0 {
             let seen = from - first
             return (pos, hits >> seen << seen, pos + 32)
         }
@@ -2547,7 +2572,7 @@ fn teddy_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
         let mut hits = found
         while hits != 0 {
             let start = pos + int.widen(int.trailing_zeros(hits))
-            if p.literals <= 8 && p.width <= 4 || teddy_confirm(data, table, p, start) {
+            if p.literals <= 8 && p.width <= 3 || teddy_confirm(data, table, p, start) {
                 return Some(start)
             }
             hits &= int.wrapping_sub(hits, 1)
@@ -2678,14 +2703,14 @@ fn skip_four(data: Bytes, col: u64, from: u64, b0: u8, b1: u8, b2: u8, b3: u8) -
 }
 
 // Entering a skip loop costs about as much as these many blocks without a hit.
-// Where the next start with one of the bytes in both columns is, or a place near the end before
-// which there is none.
+// The next block of 32 starts with one of the bytes in both columns, and which starts those are.
+// With no such block it stops near the end, before any start it has not looked at.
 fn skip_crossed(
     data: Bytes,
     from: u64,
     cols: Inline[u8, 4],
     needles: Inline[u8, 12],
-) -> u64 noalloc {
+) -> (u64, u64) noalloc {
     let a0: Simd[u8, 32] = simd.splat(needles[0])
     let a1: Simd[u8, 32] = simd.splat(needles[1])
     let a2: Simd[u8, 32] = simd.splat(needles[2])
@@ -2698,7 +2723,7 @@ fn skip_crossed(
     let c1: u64 = int.widen(cols[1])
     let mut pos = from
     if list.len(data) < 40 {
-        return pos
+        return (pos, 0)
     }
     let last = list.len(data) - 40
     while pos <= last {
@@ -2708,11 +2733,11 @@ fn skip_crossed(
         let b = (simd.eq(y, b0) | simd.eq(y, b1)) | (simd.eq(y, b2) | simd.eq(y, b3))
         let hits = simd.bitmask(a & b)
         if hits != 0 {
-            return int.wrapping_add(pos, int.widen(int.trailing_zeros(hits)))
+            return (pos, hits)
         }
         pos = int.wrapping_add(pos, 32)
     }
-    pos
+    (pos, 0)
 }
 
 // The same where the second column's bytes are a range.
@@ -2721,7 +2746,7 @@ fn skip_ranged(
     from: u64,
     cols: Inline[u8, 4],
     needles: Inline[u8, 12],
-) -> u64 noalloc {
+) -> (u64, u64) noalloc {
     let a0: Simd[u8, 32] = simd.splat(needles[0])
     let a1: Simd[u8, 32] = simd.splat(needles[1])
     let a2: Simd[u8, 32] = simd.splat(needles[2])
@@ -2733,7 +2758,7 @@ fn skip_ranged(
     let c1: u64 = int.widen(cols[1])
     let mut pos = from
     if list.len(data) < 40 {
-        return pos
+        return (pos, 0)
     }
     let last = list.len(data) - 40
     while pos <= last {
@@ -2743,11 +2768,19 @@ fn skip_ranged(
         let past = simd.wrapping_sub(y, lo)
         let hits = simd.bitmask(a & simd.eq(simd.saturating_sub(past, span), nil))
         if hits != 0 {
-            return int.wrapping_add(pos, int.widen(int.trailing_zeros(hits)))
+            return (pos, hits)
         }
         pos = int.wrapping_add(pos, 32)
     }
-    pos
+    (pos, 0)
+}
+
+fn skip_columns(data: Bytes, p: Prefilter, from: u64) -> (u64, u64) noalloc {
+    if p.scan_ranged {
+        skip_ranged(data, from, p.scan_cols, p.scan_bytes)
+    } else {
+        skip_crossed(data, from, p.scan_cols, p.scan_bytes)
+    }
 }
 
 const QUIET_BLOCKS: u64 = 4
@@ -2819,11 +2852,8 @@ fn scan_bytes_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64
         if !simd.any(ma) {
             pos += 32
             if dense {
-                pos = if ranged {
-                    skip_ranged(data, pos, p.scan_cols, p.scan_bytes)
-                } else {
-                    skip_crossed(data, pos, p.scan_cols, p.scan_bytes)
-                }
+                let (block, _) = skip_columns(data, p, pos)
+                pos = block
                 continue
             }
             blank += 1
