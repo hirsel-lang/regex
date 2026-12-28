@@ -27,7 +27,9 @@ type Outline: shareable + cross {
     // Whether the first needle on a line is where a match can start first.
     first: bool,
     // Whether one byte then ends the match.
-    pair: bool
+    pair: bool,
+    // Whether the match is the needle, without the line feeds.
+    whole: bool
 }
 
 cold fn any_but_line_feed(h: Hir, id: u64) -> bool {
@@ -170,6 +172,12 @@ cold fn choose_outline(h: Hir, spare: u64) -> Option[Outline] {
         after,
         first,
         pair,
+        whole: count <= 1
+            && needle_start != needle_end
+            && starts == before
+            && ends == after
+            && !leads
+            && !trails,
     ))
 }
 
@@ -226,6 +234,38 @@ fn outline_hit(o: Outline, data: Bytes, from: u64) -> Option[u64] {
     None
 }
 
+// The first match from `at` on of an outline that is one literal.
+fn outline_span(o: Outline, data: Bytes, at: u64) -> Option[Match] {
+    let mut from = at
+    if o.starts && at != 0 && data[at - 1] != b'\n' {
+        from = line_end(data, at) + 1
+        if from > list.len(data) {
+            return None
+        }
+    }
+    let start = outline_hit(o, data, from)?
+    Some(Match(start, end: start + literal_width(o)))
+}
+
+// The width of the needle without its line feeds.
+fn literal_width(o: Outline) -> u64 {
+    let mut width = o.needle_end - o.needle_start
+    if o.before {
+        width -= 1
+    }
+    if o.after {
+        width -= 1
+    }
+    width
+}
+
+fn spells_line(re: Regex) -> bool {
+    match re.outline {
+        Some(o) => o.whole,
+        None => false
+    }
+}
+
 fn piece_from(data: Bytes, piece: Bytes, from: u64, stop: u64) -> Option[u64] {
     let width = list.len(piece)
     let mut at = from
@@ -276,6 +316,9 @@ fn outline_on(o: Outline, data: Bytes, line: u64, stop: u64) -> Option[u64] {
 }
 
 fn outline_end(re: Regex, mut c: Cache, o: Outline, data: Bytes, at: u64) -> Option[u64] {
+    if o.whole {
+        return Some(outline_span(o, data, at)?.end)
+    }
     let len = list.len(data)
     let mut from = at
     if o.starts && at != 0 && data[at - 1] != b'\n' {
@@ -294,20 +337,7 @@ fn outline_end(re: Regex, mut c: Cache, o: Outline, data: Bytes, at: u64) -> Opt
             let hit = outline_hit(o, data, from)?
             let width = o.needle_end - o.needle_start
             if o.count <= 1 && !runs && o.starts == o.before && o.ends == o.after {
-                return Some(
-                    hit
-                        + width -
-                        if o.before {
-                            1
-                        } else {
-                            0
-                        } -
-                        if o.after {
-                            1
-                        } else {
-                            0
-                        },
-                )
+                return Some(hit + literal_width(o))
             }
             if o.pair {
                 let next = hit + width

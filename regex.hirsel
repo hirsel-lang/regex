@@ -455,6 +455,11 @@ fn reverse_prefilter(
 }
 
 fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
+    if let Some(o) = re.outline {
+        if o.whole {
+            return outline_span(o, data, at)
+        }
+    }
     match re.pref_plan.kind {
         Memmem => {
             let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
@@ -637,7 +642,7 @@ fn line_start(data: Bytes, at: u64, hit: u64) -> u64 {
 }
 
 fn search(re: Regex, mut c: Cache, data: Bytes, begin: u64, groups_wanted: u64) -> Option[Match] {
-    if re.required_plan.kind == NoPrefilter {
+    if re.required_plan.kind == NoPrefilter || spells_line(re) {
         return search_span(re, mut c, data, begin, groups_wanted)
     }
     let mut w = line_walk(re, begin)
@@ -664,7 +669,7 @@ fn search_span(
     } else {
         groups_wanted
     }
-    if re.pref_plan.complete {
+    if re.pref_plan.complete || spells_line(re) {
         let Some(span) = direct_match(re, data, at) else {
             return None
         }
@@ -816,7 +821,7 @@ fn takes_invalid(re: Regex) -> bool {
                         return true
                     }
                 },
-                Pass | Look(_, _) | Arms(_) | Arm | RunBack(_) => {},
+                Pass | Look(_, _) | Arms(_) | Arm | One(_) | RunBack(_) => {},
             }
         }
     }

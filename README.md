@@ -8,14 +8,14 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
-## Changes in 2.8.4
+## Changes in 2.8.5
 
-- A search goes straight to the next character outside ASCII for patterns that must start there, and
-  past the rest of a line where only its end matters. `hgrep` takes 99%, 26% and 20% fewer
-  instructions for `[^\x00-\x7F]`, `^[a-z_]+\(` and `^\s*$`.
-- One to three single bytes (`a|b`), and two to eight literals told apart by their first three bytes
-  (`foo|bar|quux`), take 44% and 68% fewer.
-- Dense runs of Han and other short searches take up to 11% more, and most patterns the same.
+Patterns, answers and signatures are the same.
+
+- A literal with `^` before it or `$` after it, such as `(?m)e$`, gives the span of its match
+  without an automaton. So does `(?m)^$`.
+- A pattern that starts with a byte, any one scalar and another literal, such as `x.y`, looks for
+  both ends at once and needs no automaton either.
 
 ## Changes in 2.8.3
 

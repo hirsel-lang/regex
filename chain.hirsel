@@ -22,12 +22,13 @@ type ClassRun: key {
 
 // Arms(n) owns the n Arm steps behind it, one literal each. RunBack goes from the literal back to
 // the start of the match. RunLast ends at the last place in its run where the literals that end
-// the pattern stand.
+// the pattern stand. One takes one scalar.
 type ChainOp: key =
     Pass
     | Look(AssertKind, u64)
     | Arms(u64)
     | Arm
+    | One(ClassRun)
     | Run(ClassRun)
     | RunBack(ClassRun)
     | RunLast(ClassRun)
@@ -43,8 +44,9 @@ type ChainStep: key {
 
 type Chain: shareable + cross {
     steps: List[ChainStep],
-    // ChainPlan's reach.
-    reach: u64
+    // ChainPlan's reach and gap.
+    reach: u64,
+    gap: bool
 }
 
 type ChainPlan: key {
@@ -52,6 +54,8 @@ type ChainPlan: key {
     used: u64,
     // The width up to the first run, if that is one number and the run has no upper bound.
     reach: u64,
+    // Whether the pattern starts with one literal byte, one scalar and another literal.
+    gap: bool,
     lazy: u64,
     // The literal bytes the prefilter has compared, and those of them passed since the last step.
     known: u64,
@@ -69,6 +73,7 @@ fn chain_plan() -> ChainPlan {
         steps: [ChainStep(skip: 0, op: Pass, word: 0, mask: 0, width: 0); 16],
         used: 0,
         reach: 0,
+        gap: false,
         lazy: 0,
         known: 0,
         skip: 0,
@@ -106,7 +111,7 @@ cold fn class_run(h: Hir, n: Node, least: u64, most: u64) -> Option[ClassRun] {
     }
     if beyond == AllBeyond {
         // Its scalars differ in width, so bytes count only up to the first.
-        if most != UNBOUNDED || least > 1 {
+        if (most != UNBOUNDED || least > 1) && (most != 1 || least != 1) {
             return None
         }
         for i in 0u64 .. 16 {
@@ -147,6 +152,7 @@ cold fn chain_step(mut c: ChainPlan, op: ChainOp) -> bool {
 }
 
 cold fn chain_run(mut c: ChainPlan, run: ClassRun, lazy: bool) -> bool {
+    let one = run.beyond == AllBeyond && run.most == 1
     if c.anchor != 0 && c.used == 0 {
         return run.beyond != AllBeyond && chain_step(mut c, RunBack(run))
     }
@@ -157,7 +163,14 @@ cold fn chain_run(mut c: ChainPlan, run: ClassRun, lazy: bool) -> bool {
     if lazy {
         c.lazy |= 1 << c.used
     }
-    chain_step(mut c, Run(run))
+    chain_step(
+        mut c,
+        if one {
+            One(run)
+        } else {
+            Run(run)
+        },
+    )
 }
 
 cold fn chain_arms(h: Hir, id: u64, mut c: ChainPlan) -> bool {
@@ -354,7 +367,7 @@ cold fn chain_settles(mut c: ChainPlan) -> bool {
                 nullable = false
                 literal = false
             },
-            Run(run) | RunBack(run) | RunLast(run) => {
+            One(run) | Run(run) | RunBack(run) | RunLast(run) => {
                 let own = class_bytes(run)
                 let lazy = (c.lazy >> i) & 1 != 0
                 let inside = either(own, text) == own
@@ -395,6 +408,7 @@ fn chain_reach(c: ChainPlan) -> u64 {
         width += step.skip
         match step.op {
             Pass | Arm | Look(_, _) | RunBack(_) => {},
+            One(_) => return 0,
             Arms(count) => {
                 for k in 1u64 .. count {
                     if c.steps[i + k].width != c.steps[i + k + 1].width {
@@ -440,6 +454,13 @@ cold fn choose_chain(h: Hir, p: Prefilter, mut c: ChainPlan) {
         return
     }
     c.reach = chain_reach(c)
+    let start = c.steps[0]
+    let single = match start.op {
+        One(_) => true,
+        Run(run) => run.least == 1 && run.most == 1,
+        Pass | Look(_, _) | Arms(_) | Arm | RunBack(_) | RunLast(_) => false,
+    }
+    c.gap = single && start.skip == 1 && start.width != 0 && p.kind == Memchr
 }
 
 cold fn admit_chain(c: ChainPlan) -> Option[Chain] {
@@ -450,7 +471,7 @@ cold fn admit_chain(c: ChainPlan) -> Option[Chain] {
     for i in 0u64 .. c.used {
         list.push(mut steps, c.steps[i])
     }
-    Some(Chain(steps: take steps, reach: c.reach))
+    Some(Chain(steps: take steps, reach: c.reach, gap: c.gap))
 }
 
 const HIGH_NIBBLES: Inline[u8, 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -581,6 +602,26 @@ fn last_literals(data: Bytes, steps: List[ChainStep], i: u64, at: u64, end: u64)
     None
 }
 
+// Where left stands two bytes before right, or before a scalar past U+007F.
+fn gap_at(data: Bytes, left: u8, right: u8, at: u64) -> Option[u64] {
+    let end = list.len(data)
+    let a: Simd[u8, 32] = simd.splat(left)
+    let b: Simd[u8, 32] = simd.splat(right)
+    let mut pos = at
+    while end - pos >= 34 {
+        let first: Simd[u8, 32] = list.lanes(data, pos)
+        let between: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let last: Simd[u8, 32] = list.lanes(data, pos + 2)
+        // Only the top bit of a lane counts, which a byte past U+007F has.
+        let hits = simd.bitmask(simd.eq(first, a) & (simd.eq(last, b) | between))
+        if hits != 0 {
+            return Some(pos + int.widen(int.trailing_zeros(hits)))
+        }
+        pos += 32
+    }
+    list.find_byte(data, pos, end, left)
+}
+
 // Undecided leaves the search from `from` on to the automata, after reading up to `read`.
 type ChainEnd: key = Matched(Match) | Absent | Undecided(u64, u64)
 
@@ -601,7 +642,9 @@ fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
     let mut hits = re.pref_plan.hits
     let mut misses = 0u64
     loop {
-        let found = if single {
+        let found = if chain.gap {
+            gap_at(data, re.prefilter[0], int.truncate(chain.steps[0].word), from)
+        } else if single {
             list.next_hit(data, re.prefilter, mut hits, from)
         } else {
             prefilter_at(data, re.prefilter, re.pref_plan, from)
@@ -660,6 +703,15 @@ fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
                     holds = width != 0 && width <= room
                     pos += width
                     i += count
+                },
+                One(run) => match scalar_at(data, pos) {
+                    Some((_, end)) => {
+                        holds = data[pos] >= 128 || class_takes(run, data[pos])
+                        pos = end
+                    },
+                    None => {
+                        holds = false
+                    },
                 },
                 Run(run) | RunLast(run) => {
                     let begin = pos
