@@ -1033,13 +1033,7 @@ fn search_end(re: Regex, mut c: Cache, data: Bytes, begin: u64, early: bool) -> 
     }
 }
 
-fn search_span_end(
-    re: Regex,
-    mut c: Cache,
-    data: Bytes,
-    begin: u64,
-    early: bool,
-) -> Option[u64] {
+fn search_span_end(re: Regex, mut c: Cache, data: Bytes, begin: u64, early: bool) -> Option[u64] {
     let mut at = begin
     if re.pref_plan.complete {
         let Some(span) = direct_match(re, data, at) else {

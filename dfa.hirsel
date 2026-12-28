@@ -2102,14 +2102,7 @@ fn confirm_run(re: Regex, mut c: Cache, data: Bytes, at: u64, early: bool) -> Df
 
 // Finds the leftmost start, not before limit, of a prefix that ends at end, or if early the
 // rightmost.
-fn prefix_run(
-    re: Regex,
-    mut c: Cache,
-    data: Bytes,
-    end: u64,
-    limit: u64,
-    early: bool,
-) -> DfaRun {
+fn prefix_run(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64, early: bool) -> DfaRun {
     let scan = scan_behind(
         re,
         mut c.work,
