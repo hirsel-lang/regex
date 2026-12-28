@@ -1000,6 +1000,16 @@ fn gen_chain_haystack(mut r: LawRng) -> String {
     take out
 }
 
+/// One class and a repetition, which needs no automaton if the class is ASCII.
+fn gen_lone_run(mut r: LawRng) -> String {
+    let classes: List[String] = ["[a-y]", "[b-z]", "[=c-f]", "[a-z=]", "[^b]", "[a-é]", "[ -=]"]
+    let counts: List[String] = ["+", "+", "{2,}", "{1,3}", "{17,}", "{2}", "*", "+?"]
+    let mut out = string.new()
+    string.push(mut out, rng_pick(mut r, classes))
+    string.push(mut out, rng_pick(mut r, counts))
+    take out
+}
+
 /// Literals with `.*` between them, whole lines, and a few literals to choose from.
 fn gen_outline_pattern(mut r: LawRng) -> String {
     let pieces: List[String] = ["a", "ab", "=", "é", "b=", "a=ab", "(a)"]
@@ -1078,7 +1088,7 @@ fn ends_agree(
 
 /// Randomized cross-engine differential oracle across 300 PRNG patterns, 2000 patterns that are
 /// chains or nearly so, 800 patterns that hold a rare literal, 900 that are outlines of a line or a
-/// few literals, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
+/// few literals, 300 that are one repeated class, and mixed ASCII, UTF-8, CRLF, and long (>140 byte SIMD/accel) haystacks: verifies exact agreement among
 /// default DFA+prefilter, tiny-cache DFA, pure PikeVM (no prefilter), walk cursor,
 /// find_iter progress/non-overlap, captures, count, split, replace, and find_bytes.
 @test
@@ -1088,12 +1098,14 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     let mut chains: u64 = 0
     let mut lined: u64 = 0
     let mut outlines: u64 = 0
+    let mut runs: u64 = 0
     let mut checked: u64 = 0
     let mut led: u64 = 0
-    for idx in 0u64 .. 4040u64 {
+    for idx in 0u64 .. 4340u64 {
         let chained = idx >= 340 && idx < 2340
         let by_line = idx >= 2340 && idx < 3140
-        let outlined = idx >= 3140
+        let outlined = idx >= 3140 && idx < 4040
+        let alone = idx >= 4040
         let mut named: u64 = 0
         let pat = if chained {
             gen_chain_pattern(mut r)
@@ -1101,6 +1113,8 @@ fn differential_engines_and_iteration() -> Result[(), String] {
             gen_line_pattern(mut r)
         } else if outlined {
             gen_outline_pattern(mut r)
+        } else if alone {
+            gen_lone_run(mut r)
         } else {
             gen_rust_alt(mut r, 0, mut named)
         }
@@ -1113,6 +1127,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         }
         if let Some(_) = re.outline {
             outlines += 1
+        }
+        if re.pref_plan.kind == Runs {
+            runs += 1
         }
         if by_line && re.required_plan.kind != NoPrefilter {
             lined += 1
@@ -1131,7 +1148,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
 
         // Two haystacks per pattern: a compact edge/UTF-8 one, and (every 3rd) a long one
         // (>140 bytes) to exercise SIMD prefilters, Teddy, DFA acceleration, and cache clears.
-        let hays: List[String] = if chained || outlined {
+        let hays: List[String] = if chained || outlined || alone {
             [gen_chain_haystack(mut r), gen_chain_haystack(mut r), gen_chain_haystack(mut r)]
         } else if by_line {
             [gen_line_haystack(mut r), gen_line_haystack(mut r), gen_line_haystack(mut r)]
@@ -1266,7 +1283,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
         // Also exercise find_bytes on raw bytes with invalid UTF-8 sequences (every 2nd pattern).
         if idx % 2 == 0 {
             let mut raw = gen_raw_haystack(mut r, 0, 48)
-            if chained || outlined {
+            if chained || outlined || alone {
                 raw = clone(string.as_bytes(gen_chain_haystack(mut r)))
                 let width = list.len(raw)
                 if width != 0 {
@@ -1304,6 +1321,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     }
     if outlines < 400 {
         return Error("too few outlines: \(outlines)")
+    }
+    if runs < 100 {
+        return Error("too few lone runs: \(runs)")
     }
     if lined < 250 || checked < 40 || led < 40 {
         return Error("too few patterns searched by line: \(lined), \(checked), \(led)")

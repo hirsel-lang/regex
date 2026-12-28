@@ -466,6 +466,7 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
             Some(Match(start, end: start + re.pref_plan.width))
         },
         LiteralRun(run) => literal_run(data, re.prefilter, re.pref_plan, run, at),
+        Runs => run_from(data, at, re.pref_plan.run),
         Folded => folded_at(data, re.prefilter, re.pref_plan, at),
         Alternatives(base) => alternatives_at(data, re.prefilter, re.pref_plan, base, at),
         Delimited(d) => delimited_at(data, d, at),

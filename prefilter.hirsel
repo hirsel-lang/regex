@@ -1,4 +1,4 @@
-// ExactSet and Delimited decide spans directly. Memchr, Memmem and Teddy find a literal
+// ExactSet, Runs and Delimited decide spans directly. Memchr, Memmem and Teddy find a literal
 // every match starts with. ReverseSuffix and ReverseInner find a literal every
 // match ends with or contains, and the reverse DFA walks back from it.
 type PrefilterKind: key =
@@ -6,6 +6,7 @@ type PrefilterKind: key =
     | Memchr
     | Memmem
     | LiteralRun(ByteRun)
+    | Runs
     | Teddy
     | ExactSet
     | Alternatives(u64)
@@ -52,6 +53,8 @@ type ScanPlan: key = ScanTeddy | ScanBytes | ScanPair2 | ScanTriple2 | ScanQuad2
 type Prefilter: key {
     kind: PrefilterKind,
     complete: bool,
+    // What Runs looks for.
+    run: ClassRun,
     scan: ScanPlan,
     width: u64,
     literals: u64,
@@ -78,6 +81,7 @@ fn no_prefilter() -> Prefilter {
     Prefilter(
         kind: NoPrefilter,
         complete: false,
+        run: ClassRun(set: [0; 16], beyond: NoneBeyond, least: 0, most: 0),
         scan: ScanTeddy,
         width: 0,
         literals: 0,
@@ -1450,11 +1454,44 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
         }
     }
     let p = choose_prefix(mut needles)
-    if p.kind == NoPrefilter {
-        choose_reverse(h, mut needles)
-    } else {
-        p
+    if p.kind != NoPrefilter {
+        return p
     }
+    if let Some(run) = lone_run(h, root) {
+        let mut plan = no_prefilter()
+        plan.kind = Runs
+        plan.run = run
+        plan.complete = true
+        return plan
+    }
+    choose_reverse(h, mut needles)
+}
+
+// The class of a pattern that is one greedy run of ASCII bytes, such as [0-9]+.
+cold fn lone_run(h: Hir, root: Node) -> Option[ClassRun] {
+    if root.more != 0 || h.anywhere {
+        return None
+    }
+    let id = solid_item(h, root.first)
+    if id == 0 {
+        return None
+    }
+    let rep = read(h.nodes, id)
+    if rep.kind != Repeat
+        || rep.a == 0
+        || rep.more & REPEAT_LAZY != 0
+        || solid_item(h, rep.successor) != 0 {
+        return None
+    }
+    let item = read(h.nodes, rep.first)
+    if item.kind != CharSet {
+        return None
+    }
+    let run = class_run(h, item, rep.a, rep.b)?
+    if run.beyond != NoneBeyond {
+        return None
+    }
+    Some(run)
 }
 
 // The rarest literals of which every match holds one, among those the walk has seen.
@@ -4666,6 +4703,7 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
         regex.NoPrefilter
             | regex.Memchr
             | regex.LiteralRun(..)
+            | regex.Runs
             | regex.ExactSet
             | regex.Alternatives(..)
             | regex.Folded

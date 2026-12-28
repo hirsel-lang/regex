@@ -81,6 +81,8 @@ fn suite() -> List[Case] {
             codes,
         ),
         scan("dfa-lines", "(?m)^.*:|[a-z]+", Count, logs),
+        scan("digits", "[0-9]+", Count, logs),
+        scan("lowercase", "[a-z]+", Count, prose),
         scan("dfa-classes", "[A-Za-z]+[0-9]*|[0-9]+", Count, logs),
         sample("find-late", dates, Find, logs, "2024-01-02", MIB, 1),
         sample("is-match-late", dates, IsMatch, logs, "2024-01-02", MIB, 1),

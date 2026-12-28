@@ -508,6 +508,48 @@ fn run_ahead(data: Bytes, at: u64, stop: u64, run: ClassRun) -> u64 {
     stop
 }
 
+// The first byte from `at` on that a class without scalars past U+007F takes.
+fn run_start(data: Bytes, at: u64, run: ClassRun) -> Option[u64] {
+    let len = list.len(data)
+    let mut pos = at
+    if len < 16 {
+        while pos < len {
+            if class_takes(run, data[pos]) {
+                return Some(pos)
+            }
+            pos += 1
+        }
+        return None
+    }
+    let set: Simd[u8, 16] = simd.from(run.set)
+    let high: Simd[u8, 16] = simd.from(HIGH_NIBBLES)
+    while pos < len {
+        let from = order.min(pos, len - 16)
+        let v: Simd[u8, 16] = list.lanes(data, from)
+        let listed = simd.swizzle(set, v & simd.splat(15)) & simd.swizzle(high, v >> 4)
+        let taken = (simd.bitmask(simd.eq(listed, simd.splat(0))) ^ 0xFFFF) >> (pos - from)
+        if taken != 0 {
+            return Some(pos + int.widen(int.trailing_zeros(taken)))
+        }
+        pos = from + 16
+    }
+    None
+}
+
+// The first run from `at` on that is long enough. A shorter one holds no match.
+fn run_from(data: Bytes, at: u64, run: ClassRun) -> Option[Match] {
+    let len = list.len(data)
+    let mut from = at
+    loop {
+        let start = run_start(data, from, run)?
+        let end = run_ahead(data, start, start + order.min(len - start, run.most), run)
+        if end - start >= run.least {
+            return Some(Match(start, end))
+        }
+        from = end
+    }
+}
+
 // The start of the run that ends at `at`, no nearer to the start than stop.
 fn run_behind(data: Bytes, stop: u64, at: u64, run: ClassRun) -> u64 {
     let set: Simd[u8, 16] = simd.from(run.set)
