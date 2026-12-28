@@ -17,6 +17,15 @@ Patterns, answers and signatures are the same.
 - A pattern that starts with a byte, any one scalar and another literal, such as `x.y`, looks for
   both ends at once and needs no automaton either.
 
+## Changes in 2.8.4
+
+- A search goes straight to the next character outside ASCII for patterns that must start there, and
+  past the rest of a line where only its end matters. `hgrep` takes 99%, 26% and 20% fewer
+  instructions for `[^\x00-\x7F]`, `^[a-z_]+\(` and `^\s*$`.
+- One to three single bytes (`a|b`), and two to eight literals told apart by their first three bytes
+  (`foo|bar|quux`), take 44% and 68% fewer.
+- Dense runs of Han and other short searches take up to 11% more, and most patterns the same.
+
 ## Changes in 2.8.3
 
 - `find_end_bytes` answers from the literals and the line breaks alone for patterns such as `^$`,
