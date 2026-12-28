@@ -2568,12 +2568,15 @@ fn c5_dfa_accel_differential_against_pike() -> Result[(), String] {
         word,
         spelling,
     ) in [
+        ("k", "K"),
+        ("s", "ſ"),
         ("sigma7", "ſIGMA7"),
         ("lookup_k", "LOOKUP_K"),
         ("measure_", "MEAſURE_"),
         ("skew", "ſKEW"),
         ("jv_parse", "JV_PARſE"),
     ] {
+        let literal = option.unwrap(folded_literal(string.as_bytes(word), Utf8))
         for longest in [false, true] {
             let options = Options(syntax: Basic, longest, ignore_case: true, newline: true)
             let re = result.unwrap(new_with(word, options))
@@ -2592,13 +2595,25 @@ fn c5_dfa_accel_differential_against_pike() -> Result[(), String] {
                 list.extend(mut data, sample)
                 list.extend(mut data, list.slice(sample, 0, list.len(sample) - 1))
                 for start in [0u64, 97 + align, list.len(data) - list.len(sample)] {
-                    if find_bytes(re, mut fast, data, start)
-                        != pike_no_prefilter(re, mut plain, data, start) {
+                    let expected = pike_no_prefilter(re, mut plain, data, start)
+                    if find_bytes(re, mut fast, data, start) != expected
+                        || find_folded(literal, data, start) != expected {
                         return Error("folded mismatch for \(word) align=\(align) start=\(start)")
                     }
                 }
             }
         }
+    }
+    let raw = b"\xe9.*"
+    let text = b"\xc9.*\xe9.*"
+    if find_folded(option.unwrap(folded_literal(raw, Latin1)), text, 0)
+        != Some(Match(start: 0, end: 3))
+        || find_folded(option.unwrap(folded_literal(raw, Ascii)), text, 0)
+            != Some(Match(start: 3, end: 6))
+        || option.is_some(folded_literal(raw, Utf8))
+        || find_folded(option.unwrap(folded_literal(b"", Utf8)), text, 6)
+            != Some(Match(start: 6, end: 6)) {
+        return Error("folded literal changed byte or empty-match semantics")
     }
     // Verify state acceleration actually activates on forward, reverse, multiline, and byte DFAs.
     let mut big = string.from("foo")

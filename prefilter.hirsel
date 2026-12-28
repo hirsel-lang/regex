@@ -2088,6 +2088,63 @@ type FoldedSteps: key {
     end: u64
 }
 
+/// A literal byte sequence searched without regard to case or regex syntax.
+pub opaque type FoldedLiteral: shareable + cross {
+    steps: Bytes,
+    plan: Prefilter,
+}
+
+/// In Utf8 the literal must be ASCII. Its matches can include long s and the Kelvin sign.
+/// Ascii and Latin1 accept every byte.
+pub fn folded_literal(text: Bytes, charset: Charset) -> Option[FoldedLiteral] {
+    let width = list.len(text)
+    let mut prefix = FoldedSteps(items: [[0; 6]; 100], end: order.min(width, 16))
+    let mut steps: Bytes = list.with_capacity(FOLDED_STEP * width)
+    for i in 0u64 .. width {
+        let b = text[i]
+        if charset == Utf8 && b >= 128 {
+            return None
+        }
+        let lower = b | 32
+        let mut step: Inline[u8, 6] = [0; 6]
+        step[1] = b
+        if int.is_ascii_alpha(b)
+            || (charset == Latin1 && lower >= 0xe0 && lower < 0xff && lower != 0xf7) {
+            step[0] = 32
+            step[1] = lower
+        }
+        if charset == Utf8 && lower == b's' {
+            step[2] = 0xc5
+            step[3] = 0xbf
+        } else if charset == Utf8 && lower == b'k' {
+            step[2] = 0xe2
+            step[3] = 0x84
+            step[4] = 0xaa
+        }
+        if i < prefix.end {
+            prefix.items[i] = step
+        }
+        for j in 0u64 .. FOLDED_STEP {
+            list.push(mut steps, step[j])
+        }
+    }
+    let mut plan = plan_folded(prefix)
+    plan.width = width
+    plan.bytes_count = list.len(steps)
+    Some(FoldedLiteral(steps: take steps, plan))
+}
+
+/// The first match at or after a byte offset. An empty literal matches at the offset itself.
+pub fn find_folded(literal: FoldedLiteral, data: Bytes, at: u64) -> Option[Match] noalloc {
+    if at > list.len(data) {
+        return None
+    }
+    if literal.plan.width == 0 {
+        return Some(Match(start: at, end: at))
+    }
+    folded_at(data, literal.steps, literal.plan, at)
+}
+
 // A step of a folded literal takes one byte, equal to the second byte of its entry once the
 // bits of the first are set, or else the scalar whose UTF-8 bytes fill the rest of the entry.
 // Zero bytes there mean that no other scalar matches.
@@ -2177,7 +2234,11 @@ cold fn plan_folded(steps: FoldedSteps) -> Prefilter {
     p.width = steps.end
     p.bytes_count = FOLDED_STEP * steps.end
     let mut gap = 0u64
-    let mut best = 1u64
+    let mut best = if steps.end > 1 {
+        1u64
+    } else {
+        0u64
+    }
     for i in 0u64 .. order.min(steps.end, 16) {
         let step = steps.items[i]
         let weight = step_weight(step)
@@ -2250,7 +2311,7 @@ fn skip_folded(data: Bytes, steps: Bytes, col: u64, exact: bool, from: u64) -> u
     pos
 }
 
-fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] {
+fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] noalloc {
     let len = list.len(data)
     if len - at < p.width {
         return None
@@ -2278,10 +2339,18 @@ fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] 
             break
         }
         let x: Simd[u8, 32] = list.lanes(data, pos)
-        let y: Simd[u8, 32] = list.lanes(data, pos + 1)
+        let col = if p.width == 1 {
+            0u64
+        } else {
+            1u64
+        }
+        let y: Simd[u8, 32] = list.lanes(data, pos + col)
         let first = simd.eq(x | simd.splat(steps[0]), simd.splat(steps[1]))
-        let second = simd.eq(y | simd.splat(steps[FOLDED_STEP]), simd.splat(steps[FOLDED_STEP + 1]))
-        let votes = (first & (second | simd.eq(y, simd.splat(steps[FOLDED_STEP + 2]))))
+        let second = simd.eq(
+            y | simd.splat(steps[FOLDED_STEP * col]),
+            simd.splat(steps[FOLDED_STEP * col + 1]),
+        )
+        let votes = (first & (second | simd.eq(y, simd.splat(steps[FOLDED_STEP * col + 2]))))
             | simd.eq(x, simd.splat(steps[2]))
         if let Some(hit) = folded_in(data, steps, pos, simd.bitmask(votes)) {
             return Some(hit)
@@ -2298,7 +2367,7 @@ fn folded_at(data: Bytes, steps: Bytes, p: Prefilter, at: u64) -> Option[Match] 
     None
 }
 
-fn folded_in(data: Bytes, steps: Bytes, pos: u64, votes: u64) -> Option[Match] {
+fn folded_in(data: Bytes, steps: Bytes, pos: u64, votes: u64) -> Option[Match] noalloc {
     let mut hits = votes
     while hits != 0 {
         let start = pos + int.widen(int.trailing_zeros(hits))
@@ -2312,7 +2381,7 @@ fn folded_in(data: Bytes, steps: Bytes, pos: u64, votes: u64) -> Option[Match] {
 }
 
 // Where a match at `start` ends, or zero if none starts there.
-fn folded_end(data: Bytes, steps: Bytes, start: u64) -> u64 {
+fn folded_end(data: Bytes, steps: Bytes, start: u64) -> u64 noalloc {
     let mut end = start
     let mut step = 0u64
     while step < list.len(steps) {
@@ -2333,7 +2402,7 @@ fn folded_end(data: Bytes, steps: Bytes, start: u64) -> u64 {
     end
 }
 
-fn other_width(data: Bytes, steps: Bytes, first: u64, at: u64) -> u64 {
+fn other_width(data: Bytes, steps: Bytes, first: u64, at: u64) -> u64 noalloc {
     let mut width = 0u64
     while width < 4 && steps[first + width] != 0 {
         if at + width >= list.len(data) || data[at + width] != steps[first + width] {

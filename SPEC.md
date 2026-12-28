@@ -10,7 +10,7 @@ This chapter specifies `hirsel.ai/regex`: regular expressions over `String` and 
 
 ### RE-1: Values
 
-The package has four values, and every search operation takes a regex, a cache and a haystack.
+Regular expression searches take a regex, a cache and a haystack. A folded literal can search a haystack without a cache.
 
 ```hirsel
 pub opaque type Regex: shareable + cross
@@ -80,6 +80,16 @@ pub fn byte_find(re: ByteRegex, mut c: Cache, data: Bytes, at: u64) -> Option[Ma
 ```
 
 It has the size limits, bounds and charges of a `Regex`, and `byte_cache` and `byte_cache_size` are `cache` and `cache_bytes` for it. RE-2 says what it matches.
+
+A literal can be searched without parsing a pattern or allocating a cache.
+
+```hirsel
+pub opaque type FoldedLiteral: shareable + cross
+pub fn folded_literal(text: Bytes, charset: Charset) -> Option[FoldedLiteral]
+pub fn find_folded(literal: FoldedLiteral, data: Bytes, at: u64) -> Option[Match] noalloc
+```
+
+`folded_literal` takes every byte literally and ignores case as in RE-2. With `Ascii` or `Latin1` it accepts any bytes. With `Utf8` it returns `None` if the literal contains a byte above 127. The haystack may still contain any bytes, and long s and the Kelvin sign match `s` and `k` in that mode. `find_folded` gives the first span at or after `at` or `None` if there is none. An empty literal matches at every byte offset through the end. An offset past the end returns `None`.
 
 `new(p)` is `new_with(p, Options(syntax: Perl, longest: false, ignore_case: false, newline: false))`. The options:
 
