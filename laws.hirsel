@@ -2376,7 +2376,7 @@ fn column_scans_agree_with_the_unfiltered_search() -> Result[(), String] {
         ("zap|zoq|zig", ScanBytes, false, false),
         ("z[0-9]", ScanBytes, false, true),
         ("ten|sat|rio", ScanBytes, true, false),
-        ("(ten|sat|rio)[st]+", ScanBytes, true, false),
+        ("(ten|sat|rio)[st]+", ScanTeddy, false, false),
         ("(e|a)[tn]s", ScanBytes, true, false),
         ("e[0-9]", ScanBytes, true, true),
         ("[ea][0-9]+t", ScanBytes, true, true),

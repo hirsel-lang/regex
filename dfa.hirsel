@@ -69,11 +69,13 @@ const ACCEL_FULL_2: u32 = 4
 
 const ACCEL_FULL_3: u32 = 5
 
-const ACCEL_ASCII_1: u32 = 6
+const ACCEL_ASCII_0: u32 = 6
 
-const ACCEL_ASCII_2: u32 = 7
+const ACCEL_ASCII_1: u32 = 7
 
-const ACCEL_ASCII_3: u32 = 8
+const ACCEL_ASCII_2: u32 = 8
+
+const ACCEL_ASCII_3: u32 = 9
 
 // The byte_weight of one of the most frequent letters.
 const COMMON_STOPS: u64 = 200
@@ -938,7 +940,8 @@ fn dfa_transition(
         if acc == ACCEL_UNKNOWN {
             acc = dfa_compute_accel(re, program, mut work, d, target)
         }
-        if acc > ACCEL_NONE {
+        // A script past ASCII leaves its state too often to mark. A search skips to it once.
+        if acc > ACCEL_NONE && acc & 0xFF != ACCEL_ASCII_0 {
             special_tag = DFA_SPECIAL
         }
     }
@@ -1144,10 +1147,8 @@ fn dfa_compute_accel(
     }
     let acc = if full_ok {
         dfa_pack_accel(ACCEL_FULL_0 + int.narrow(full_count), fb0, fb1, fb2)
-    } else if ascii_count > 0 {
-        dfa_pack_accel(ACCEL_ASCII_1 + int.narrow(ascii_count - 1), ab0, ab1, ab2)
     } else {
-        ACCEL_NONE
+        dfa_pack_accel(ACCEL_ASCII_0 + int.narrow(ascii_count), ab0, ab1, ab2)
     }
     work[row + d.columns - 1] = acc
     acc
@@ -1301,6 +1302,9 @@ fn dfa_accel_forward(data: Bytes, start: u64, end: u64, acc: u32) -> u64 {
             Some(hit) => hit,
             None => end,
         }
+    }
+    if mode == ACCEL_ASCII_0 {
+        return past_ascii(data, start, end)
     }
     if mode == ACCEL_ASCII_1 {
         return find_ascii_escape1(data, start, end, b0)
@@ -1623,6 +1627,24 @@ fn dfa_accel_pos(
     }
 }
 
+// Where the bytes from start on first leave a state with the acceleration acc.
+fn leave_state(data: Bytes, start: u64, acc: u32) -> u64 {
+    // What leaves it is often near: a line's end, or the next word of a script past ASCII.
+    let mode = acc & 0xFF
+    if (mode == ACCEL_FULL_1 || mode == ACCEL_ASCII_0) && list.len(data) - start >= 32 {
+        let near: Simd[u8, 32] = list.lanes(data, start)
+        let stops = if mode == ACCEL_FULL_1 {
+            simd.bitmask(simd.eq(near, simd.splat(int.truncate(acc >> 8))))
+        } else {
+            simd.bitmask(near)
+        }
+        if stops != 0 {
+            return start + int.widen(int.trailing_zeros(stops))
+        }
+    }
+    dfa_accel_forward(data, start, list.len(data), acc)
+}
+
 type Half: key = Found(u64) | Missing | Retry
 
 type DfaQuery: key {
@@ -1789,6 +1811,13 @@ fn dfa_search(
                 let edge: u64 = int.widen(table[row + int.widen(classes[ahead[pos]])])
                 if edge < live {
                     row = edge
+                } else if edge == row | int.widen(DFA_SPECIAL) {
+                    let acc = table[row + d.columns - 1]
+                    if acc <= ACCEL_NONE {
+                        break
+                    }
+                    pos = leave_state(ahead, pos + 1, acc)
+                    continue
                 } else {
                     let after = edge ^ int.widen(DFA_MATCH)
                     if query.early || after >= live || after == 0 {
@@ -2137,6 +2166,10 @@ fn forward_run(re: Regex, mut c: Cache, data: Bytes, at: u64, early: bool) -> Df
         first = hit
     }
     let start = stored_start(re, c.work, c.forward, data, first)
+    let acc = c.work[c.forward.rows + int.widen(start) + c.forward.columns - 1]
+    if acc & 0xFF == ACCEL_ASCII_0 {
+        first = leave_state(data, first, acc)
+    }
     let scan = scan_ahead(re, mut c.work, c.forward, data, first, start, early)
     if scan.done {
         // The bytes that the literal skipped count as read when the table thrashes.

@@ -464,8 +464,11 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
         Folded => folded_at(data, re.prefilter, re.pref_plan, at),
         Alternatives(base) => alternatives_at(data, re.prefilter, re.pref_plan, base, at),
         Delimited(d) => delimited_at(data, d, at),
+        Memchr => {
+            let start = memchr_at(data, re.prefilter, re.pref_plan.literals, at)?
+            Some(Match(start, end: start + 1))
+        },
         regex.NoPrefilter
-            | regex.Memchr
             | regex.Teddy
             | regex.ExactSet
             | regex.ReverseSuffix
@@ -844,6 +847,16 @@ fn holds_invalid(data: Bytes, span: Match) -> bool {
 
 fn past_ascii(data: Bytes, from: u64, end: u64) -> u64 {
     let mut at = from
+    while end - at >= 128 {
+        let a: Simd[u8, 32] = list.lanes(data, at)
+        let b: Simd[u8, 32] = list.lanes(data, at + 32)
+        let c: Simd[u8, 32] = list.lanes(data, at + 64)
+        let d: Simd[u8, 32] = list.lanes(data, at + 96)
+        if simd.bitmask((a | b) | (c | d)) != 0 {
+            break
+        }
+        at += 128
+    }
     while end - at >= 32 && simd.bitmask((list.lanes(data, at) : Simd[u8, 32])) == 0 {
         at += 32
     }
@@ -876,12 +889,20 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
     if !re.can_empty || re.anywhere {
         return found
     }
-    // The search takes no empty match before a continuation byte. Every assertion gives the
-    // same answer at all offsets inside scalars, so one failure there decides the others.
     let end = match found {
         Some(m) => m.start,
         None => list.len(data),
     }
+    if let Some(m) = empty_inside(re, mut c, data, at, end) {
+        return Some(m)
+    }
+    found
+}
+
+// The first empty match at an offset inside a scalar, at or after at and before end. The other
+// searches take none there. Every assertion gives the same answer at all offsets inside
+// scalars, so one failure there decides the others.
+fn empty_inside(re: Regex, mut c: Cache, data: Bytes, at: u64, end: u64) -> Option[Match] {
     let mut fails_inside = false
     let mut next = at
     while next < end {
@@ -903,7 +924,7 @@ pub fn find_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[Match
         }
         fails_inside = fails_inside || inside
     }
-    found
+    None
 }
 
 /// Where some match that `find_bytes` could go on from ends, for a caller that needs the line
@@ -926,10 +947,20 @@ pub fn find_end_bytes(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Option[u
         && (re.anywhere || at == list.len(data) || !continues(data, at)) {
         return Some(at)
     }
-    if takes_invalid(re) || (re.can_empty && !re.anywhere) {
+    if takes_invalid(re) {
         return Some(find_bytes(re, mut c, data, at)?.end)
     }
-    search_end(re, mut c, data, at, true)
+    let found = search_end(re, mut c, data, at, true)
+    if re.can_empty && !re.anywhere {
+        let end = match found {
+            Some(end) => end,
+            None => list.len(data),
+        }
+        if let Some(m) = empty_inside(re, mut c, data, at, end) {
+            return Some(m.end)
+        }
+    }
+    found
 }
 
 pub fn captures(re: Regex, mut c: Cache, s: String, at: u64, mut g: Groups) -> bool {
@@ -1250,6 +1281,13 @@ pub fn count(re: Regex, mut c: Cache, s: String) -> u64 {
     }
     if re.pref_plan.kind == Memmem && re.pref_plan.complete {
         return count_literal(data, re.prefilter, re.pref_plan)
+    }
+    if re.pref_plan.kind == Memchr && re.pref_plan.complete {
+        let mut n = 0u64
+        for i in 0u64 .. re.pref_plan.literals {
+            n += list.count_byte(data, 0, list.len(data), re.prefilter[i])
+        }
+        return n
     }
     if re.anchored_start {
         return if search_end(re, mut c, data, 0, true) != None {
