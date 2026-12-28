@@ -59,6 +59,12 @@ type Prefilter: key {
     rare_b: u64,
     bytes_count: u64,
     scan_exact: bool,
+    // A scan of one column's bytes also looks at a second column's.
+    scan_crossed: bool,
+    // The second column's bytes are the range between its first two.
+    scan_ranged: bool,
+    // The first column's bytes are too common to look for alone.
+    scan_dense: bool,
     scan_cols: Inline[u8, 4],
     scan_bytes: Inline[u8, 12],
     reverse_prev: Option[u8],
@@ -79,6 +85,9 @@ fn no_prefilter() -> Prefilter {
         rare_b: 0,
         bytes_count: 0,
         scan_exact: false,
+        scan_crossed: false,
+        scan_ranged: false,
+        scan_dense: false,
         scan_cols: [0; 4],
         scan_bytes: [0; 12],
         reverse_prev: None,
@@ -201,7 +210,6 @@ fn extract_group_alts(h: Hir, id: u64, mut needles: Needles, first: u64, max_end
         arm = branch.more
     }
     needles.end = write_pos
-    close_needles(mut needles, first)
 }
 
 fn extract_atom(h: Hir, id: u64, mut needles: Needles, first: u64, max_end: u64, depth: u64) {
@@ -374,13 +382,21 @@ pkg fn byte_weight(ch: u8) -> u64 {
     }
 }
 
-fn best_byte_column(needles: Needles, width: u64) -> (bool, u64, u64, Inline[u8, 4], u64) {
+// The column with the rarest bytes of those with four or fewer, other than `skip`.
+fn best_byte_column(
+    needles: Needles,
+    width: u64,
+    skip: u64,
+) -> (bool, u64, u64, Inline[u8, 4], u64) {
     let mut found = false
     let mut best_col: u64 = 0
     let mut best_k: u64 = 0
     let mut best_bytes: Inline[u8, 4] = [0; 4]
     let mut best_w: u64 = 0xFFFFFFFFFFFFFFFF
     for col in 0u64 .. width {
+        if col == skip {
+            continue
+        }
         let mut uniq: Inline[u8, 4] = [0; 4]
         let mut k: u64 = 0
         let mut ok = true
@@ -635,11 +651,52 @@ fn try_tuple2(
     }
 }
 
+// The most a column of bytes may weigh for a search of it alone, about one byte in 130, to cost less
+// than one of three columns that hardly ever stops at the wrong place.
+const ONE_COLUMN_WEIGHT: u64 = 24
+
+fn cross_columns(needles: Needles, dense: bool, mut p: Prefilter) {
+    if p.width < 2 {
+        return
+    }
+    let (found, col, _, col_bytes, _) = best_byte_column(needles, p.width, p.rare_a)
+    p.scan_crossed = true
+    p.scan_dense = dense
+    p.scan_cols[0] = int.narrow(p.rare_a)
+    if found {
+        p.scan_cols[1] = int.narrow(col)
+        for i in 0u64 .. 4 {
+            p.scan_bytes[4 + i] = col_bytes[i]
+        }
+        return
+    }
+    p.scan_ranged = true
+    let mut least = 256u64
+    for c in 0u64 .. p.width {
+        if c == p.rare_a {
+            continue
+        }
+        let mut lo = needles.values[0].items[c]
+        let mut hi = lo
+        for i in 1u64 .. needles.end {
+            lo = order.min(lo, needles.values[i].items[c])
+            hi = order.max(hi, needles.values[i].items[c])
+        }
+        let span: u64 = int.widen(hi - lo)
+        if span < least {
+            least = span
+            p.scan_cols[1] = int.narrow(c)
+            p.scan_bytes[4] = lo
+            p.scan_bytes[5] = hi
+        }
+    }
+}
+
 fn plan_exact_set(needles: Needles) -> Prefilter {
     let width = needle_width(needles.values[0])
     let literals = needles.end
-    let (has_col, col, col_k, col_bytes, col_w) = best_byte_column(needles, width)
-    if has_col && (literals == 1 || col_w <= 50) {
+    let (has_col, col, col_k, col_bytes, col_w) = best_byte_column(needles, width, width)
+    if has_col && (literals == 1 || col_w <= ONE_COLUMN_WEIGHT) {
         let mut p = no_prefilter()
         p.kind = ExactSet
         p.complete = true
@@ -670,6 +727,8 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
             }
             p.scan_cols[0] = int.narrow(other)
             p.scan_bytes[1] = items[other]
+        } else {
+            cross_columns(needles, false, mut p)
         }
         return p
     }
@@ -745,6 +804,7 @@ fn plan_exact_set(needles: Needles) -> Prefilter {
         p.scan_bytes[1] = col_bytes[1]
         p.scan_bytes[2] = col_bytes[2]
         p.scan_bytes[3] = col_bytes[3]
+        cross_columns(needles, true, mut p)
         return p
     }
     let mut p = no_prefilter()
@@ -764,8 +824,8 @@ fn plan_teddy(needles: Needles, width: u64) -> Prefilter {
     } else {
         width * (32 + literals)
     }
-    let (has_col, col, col_k, col_bytes, col_w) = best_byte_column(needles, width)
-    if has_col && col_w <= 120 {
+    let (has_col, col, col_k, col_bytes, col_w) = best_byte_column(needles, width, width)
+    if has_col && col_w <= ONE_COLUMN_WEIGHT {
         let mut p = no_prefilter()
         p.kind = Teddy
         p.scan = ScanBytes
@@ -778,6 +838,7 @@ fn plan_teddy(needles: Needles, width: u64) -> Prefilter {
         p.scan_bytes[1] = col_bytes[1]
         p.scan_bytes[2] = col_bytes[2]
         p.scan_bytes[3] = col_bytes[3]
+        cross_columns(needles, false, mut p)
         return p
     }
     if width >= 4 {
@@ -833,6 +894,7 @@ fn plan_teddy(needles: Needles, width: u64) -> Prefilter {
         p.scan_bytes[1] = col_bytes[1]
         p.scan_bytes[2] = col_bytes[2]
         p.scan_bytes[3] = col_bytes[3]
+        cross_columns(needles, true, mut p)
         return p
     }
     let mut p = no_prefilter()
@@ -860,9 +922,7 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
     }
     dedup_needles(mut needles)
     let common = common_literal_prefix(needles)
-    if needles.end > 1 && common > 0 && common <= 3 && byte_rank(needles.values[0].items[0]) < 200 {
-        trim_needles(mut needles, 1)
-    } else if common > 4 || (common > 1 && needles.end > 16) {
+    if common > 2 || (common > 1 && needles.end > 16) {
         trim_needles(mut needles, common)
     } else {
         let attempts: Inline[(u64, u64), 5] = [(5, 10), (4, 10), (3, 64), (2, 64), (1, 10)]
@@ -2557,6 +2617,141 @@ fn tail_word(data: Bytes, pos: u64, width: u64, mask: u64) -> u64 {
     v
 }
 
+// The first place from `from` on with one of these bytes `col` after it, or one near the end before
+// which there is none. A loop runs in AVX2 registers only if each of its few branches leaves it, so
+// whoever checks the place does that outside.
+fn skip_two(data: Bytes, col: u64, from: u64, b0: u8, b1: u8) -> u64 noalloc {
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let hay = list.slice(data, col, list.len(data))
+    let mut pos = from
+    if list.len(hay) < 128 {
+        return pos
+    }
+    let last = list.len(hay) - 128
+    while pos <= last {
+        let x0: Simd[u8, 32] = list.lanes(hay, pos)
+        let m0 = simd.eq(x0, v0) | simd.eq(x0, v1)
+        let x1: Simd[u8, 32] = list.lanes(hay, int.wrapping_add(pos, 32))
+        let m1 = simd.eq(x1, v0) | simd.eq(x1, v1)
+        let x2: Simd[u8, 32] = list.lanes(hay, int.wrapping_add(pos, 64))
+        let m2 = simd.eq(x2, v0) | simd.eq(x2, v1)
+        let x3: Simd[u8, 32] = list.lanes(hay, int.wrapping_add(pos, 96))
+        let m3 = simd.eq(x3, v0) | simd.eq(x3, v1)
+        if simd.bitmask((m0 | m1) | (m2 | m3)) != 0 {
+            let low = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+            if low != 0 {
+                return int.wrapping_add(pos, int.widen(int.trailing_zeros(low)))
+            }
+            let high = simd.bitmask(m2) | (simd.bitmask(m3) << 32)
+            return int.wrapping_add(pos, 64 + int.widen(int.trailing_zeros(high)))
+        }
+        pos = int.wrapping_add(pos, 128)
+    }
+    pos
+}
+
+// Four bytes leave registers for only half as many blocks a turn.
+fn skip_four(data: Bytes, col: u64, from: u64, b0: u8, b1: u8, b2: u8, b3: u8) -> u64 noalloc {
+    let v0: Simd[u8, 32] = simd.splat(b0)
+    let v1: Simd[u8, 32] = simd.splat(b1)
+    let v2: Simd[u8, 32] = simd.splat(b2)
+    let v3: Simd[u8, 32] = simd.splat(b3)
+    let hay = list.slice(data, col, list.len(data))
+    let mut pos = from
+    if list.len(hay) < 64 {
+        return pos
+    }
+    let last = list.len(hay) - 64
+    while pos <= last {
+        let x0: Simd[u8, 32] = list.lanes(hay, pos)
+        let m0 = (simd.eq(x0, v0) | simd.eq(x0, v1)) | (simd.eq(x0, v2) | simd.eq(x0, v3))
+        let x1: Simd[u8, 32] = list.lanes(hay, int.wrapping_add(pos, 32))
+        let m1 = (simd.eq(x1, v0) | simd.eq(x1, v1)) | (simd.eq(x1, v2) | simd.eq(x1, v3))
+        if simd.bitmask(m0 | m1) != 0 {
+            let hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
+            return int.wrapping_add(pos, int.widen(int.trailing_zeros(hits)))
+        }
+        pos = int.wrapping_add(pos, 64)
+    }
+    pos
+}
+
+// Entering a skip loop costs about as much as these many blocks without a hit.
+// Where the next start with one of the bytes in both columns is, or a place near the end before
+// which there is none.
+fn skip_crossed(
+    data: Bytes,
+    from: u64,
+    cols: Inline[u8, 4],
+    needles: Inline[u8, 12],
+) -> u64 noalloc {
+    let a0: Simd[u8, 32] = simd.splat(needles[0])
+    let a1: Simd[u8, 32] = simd.splat(needles[1])
+    let a2: Simd[u8, 32] = simd.splat(needles[2])
+    let a3: Simd[u8, 32] = simd.splat(needles[3])
+    let b0: Simd[u8, 32] = simd.splat(needles[4])
+    let b1: Simd[u8, 32] = simd.splat(needles[5])
+    let b2: Simd[u8, 32] = simd.splat(needles[6])
+    let b3: Simd[u8, 32] = simd.splat(needles[7])
+    let c0: u64 = int.widen(cols[0])
+    let c1: u64 = int.widen(cols[1])
+    let mut pos = from
+    if list.len(data) < 40 {
+        return pos
+    }
+    let last = list.len(data) - 40
+    while pos <= last {
+        let x: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, c0))
+        let y: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, c1))
+        let a = (simd.eq(x, a0) | simd.eq(x, a1)) | (simd.eq(x, a2) | simd.eq(x, a3))
+        let b = (simd.eq(y, b0) | simd.eq(y, b1)) | (simd.eq(y, b2) | simd.eq(y, b3))
+        let hits = simd.bitmask(a & b)
+        if hits != 0 {
+            return int.wrapping_add(pos, int.widen(int.trailing_zeros(hits)))
+        }
+        pos = int.wrapping_add(pos, 32)
+    }
+    pos
+}
+
+// The same where the second column's bytes are a range.
+fn skip_ranged(
+    data: Bytes,
+    from: u64,
+    cols: Inline[u8, 4],
+    needles: Inline[u8, 12],
+) -> u64 noalloc {
+    let a0: Simd[u8, 32] = simd.splat(needles[0])
+    let a1: Simd[u8, 32] = simd.splat(needles[1])
+    let a2: Simd[u8, 32] = simd.splat(needles[2])
+    let a3: Simd[u8, 32] = simd.splat(needles[3])
+    let lo: Simd[u8, 32] = simd.splat(needles[4])
+    let span: Simd[u8, 32] = simd.splat(int.wrapping_sub(needles[5], needles[4]))
+    let nil: Simd[u8, 32] = simd.splat(0)
+    let c0: u64 = int.widen(cols[0])
+    let c1: u64 = int.widen(cols[1])
+    let mut pos = from
+    if list.len(data) < 40 {
+        return pos
+    }
+    let last = list.len(data) - 40
+    while pos <= last {
+        let x: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, c0))
+        let y: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, c1))
+        let a = (simd.eq(x, a0) | simd.eq(x, a1)) | (simd.eq(x, a2) | simd.eq(x, a3))
+        let past = simd.wrapping_sub(y, lo)
+        let hits = simd.bitmask(a & simd.eq(simd.saturating_sub(past, span), nil))
+        if hits != 0 {
+            return int.wrapping_add(pos, int.widen(int.trailing_zeros(hits)))
+        }
+        pos = int.wrapping_add(pos, 32)
+    }
+    pos
+}
+
+const QUIET_BLOCKS: u64 = 4
+
 fn scan_bytes_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     let len = list.len(data)
     if len - at < p.width {
@@ -2566,9 +2761,21 @@ fn scan_bytes_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64
     let col = p.rare_a
     let count = p.rare_b
     let b0 = p.scan_bytes[0]
-    let b1 = p.scan_bytes[1]
-    let b2 = p.scan_bytes[2]
-    let b3 = p.scan_bytes[3]
+    let b1 = if count >= 2 {
+        p.scan_bytes[1]
+    } else {
+        b0
+    }
+    let b2 = if count >= 3 {
+        p.scan_bytes[2]
+    } else {
+        b0
+    }
+    let b3 = if count >= 4 {
+        p.scan_bytes[3]
+    } else {
+        b0
+    }
     let v0: Simd[u8, 32] = simd.splat(b0)
     let v1: Simd[u8, 32] = simd.splat(b1)
     let v2: Simd[u8, 32] = simd.splat(b2)
@@ -2581,130 +2788,56 @@ fn scan_bytes_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64
     } else {
         (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
     }
+    let crossed = p.scan_crossed
+    let dense = p.scan_dense
+    let ranged = p.scan_ranged
+    let span: Simd[u8, 32] = simd.splat(int.wrapping_sub(p.scan_bytes[5], p.scan_bytes[4]))
+    let nil: Simd[u8, 32] = simd.splat(0)
+    let cross_col: u64 = int.widen(p.scan_cols[1])
+    let w0: Simd[u8, 32] = simd.splat(p.scan_bytes[4])
+    let w1: Simd[u8, 32] = simd.splat(p.scan_bytes[5])
+    let w2: Simd[u8, 32] = simd.splat(p.scan_bytes[6])
+    let w3: Simd[u8, 32] = simd.splat(p.scan_bytes[7])
     let mut pos = at
-    if len - pos >= 39 {
-        let a: Simd[u8, 32] = list.lanes(data, pos + col)
-        let mut ma = simd.eq(a, v0)
-        if count >= 2 {
-            ma = ma | simd.eq(a, v1)
-            if count >= 3 {
-                ma = ma | simd.eq(a, v2)
-                if count == 4 {
-                    ma = ma | simd.eq(a, v3)
-                }
-            }
-        }
-        if simd.any(ma) {
-            let mut hits = simd.bitmask(ma)
-            while hits != 0 {
-                let offset: u64 = int.widen(int.trailing_zeros(hits))
-                let candidate = pos + offset
-                let hit = if packed {
-                    let w: u64 = list.word_le(data, candidate)
-                    let v = w & mask
-                    v == l0
-                        || v == l1
-                        || v == l2
-                        || v == l3
-                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
-                } else {
-                    teddy_confirm(data, table, p, candidate)
-                }
-                if hit {
-                    return Some(candidate)
-                }
-                hits &= int.wrapping_sub(hits, 1)
-            }
-        }
-        pos += 32
-    }
-    while len - pos >= 135 {
-        let a: Simd[u8, 32] = list.lanes(data, pos + col)
-        let b: Simd[u8, 32] = list.lanes(data, pos + col + 32)
-        let c: Simd[u8, 32] = list.lanes(data, pos + col + 64)
-        let d: Simd[u8, 32] = list.lanes(data, pos + col + 96)
-        let mut ma = simd.eq(a, v0)
-        let mut mb = simd.eq(b, v0)
-        let mut mc = simd.eq(c, v0)
-        let mut md = simd.eq(d, v0)
-        if count >= 2 {
-            ma = ma | simd.eq(a, v1)
-            mb = mb | simd.eq(b, v1)
-            mc = mc | simd.eq(c, v1)
-            md = md | simd.eq(d, v1)
-            if count >= 3 {
-                ma = ma | simd.eq(a, v2)
-                mb = mb | simd.eq(b, v2)
-                mc = mc | simd.eq(c, v2)
-                md = md | simd.eq(d, v2)
-                if count == 4 {
-                    ma = ma | simd.eq(a, v3)
-                    mb = mb | simd.eq(b, v3)
-                    mc = mc | simd.eq(c, v3)
-                    md = md | simd.eq(d, v3)
-                }
-            }
-        }
-        if simd.any((ma | mb) | (mc | md)) {
-            if simd.any(ma | mb) {
-                let mut low = simd.bitmask(ma) | (simd.bitmask(mb) << 32)
-                while low != 0 {
-                    let offset: u64 = int.widen(int.trailing_zeros(low))
-                    let candidate = pos + offset
-                    let hit = if packed {
-                        let w: u64 = list.word_le(data, candidate)
-                        let v = w & mask
-                        v == l0
-                            || v == l1
-                            || v == l2
-                            || v == l3
-                            || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
-                    } else {
-                        teddy_confirm(data, table, p, candidate)
-                    }
-                    if hit {
-                        return Some(candidate)
-                    }
-                    low &= int.wrapping_sub(low, 1)
-                }
-            }
-            if simd.any(mc | md) {
-                let mut high = simd.bitmask(mc) | (simd.bitmask(md) << 32)
-                while high != 0 {
-                    let offset: u64 = int.widen(int.trailing_zeros(high))
-                    let candidate = pos + 64 + offset
-                    let hit = if packed {
-                        let w: u64 = list.word_le(data, candidate)
-                        let v = w & mask
-                        v == l0
-                            || v == l1
-                            || v == l2
-                            || v == l3
-                            || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
-                    } else {
-                        teddy_confirm(data, table, p, candidate)
-                    }
-                    if hit {
-                        return Some(candidate)
-                    }
-                    high &= int.wrapping_sub(high, 1)
-                }
-            }
-        }
-        pos += 128
-    }
+    let mut blank = 0u64
     while len - pos >= 39 {
         let a: Simd[u8, 32] = list.lanes(data, pos + col)
-        let mut ma = simd.eq(a, v0)
-        if count >= 2 {
-            ma = ma | simd.eq(a, v1)
-            if count >= 3 {
-                ma = ma | simd.eq(a, v2)
-                if count == 4 {
-                    ma = ma | simd.eq(a, v3)
+        let mut ma = simd.eq(a, v0) | simd.eq(a, v1)
+        if count > 2 {
+            ma = ma | (simd.eq(a, v2) | simd.eq(a, v3))
+        }
+        if crossed && simd.any(ma) {
+            let b: Simd[u8, 32] = list.lanes(data, pos + cross_col)
+            let past = simd.wrapping_sub(b, w0)
+            ma = ma
+                & if ranged {
+                    simd.eq(simd.saturating_sub(past, span), nil)
+                } else {
+                    simd.eq(b, w0) | simd.eq(b, w1) | (simd.eq(b, w2) | simd.eq(b, w3))
+                }
+        }
+        if !simd.any(ma) {
+            pos += 32
+            if dense {
+                pos = if ranged {
+                    skip_ranged(data, pos, p.scan_cols, p.scan_bytes)
+                } else {
+                    skip_crossed(data, pos, p.scan_cols, p.scan_bytes)
+                }
+                continue
+            }
+            blank += 1
+            if blank == QUIET_BLOCKS {
+                blank = 0
+                pos = if count > 2 {
+                    skip_four(data, col, pos, b0, b1, b2, b3)
+                } else {
+                    skip_two(data, col, pos, b0, b1)
                 }
             }
+            continue
         }
+        blank = 0
         let mut hits = simd.bitmask(ma)
         while hits != 0 {
             let offset: u64 = int.widen(int.trailing_zeros(hits))
@@ -2729,10 +2862,7 @@ fn scan_bytes_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64
     }
     while pos < end {
         let ch = data[pos + col]
-        if ch == b0
-            || (count >= 2 && ch == b1)
-            || (count >= 3 && ch == b2)
-            || (count == 4 && ch == b3) {
+        if ch == b0 || ch == b1 || ch == b2 || ch == b3 {
             let hit = if packed {
                 let v = tail_word(data, pos, p.width, mask)
                 v == l0
@@ -2847,6 +2977,37 @@ fn scan_pair2_at(data: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     None
 }
 
+// `skip_two` for two needles, each three bytes at three columns.
+fn skip_tuple(data: Bytes, from: u64, cols: Inline[u8, 4], needles: Inline[u8, 12]) -> u64 noalloc {
+    let a0: Simd[u8, 32] = simd.splat(needles[0])
+    let a1: Simd[u8, 32] = simd.splat(needles[1])
+    let a2: Simd[u8, 32] = simd.splat(needles[2])
+    let b0: Simd[u8, 32] = simd.splat(needles[4])
+    let b1: Simd[u8, 32] = simd.splat(needles[5])
+    let b2: Simd[u8, 32] = simd.splat(needles[6])
+    let c0: u64 = int.widen(cols[0])
+    let c1: u64 = int.widen(cols[1])
+    let c2: u64 = int.widen(cols[2])
+    let mut pos = from
+    if list.len(data) < 40 {
+        return pos
+    }
+    let last = list.len(data) - 40
+    while pos <= last {
+        let x0: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, c0))
+        let x1: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, c1))
+        let x2: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, c2))
+        let a = simd.eq(x0, a0) & simd.eq(x1, a1) & simd.eq(x2, a2)
+        let b = simd.eq(x0, b0) & simd.eq(x1, b1) & simd.eq(x2, b2)
+        let hits = simd.bitmask(a | b)
+        if hits != 0 {
+            return int.wrapping_add(pos, int.widen(int.trailing_zeros(hits)))
+        }
+        pos = int.wrapping_add(pos, 32)
+    }
+    pos
+}
+
 fn scan_tuple2_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     let len = list.len(data)
     if len - at < p.width {
@@ -2884,105 +3045,22 @@ fn scan_tuple2_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u6
         (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
     }
     let mut pos = at
-    if len - pos >= 39 {
-        let u0: Simd[u8, 32] = list.lanes(data, pos + c0)
-        let u1: Simd[u8, 32] = list.lanes(data, pos + c1)
-        let u2: Simd[u8, 32] = list.lanes(data, pos + c2)
-        let mut ma0 = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
-        let mut mb0 = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
-        if is_quad {
-            let u3: Simd[u8, 32] = list.lanes(data, pos + c3)
-            ma0 = ma0 & simd.eq(u3, va3)
-            mb0 = mb0 & simd.eq(u3, vb3)
-        }
-        let m0 = ma0 | mb0
-        if simd.any(m0) {
-            let mut hits = simd.bitmask(m0)
-            while hits != 0 {
-                let offset: u64 = int.widen(int.trailing_zeros(hits))
-                let candidate = pos + offset
-                let hit = if exact {
-                    true
-                } else if packed {
-                    let w: u64 = list.word_le(data, candidate)
-                    let v = w & mask
-                    v == l0
-                        || v == l1
-                        || v == l2
-                        || v == l3
-                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
-                } else {
-                    teddy_confirm(data, table, p, candidate)
-                }
-                if hit {
-                    return Some(candidate)
-                }
-                hits &= int.wrapping_sub(hits, 1)
-            }
-        }
-        pos += 32
-    }
-    while len - pos >= 71 {
-        let u0: Simd[u8, 32] = list.lanes(data, pos + c0)
-        let u1: Simd[u8, 32] = list.lanes(data, pos + c1)
-        let u2: Simd[u8, 32] = list.lanes(data, pos + c2)
-        let mut ma0 = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
-        let mut mb0 = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
-        if is_quad {
-            let u3: Simd[u8, 32] = list.lanes(data, pos + c3)
-            ma0 = ma0 & simd.eq(u3, va3)
-            mb0 = mb0 & simd.eq(u3, vb3)
-        }
-        let m0 = ma0 | mb0
-        let w0: Simd[u8, 32] = list.lanes(data, pos + 32 + c0)
-        let w1: Simd[u8, 32] = list.lanes(data, pos + 32 + c1)
-        let w2: Simd[u8, 32] = list.lanes(data, pos + 32 + c2)
-        let mut ma1 = (simd.eq(w0, va0) & simd.eq(w1, va1)) & simd.eq(w2, va2)
-        let mut mb1 = (simd.eq(w0, vb0) & simd.eq(w1, vb1)) & simd.eq(w2, vb2)
-        if is_quad {
-            let w3: Simd[u8, 32] = list.lanes(data, pos + 32 + c3)
-            ma1 = ma1 & simd.eq(w3, va3)
-            mb1 = mb1 & simd.eq(w3, vb3)
-        }
-        let m1 = ma1 | mb1
-        if simd.any(m0 | m1) {
-            let mut hits = simd.bitmask(m0) | (simd.bitmask(m1) << 32)
-            while hits != 0 {
-                let offset: u64 = int.widen(int.trailing_zeros(hits))
-                let candidate = pos + offset
-                let hit = if exact {
-                    true
-                } else if packed {
-                    let w: u64 = list.word_le(data, candidate)
-                    let v = w & mask
-                    v == l0
-                        || v == l1
-                        || v == l2
-                        || v == l3
-                        || (more4 && (v == l4 || v == l5 || v == l6 || v == l7))
-                } else {
-                    teddy_confirm(data, table, p, candidate)
-                }
-                if hit {
-                    return Some(candidate)
-                }
-                hits &= int.wrapping_sub(hits, 1)
-            }
-        }
-        pos += 64
-    }
     while len - pos >= 39 {
         let u0: Simd[u8, 32] = list.lanes(data, pos + c0)
         let u1: Simd[u8, 32] = list.lanes(data, pos + c1)
         let u2: Simd[u8, 32] = list.lanes(data, pos + c2)
-        let mut ma0 = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
-        let mut mb0 = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
+        let mut ma = (simd.eq(u0, va0) & simd.eq(u1, va1)) & simd.eq(u2, va2)
+        let mut mb = (simd.eq(u0, vb0) & simd.eq(u1, vb1)) & simd.eq(u2, vb2)
+        if !simd.any(ma | mb) {
+            pos = skip_tuple(data, pos + 32, p.scan_cols, p.scan_bytes)
+            continue
+        }
         if is_quad {
             let u3: Simd[u8, 32] = list.lanes(data, pos + c3)
-            ma0 = ma0 & simd.eq(u3, va3)
-            mb0 = mb0 & simd.eq(u3, vb3)
+            ma = ma & simd.eq(u3, va3)
+            mb = mb & simd.eq(u3, vb3)
         }
-        let mut hits = simd.bitmask(ma0 | mb0)
+        let mut hits = simd.bitmask(ma | mb)
         while hits != 0 {
             let offset: u64 = int.widen(int.trailing_zeros(hits))
             let candidate = pos + offset

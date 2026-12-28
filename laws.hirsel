@@ -1636,7 +1636,7 @@ fn exact_set_rejects_partial_prefixes() -> Result[(), ()] {
         "xy[0-9]+|zz",
         "123456789|abcdefghi",
         "x[abcdefghi]",
-        "(?:aa|bb)cc",
+        "(?:aa|bbb)cc",
         "abc{1,2}|def",
     ] {
         let re = result.unwrap(new(pattern))
@@ -1647,6 +1647,32 @@ fn exact_set_rejects_partial_prefixes() -> Result[(), ()] {
     let re = result.unwrap(new("ax$|by"))
     let mut c = cache(re)
     holds(find(re, mut c, "axby", 0) == Some(Match(start: 2, end: 4)))
+}
+
+/// Literals go on past a group, and the group still holds its own text.
+@test
+fn groups_inside_literals() -> Result[(), String] {
+    for (
+        pattern,
+        text,
+        want,
+    ) in [
+        ("(aa|bb)cc", "aacbbccaacc", "aac[bb|][aa|]"),
+        ("(ab|cd){2}", "abcdcdab-cd", "[cd|][ab|]-cd"),
+        ("((e)|a)xt", "extaxtxt", "[e|e][a|]xt"),
+        ("(a|b)(c|d)", "acbdab", "[a|c][b|d]ab"),
+        ("(ab|a)bc", "abbcabc", "[ab|][a|]"),
+        ("(a|ab)c?b", "abb", "[a|]b"),
+        ("(?:q(xx|yy)|zxx)w", "qyywzxxw", "[yy|][|]"),
+    ] {
+        let re = new(pattern) ?=> |_| "compile"
+        let mut c = cache(re)
+        let got = replace(re, mut c, text, "[$1|$2]")
+        if got != want {
+            return Error("\(pattern): \(got)")
+        }
+    }
+    Ok(())
 }
 
 /// Only the closing scalar is excluded. Empty pairs and a bare closer are handled in order.
@@ -2296,7 +2322,7 @@ fn c5_teddy_widths_and_alignments_differential() -> Result[(), String] {
         "(?:q1|w2|z3|j4|k5|v6|x7|p8|m9|b0|c1|d2)[0-9]+",
         "(?:qx1|wz2|jv3|kp4|ym5|bn6|cd7|fg8|hj9|kl0|mn1|pq2)[0-9]+",
         "(?:qxz1|wjv2|kpy3|mnb4|cdf5|ghr6|rst7|uvw8|abc9|def0|ghi1|jkl2)[0-9]+",
-        "(?:q1|w2|z3|j4|k5|v6|x7|p8|m9|b0|c1|d2|e3|f4|g5|h6|i7|l8|n9|o0|r1|s2|t3|u4|y5|a6|k7|v8|w9|x0|z1|j2)!",
+        "(?:q1|w2|z3|j4|k5|v6|x7|p8|m9|b0|c1|d2|e3|f4|g5|h6|i7|l8|n9|o0|r1|s2|t3|u4|y5|a6|k7|v8|w9|x0|z1|j2)!?",
     ]
     for pat in regex_patterns {
         let re = result.unwrap(new(pat))
@@ -2316,6 +2342,83 @@ fn c5_teddy_widths_and_alignments_differential() -> Result[(), String] {
             let want = pike_no_prefilter(re, mut c_pike, data, align)
             if got != want {
                 return Error("teddy pike mismatch for \(pat) align=\(align)")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each scan that skips ahead by a few columns finds what the search without a prefilter finds,
+/// among near misses, after long gaps and at the end of the text.
+@test
+fn column_scans_agree_with_the_unfiltered_search() -> Result[(), String] {
+    let cases: List[
+        (String, ScanPlan, bool, bool),
+    ] = [
+        ("zap|zoq|zig", ScanBytes, false, false),
+        ("z[0-9]", ScanBytes, false, true),
+        ("ten|sat|rio", ScanBytes, true, false),
+        ("(ten|sat|rio)[st]+", ScanBytes, true, false),
+        ("(e|a)[tn]s", ScanBytes, true, false),
+        ("e[0-9]", ScanBytes, true, true),
+        ("[ea][0-9]+t", ScanBytes, true, true),
+        ("(tens|rial)o?", ScanQuad2, false, false),
+        ("(ten|sai)o?", ScanTriple2, false, false),
+    ]
+    let pieces: Inline[
+        String,
+        16,
+    ] = [
+        "ten",
+        "sat",
+        "rio",
+        "zap",
+        "zoq",
+        "zig",
+        "z7",
+        "z/",
+        "e0",
+        "e9",
+        "e:",
+        "a5t",
+        "ets",
+        "ans",
+        "tens",
+        "rial",
+    ]
+    let gaps: Inline[u64, 8] = [0, 1, 0, 131, 2, 0, 290, 31]
+    for (pattern, scan, dense, ranged) in cases {
+        let re = result.unwrap(new(pattern))
+        let plan = re.pref_plan
+        assert(plan.scan == scan && plan.scan_dense == dense && plan.scan_ranged == ranged, pattern)
+        let mut fast = cache(re)
+        let mut plain = cache(re)
+        let mut seed = 1u64
+        for round in 0u64 .. 48 {
+            let mut text = string.new()
+            string.push_repeat(mut text, "_", round)
+            for _ in 0u64 .. 12 {
+                seed = int.wrapping_add(
+                    int.wrapping_mul(seed, 6364136223846793005),
+                    1442695040888963407,
+                )
+                string.push(mut text, pieces[seed >> 60])
+                string.push_repeat(mut text, "t", (seed >> 57) & 1)
+                string.push_repeat(mut text, "_", gaps[(seed >> 50) & 7])
+            }
+            let data = string.as_bytes(text)
+            let mut at = 0u64
+            while at <= list.len(data) {
+                let got = find(re, mut fast, text, at)
+                let want = pike_no_prefilter(re, mut plain, data, at)
+                if got != want {
+                    return Error("\(pattern) round=\(round) at=\(at)")
+                }
+                if let Some(m) = got {
+                    at = m.start + 1
+                } else {
+                    break
+                }
             }
         }
     }
