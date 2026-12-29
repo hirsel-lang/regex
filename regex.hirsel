@@ -462,7 +462,7 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
     }
     match re.pref_plan.kind {
         Memmem => {
-            let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
+            let start = full_literal_at(data, re.prefilter, re.pref_plan, at)?
             Some(Match(start, end: start + re.pref_plan.width))
         },
         LiteralRun(run) => literal_run(data, re.prefilter, re.pref_plan, run, at),
@@ -797,7 +797,7 @@ pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
     }
     if re.pref_plan.literals == 1 && re.pref_plan.kind == Memmem {
         let width = re.pref_plan.width
-        let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
+        let start = full_literal_at(data, re.prefilter, re.pref_plan, at)?
         return Some(Match(start, end: start + width))
     }
     if re.pref_plan.literals == 1 && re.pref_plan.kind == ExactSet {

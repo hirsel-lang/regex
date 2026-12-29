@@ -2435,28 +2435,80 @@ fn memchr_at(data: Bytes, table: Bytes, literals: u64, at: u64) -> Option[u64] {
     }
 }
 
-fn pair_at(data: Bytes, left: u8, right: u8, at: u64) -> Option[u64] {
-    let end = list.len(data)
+fn full_literal_at(data: Bytes, needle: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    let room = list.len(data) - at
+    if room < p.width {
+        return None
+    }
+    let mut from = at
+    if room - p.width >= 31 {
+        let edge = p.width - 1
+        let hit = pair_at(data, needle[0], needle[edge], edge, at)?
+        if list.starts_with_at(data, hit, needle) {
+            return Some(hit)
+        }
+        from = hit + 1
+    }
+    memmem_at(data, needle, p, from)
+}
+
+// The first pair of bytes at a fixed distance, with overlapping vectors
+// for the last 32 to 63 possible starts.
+fn pair_at(data: Bytes, left: u8, right: u8, edge: u64, at: u64) -> Option[u64] noalloc {
+    if list.len(data) - at <= edge {
+        return None
+    }
+    let ends = list.slice(data, edge, list.len(data))
+    let first: Simd[u8, 32] = simd.splat(left)
+    let final: Simd[u8, 32] = simd.splat(right)
+    let count = list.len(ends) - at
     let mut pos = at
-    let lhs: Simd[u8, 32] = simd.splat(left)
-    let rhs: Simd[u8, 32] = simd.splat(right)
-    while end - pos > 32 {
-        let a: Simd[u8, 32] = list.lanes(data, pos)
-        let b: Simd[u8, 32] = list.lanes(data, pos + 1)
-        let hits = simd.bitmask(simd.eq(a, lhs) & simd.eq(b, rhs))
-        if hits != 0 {
-            let offset: u64 = int.widen(int.trailing_zeros(hits))
-            return Some(pos + offset)
+    if count < 32 {
+        while pos < list.len(ends) {
+            if data[pos] == left && ends[pos] == right {
+                return Some(pos)
+            }
+            pos += 1
         }
-        pos += 32
+        return None
     }
-    while end - pos > 1 {
-        if data[pos] == left && data[pos + 1] == right {
-            return Some(pos)
+    if count >= 64 {
+        let last = list.len(ends) - 64
+        while pos <= last {
+            let a: Simd[u8, 32] = list.lanes(data, pos)
+            let b: Simd[u8, 32] = list.lanes(ends, pos)
+            let c: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, 32))
+            let d: Simd[u8, 32] = list.lanes(ends, int.wrapping_add(pos, 32))
+            let low = simd.eq(a, first) & simd.eq(b, final)
+            let high = simd.eq(c, first) & simd.eq(d, final)
+            if simd.bitmask(low | high) != 0 {
+                let hits = simd.bitmask(low) | (simd.bitmask(high) << 32)
+                return Some(int.wrapping_add(pos, int.widen(int.trailing_zeros(hits))))
+            }
+            pos = int.wrapping_add(pos, 64)
         }
-        pos += 1
     }
-    None
+    if pos == list.len(ends) {
+        return None
+    }
+    let last = list.len(ends) - 32
+    let begin = order.min(pos, last)
+    let a: Simd[u8, 32] = list.lanes(data, begin)
+    let b: Simd[u8, 32] = list.lanes(ends, begin)
+    let low = simd.bitmask(simd.eq(a, first) & simd.eq(b, final))
+    if low != 0 {
+        return Some(begin + int.widen(int.trailing_zeros(low)))
+    }
+    if begin == last {
+        return None
+    }
+    let c: Simd[u8, 32] = list.lanes(data, last)
+    let d: Simd[u8, 32] = list.lanes(ends, last)
+    let high = simd.bitmask(simd.eq(c, first) & simd.eq(d, final))
+    if high == 0 {
+        return None
+    }
+    Some(last + int.widen(int.trailing_zeros(high)))
 }
 
 // The only literal of a plan, by its rarest bytes.
@@ -4856,7 +4908,7 @@ fn reverse_needle_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option
     }
     match p.reverse_prev {
         // The prefix ends with the left byte, so at is past the start of the search.
-        Some(left) => match pair_at(data, left, table[0], at - 1) {
+        Some(left) => match pair_at(data, left, table[0], 1, at - 1) {
             Some(start) => Some(start + 1),
             None => None,
         },

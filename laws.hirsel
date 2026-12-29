@@ -3302,6 +3302,35 @@ fn literal_arms_preserve_priority_and_confirm_every_bucket() -> Result[(), Strin
 }
 
 @test
+fn literal_scan_matches_pike_across_block_edges() -> Result[(), String] {
+    for pattern in [
+        "abcdefghi",
+        "abbbbbbbba",
+        "0123456789abcdefg",
+        "É😺界😺",
+        "aaaaaaaaa",
+        "[a-z]+xy",
+    ] {
+        let re = result.unwrap(new(pattern))
+        let mut c = cache(re)
+        let mut oracle = cache(re)
+        for pad in 0u64 .. 130 {
+            let mut text = string.from("é")
+            string.push_repeat(mut text, "_", pad)
+            string.push(mut text, pattern)
+            string.push(mut text, "aaaaaaaa_aa_aaaaaa_abcdefghi_abcxy")
+            string.push(mut text, pattern)
+            for at in [0u64, 2u64, 2 + pad, 2 + pad + string.byte_len(pattern)] {
+                let data = string.as_bytes(text)
+                let expected = pike_search(re, mut oracle, data, at, list.len(data), re.start, 1)
+                assert(find(re, mut c, text, at) == expected)
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
 fn full_literal_and_bounded_tail() -> Result[(), String] {
     let cases: List[
         (String, String, Option[Match]),

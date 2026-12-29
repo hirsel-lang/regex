@@ -8,6 +8,12 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.8.6
+
+- A literal search can check the first and last byte at up to 64 positions at once.
+  It verifies the whole literal at the first possible start. After a false hit it
+  resumes the prepared search one byte later, keeping overlapping matches.
+
 ## Changes in 2.8.5
 
 Patterns, answers and signatures are the same.
