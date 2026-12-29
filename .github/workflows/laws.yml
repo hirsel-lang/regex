@@ -207,7 +207,9 @@ jobs:
         hirsel.ai/regex@2/regex/alternatives_and_bounded_scans_match_unfiltered_pike
         hirsel.ai/regex@2/regex/disjoint_runs_take_the_longest_suffix_at_the_class_boundary
         hirsel.ai/regex@2/regex/literal_scan_matches_pike_across_block_edges
-      floors: '{". --grant Tasks": 126}'
+        hirsel.ai/regex@2/regex/skipped_start_transitions_preserve_all_capture_slots
+        hirsel.ai/regex@2/regex/word_runs_and_class_alternatives_match_unfiltered_pike
+      floors: '{". --grant Tasks": 154}'
 
   diff-fuzz:
     runs-on: ubuntu-24.04
