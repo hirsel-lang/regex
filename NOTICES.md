@@ -1,5 +1,10 @@
 # Third-party notices
 
+The original Hirsel source in `hirsel.ai/regex` is licensed under the MIT license.
+The package files `syntax.hirsel`, `hir.hirsel`, and `regex.hirsel` port and change algorithms and tables from
+[`rust-lang/regex`](https://github.com/rust-lang/regex) (`fde4946d4a3cb367338a21493ec91ec7106a12b4`, MIT).
+All other rows below cover test-only fixtures outside the published package.
+
 | Component | Use | Where | Source | License |
 |---|---|---|---|---|
 | Rust `regex` and `regex-syntax` crates | Pattern syntax, matching semantics, property-name resolution order, literal prefilter ranking and the conformance oracle | `syntax.hirsel`, `hir.hirsel`, `regex.hirsel`, `corpus.hirsel`, `tools/regex_oracle.rs`, `tools/diff_fuzz.rs` | rust-lang/regex `fde4946d4a3cb367338a21493ec91ec7106a12b4` | MIT (Rust regex) |
