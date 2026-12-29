@@ -8,6 +8,15 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.8.7
+
+- Two adjacent greedy, nonempty runs of disjoint ASCII classes, such as
+  `[a-z]+[0-9]{2,4}`, can match directly at the boundary between the runs.
+- A search that works back from a literal can check both ends of the literal
+  on its first probe. The forward DFA reuses the transition that stopped a block.
+- Compilation handles plain ASCII ranges directly and stops collecting candidate
+  literals once the alternatives are too frequent to help.
+
 ## Changes in 2.8.6
 
 - A literal search can check the first and last byte at up to 64 positions at once.

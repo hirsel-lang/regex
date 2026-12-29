@@ -467,6 +467,7 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
         },
         LiteralRun(run) => literal_run(data, re.prefilter, re.pref_plan, run, at),
         Runs => run_from(data, at, re.pref_plan.run),
+        RunPair => run_pair(data, at, re.pref_plan.run, re.pref_plan.following),
         Folded => folded_at(data, re.prefilter, re.pref_plan, at),
         Alternatives(base) => alternatives_at(data, re.prefilter, re.pref_plan, base, at),
         Delimited(d) => delimited_at(data, d, at),
@@ -793,17 +794,21 @@ pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
         check_start(data, at)
     }
     if !re.pref_plan.complete {
+        if let NoPrefilter = re.required_plan.kind {
+            return search_span(re, mut c, data, at, 1)
+        }
         return search(re, mut c, data, at, 1)
     }
-    if re.pref_plan.literals == 1 && re.pref_plan.kind == Memmem {
+    if re.pref_plan.literals == 1 {
         let width = re.pref_plan.width
-        let start = full_literal_at(data, re.prefilter, re.pref_plan, at)?
-        return Some(Match(start, end: start + width))
-    }
-    if re.pref_plan.literals == 1 && re.pref_plan.kind == ExactSet {
-        let width = re.pref_plan.width
-        let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
-        return Some(Match(start, end: start + width))
+        if let Memmem = re.pref_plan.kind {
+            let start = full_literal_at(data, re.prefilter, re.pref_plan, at)?
+            return Some(Match(start, end: start + width))
+        }
+        if let ExactSet = re.pref_plan.kind {
+            let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
+            return Some(Match(start, end: start + width))
+        }
     }
     direct_match(re, data, at)
 }

@@ -550,6 +550,30 @@ fn run_from(data: Bytes, at: u64, run: ClassRun) -> Option[Match] {
     }
 }
 
+// Disjoint classes fix the join at the end of the first run. For a bounded
+// first run only its longest permitted suffix can give the leftmost match.
+fn run_pair(data: Bytes, at: u64, first: ClassRun, second: ClassRun) -> Option[Match] {
+    let len = list.len(data)
+    let mut from = at
+    while from < len {
+        let start = run_start(data, from, first)?
+        let join = run_ahead(data, start, len, first)
+        from = join
+        if join - start >= first.least {
+            let stop = join + order.min(len - join, second.most)
+            let end = run_ahead(data, join, stop, second)
+            if end - join >= second.least {
+                return Some(Match(
+                    start: order.max(start, int.saturating_sub(join, first.most)),
+                    end,
+                ))
+            }
+            from = end
+        }
+    }
+    None
+}
+
 // The start of the run that ends at `at`, no nearer to the start than stop.
 fn run_behind(data: Bytes, stop: u64, at: u64, run: ClassRun) -> u64 {
     let set: Simd[u8, 16] = simd.from(run.set)
@@ -686,6 +710,8 @@ fn chain_at(re: Regex, chain: Chain, data: Bytes, at: u64) -> ChainEnd {
     loop {
         let found = if chain.gap {
             gap_at(data, re.prefilter[0], int.truncate(chain.steps[0].word), from)
+        } else if back && single && misses == 0 {
+            full_literal_at(data, re.prefilter, re.pref_plan, from)
         } else if single {
             list.next_hit(data, re.prefilter, mut hits, from)
         } else {

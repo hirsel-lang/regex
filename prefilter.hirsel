@@ -7,6 +7,7 @@ type PrefilterKind: key =
     | Memmem
     | LiteralRun(ByteRun)
     | Runs
+    | RunPair
     | Teddy
     | ExactSet
     | Alternatives(u64)
@@ -53,8 +54,9 @@ type ScanPlan: key = ScanTeddy | ScanBytes | ScanPair2 | ScanTriple2 | ScanQuad2
 type Prefilter: key {
     kind: PrefilterKind,
     complete: bool,
-    // What Runs looks for.
+    // The first class in Runs or RunPair.
     run: ClassRun,
+    following: ClassRun,
     scan: ScanPlan,
     width: u64,
     literals: u64,
@@ -82,6 +84,7 @@ fn no_prefilter() -> Prefilter {
         kind: NoPrefilter,
         complete: false,
         run: ClassRun(set: [0; 16], beyond: NoneBeyond, least: 0, most: 0),
+        following: ClassRun(set: [0; 16], beyond: NoneBeyond, least: 0, most: 0),
         scan: ScanTeddy,
         width: 0,
         literals: 0,
@@ -111,6 +114,11 @@ pkg fn needle_width(needle: Needle) -> u64 {
 
 pkg fn append_scalar(mut needle: Needle, ch: u64) {
     if !needle.exact {
+        return
+    }
+    if ch < 128 && needle_width(needle) < SHARED_LITERAL_WIDTH {
+        needle.items[needle_width(needle)] = int.narrow(ch)
+        needle.width += 1
         return
     }
     for i in 0u64 .. unit_width(ch) {
@@ -932,6 +940,21 @@ fn choose_prefix(mut needles: Needles) -> Prefilter {
     if min_width == 0 {
         return no_prefilter()
     }
+    // A one-byte prefix leaves room for at most three distinct initial bytes.
+    if min_width == 1 && needles.end > 3 {
+        let mut initials: Inline[bool, 256] = [false; 256]
+        let mut count = 0u64
+        for i in 0u64 .. needles.end {
+            let b: u64 = int.widen(needles.values[i].items[0])
+            if !initials[b] {
+                initials[b] = true
+                count += 1
+                if count > 3 {
+                    return no_prefilter()
+                }
+            }
+        }
+    }
     dedup_needles(mut needles)
     let common = common_literal_prefix(needles)
     if common > 2 || (common > 1 && needles.end > 16) {
@@ -1457,18 +1480,14 @@ cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
     if p.kind != NoPrefilter {
         return p
     }
-    if let Some(run) = lone_run(h, root) {
-        let mut plan = no_prefilter()
-        plan.kind = Runs
-        plan.run = run
-        plan.complete = true
+    if let Some(plan) = ascii_runs(h, root) {
         return plan
     }
     choose_reverse(h, mut needles)
 }
 
-// The class of a pattern that is one greedy run of ASCII bytes, such as [0-9]+.
-cold fn lone_run(h: Hir, root: Node) -> Option[ClassRun] {
+// A greedy run, optionally followed by another from a disjoint class.
+cold fn ascii_runs(h: Hir, root: Node) -> Option[Prefilter] {
     if root.more != 0 || h.anywhere {
         return None
     }
@@ -1477,10 +1496,30 @@ cold fn lone_run(h: Hir, root: Node) -> Option[ClassRun] {
         return None
     }
     let rep = read(h.nodes, id)
-    if rep.kind != Repeat
-        || rep.a == 0
-        || rep.more & REPEAT_LAZY != 0
-        || solid_item(h, rep.successor) != 0 {
+    let first = required_run(h, rep)?
+    let next = solid_item(h, rep.successor)
+    let mut plan = no_prefilter()
+    plan.run = first
+    plan.complete = true
+    if next == 0 {
+        plan.kind = Runs
+    } else {
+        let tail = read(h.nodes, next)
+        if solid_item(h, tail.successor) != 0 {
+            return None
+        }
+        let second = required_run(h, tail)?
+        if overlaps(class_bytes(first), class_bytes(second)) {
+            return None
+        }
+        plan.kind = RunPair
+        plan.following = second
+    }
+    Some(plan)
+}
+
+cold fn required_run(h: Hir, rep: Node) -> Option[ClassRun] {
+    if rep.kind != Repeat || rep.a == 0 || rep.more & REPEAT_LAZY != 0 {
         return None
     }
     let item = read(h.nodes, rep.first)
@@ -1623,7 +1662,8 @@ cold fn required_in_arms(
         let branch = read(h.nodes, arm)
         let mut own = Required(values: [blank_needle(); 32], end: 0, cost: NO_COST, node: 0)
         required_in_sequence(h, branch.first, mut scratch, mut own, false, depth, mut nodes_left)
-        if own.cost == NO_COST || all.end + own.end > MAX_REQUIRED {
+        // An alternative has no single prefix to check. Its costs only grow as arms join.
+        if own.cost > REQUIRED_COST - all.cost || all.end + own.end > MAX_REQUIRED {
             return
         }
         for i in 0u64 .. own.end {
@@ -3086,7 +3126,11 @@ fn scan_bytes_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64
     let w1: Simd[u8, 32] = simd.splat(p.scan_bytes[5])
     let w2: Simd[u8, 32] = simd.splat(p.scan_bytes[6])
     let w3: Simd[u8, 32] = simd.splat(p.scan_bytes[7])
-    let mut pos = at
+    let mut pos = if count <= 2 && !dense {
+        skip_two(data, col, at, b0, b1)
+    } else {
+        at
+    }
     let mut blank = 0u64
     while len - pos >= 39 {
         let a: Simd[u8, 32] = list.lanes(data, pos + col)
@@ -4892,6 +4936,7 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
             | regex.Memchr
             | regex.LiteralRun(..)
             | regex.Runs
+            | regex.RunPair
             | regex.ExactSet
             | regex.Alternatives(..)
             | regex.Folded

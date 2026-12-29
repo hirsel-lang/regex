@@ -3361,3 +3361,66 @@ fn full_literal_and_bounded_tail() -> Result[(), String] {
     assert(find(re, mut c, prefix, 0) == Some(Match(start: 0, end: 101)))
     Ok(())
 }
+
+@test
+fn alternatives_and_bounded_scans_match_unfiltered_pike() {
+    let mut text = string.from("abc10_xyz")
+    string.push_repeat(mut text, "_", 130)
+    string.push(mut text, "FAILx_warnF_WARNING_12ERROR_abc1234_xyzabc9_done")
+    for pattern in [
+        "[a-z]{2,4}[0-9]+|xyz|done$",
+        "[a-z]+?[0-9]{2,3}?",
+        "([0-9]|abc|xyz|done|W|E|F|q|x|z)+",
+        "(?i:[a-z])+[0-9]",
+        "WARN|FAIL|FATAL|ERROR",
+        "[a-z]+WARNING",
+        "[0-9]+ERROR",
+        "[a-z]+$",
+    ] {
+        let re = result.unwrap(new(pattern))
+        let mut c = cache(re)
+        let mut oracle = cache(re)
+        let data = string.as_bytes(text)
+        for at in 0u64 ..= list.len(data) {
+            let expected = pike_no_prefilter(re, mut oracle, data, at)
+            assert(find(re, mut c, text, at) == expected)
+            assert(is_match(re, mut c, text, at) == (expected != None))
+            assert((find_end_bytes(re, mut c, data, at) != None) == (expected != None))
+        }
+    }
+}
+
+@test
+fn disjoint_runs_take_the_longest_suffix_at_the_class_boundary() {
+    for pattern in [
+        "[a-z0-9]+[A-Z]{2,8}",
+        "[a-z]{2,4}[0-9]+",
+        "[a-z]{2,4}[0-9]{2,3}",
+        "[a-z]+[A-Z0-9]+",
+        "[a-z]+[a-z0-9]+",
+        "[a-z]+?[A-Z]{2,8}?",
+        "[a-z]+[A-Z]*",
+    ] {
+        let re = result.unwrap(new(pattern))
+        if pattern == "[a-z0-9]+[A-Z]{2,8}" {
+            assert(re.pref_plan.kind == RunPair)
+        }
+        let mut c = cache(re)
+        let mut oracle = cache(re)
+        for text in [
+            "",
+            "aX",
+            "abcdef12",
+            "ab1 z9AB",
+            "abcZx2ABCDXYZZZ_abx12",
+            "abcdefghijklmnopqrstuvwxyz0123456789XYZ",
+        ] {
+            let data = string.as_bytes(text)
+            for at in 0u64 ..= list.len(data) {
+                let expected = pike_no_prefilter(re, mut oracle, data, at)
+                assert(find(re, mut c, text, at) == expected)
+                assert(find_bytes(re, mut c, data, at) == expected)
+            }
+        }
+    }
+}

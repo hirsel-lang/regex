@@ -628,6 +628,15 @@ fn translate_class(
     mut nodes: List[Node],
     mut pool: List[u32],
 ) -> Result[(), Error] {
+    // A single positive ASCII range is already canonical in every character mode.
+    let outer = read(tree, root)
+    if outer.a == 0 && outer.more == 0 && outer.first != 0 && (active & INSENSITIVE) == 0 {
+        let item = read(tree, outer.first)
+        if item.kind == Range && item.successor == 0 && item.b < 128 {
+            ucd.add_range(mut pool, int.narrow(item.a), int.narrow(item.b))
+            return Ok(())
+        }
+    }
     let start = list.len(pool) / 2
     put_class_frame(
         mut nodes,
