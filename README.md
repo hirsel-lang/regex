@@ -8,6 +8,12 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.9.0
+
+- `dense(re, limit)` builds the whole automaton of a small pattern once, and
+  `dense_is_match` searches with it without a `Cache`. It suits a program that
+  keeps many patterns and asks each of them about short strings.
+
 ## Changes in 2.8.8
 
 - Short alternatives of equal-width ASCII classes use Shift-And. Each byte

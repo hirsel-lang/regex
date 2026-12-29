@@ -1,0 +1,99 @@
+// A forward DFA built whole. The lazy DFA makes its states and transitions in a Cache that is
+// then dropped. What is left never changes, so any number of searches can read it at once.
+
+// Where a transition leads when no match can follow, or when one ends before the byte it reads.
+// Every other value is the offset of a state's row, which is never below the width of a row.
+const DENSE_DEAD: u16 = 0
+
+const DENSE_FOUND: u16 = 1
+
+/// Whether a pattern matches, decided without a Cache.
+pub opaque type Dense: shareable + cross {
+    // The column of each byte. The end of the input has the last column of a row.
+    classes: Bytes,
+    next: List[u16],
+    width: u64,
+    start: u64,
+}
+
+/// Builds every state of `re`, or gives None when its table would hold more than `limit`
+/// transitions or when a word assertion needs the characters beside it.
+pub fn dense(re: Regex, limit: u64) -> Option[Dense] {
+    let width = re.class_count + 1
+    // The row before the first state holds nothing. Offsets fit in a transition.
+    let rows = order.min(limit, 65535) / width
+    if rows < 2 || re.look_mask & (LOOK_UNICODE | LOOK_BYTE_WORD) != 0 {
+        return None
+    }
+    // The table keeps one state free, so it is never cleared before it has rows - 1.
+    let budget = 4 * (fixed_words(re) + 2 * (width + 21) * (rows + 1))
+    let mut c = cache_with_budget(re, budget)
+    let d = c.forward
+    let mut clears = 0u64
+    let start = dfa_start(mut c.work, d, re.look_mask, re.start, b"", 0, true, mut clears)
+    // One byte of each column. Classes are numbered in the order of their bytes.
+    let mut heads: Inline[u16, 257] = [256; 257]
+    let mut columns = 0u64
+    for byte in 0u64 .. 256 {
+        if int.widen(re.class_map[byte]) == columns {
+            heads[columns] = int.narrow(byte)
+            columns += 1
+        }
+    }
+    let mut next: List[u16] = list.with_capacity(4 * width)
+    list.fill(mut next, width, DENSE_DEAD)
+    let mut last = ScalarContext(lo: 0, hi: 0, kind: 0)
+    let mut state = 1u64
+    while state <= int.widen(c.work[d.header + H_USED]) {
+        let id = dfa_id(d, state)
+        // No search reads this table, so no state needs its bytes to skip.
+        c.work[dfa_row(d, id) + d.columns - 1] = ACCEL_NONE
+        let base = list.len(next)
+        list.fill(mut next, width, DENSE_DEAD)
+        for col in 0u64 .. width {
+            let byte: u64 = int.widen(heads[col])
+            let edge = dfa_transition(
+                re,
+                re.forward,
+                mut c.work,
+                d,
+                id,
+                col,
+                byte,
+                b"",
+                0,
+                mut last,
+                mut clears,
+            )
+            if edge == DFA_UNKNOWN || clears != 0 || int.widen(c.work[d.header + H_USED]) >= rows {
+                return None
+            }
+            next[base + col] = if edge & DFA_MATCH != 0 {
+                DENSE_FOUND
+            } else {
+                int.narrow(dfa_index(d, edge & DFA_TARGET) * width)
+            }
+        }
+        state += 1
+    }
+    Some(Dense(
+        classes: clone(re.class_map),
+        next: take next,
+        width,
+        start: dfa_index(d, start) * width,
+    ))
+}
+
+/// The answer of `is_match` from the start of `s`, in one step a byte up to the end of a match.
+pub fn dense_is_match(d: Dense, s: String) -> bool {
+    let classes = list.slice(d.classes, 0, 256)
+    let mut at = d.start
+    for byte in string.as_bytes(s) {
+        let to = d.next[at + int.widen(classes[byte])]
+        if to <= DENSE_FOUND {
+            return to == DENSE_FOUND
+        }
+        at = int.widen(to)
+    }
+    d.next[at + d.width - 1] == DENSE_FOUND
+}

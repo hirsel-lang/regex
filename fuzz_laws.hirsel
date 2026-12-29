@@ -1129,6 +1129,7 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     let mut runs: u64 = 0
     let mut checked: u64 = 0
     let mut led: u64 = 0
+    let mut tables: u64 = 0
     for idx in 0u64 .. 4340u64 {
         let chained = idx >= 340 && idx < 2340
         let by_line = idx >= 2340 && idx < 3140
@@ -1167,6 +1168,10 @@ fn differential_engines_and_iteration() -> Result[(), String] {
                 checked += 1
             }
         }
+        let whole = dense(re, 4096)
+        if let Some(_) = whole {
+            tables += 1
+        }
         let mut c_dfa = cache(re)
         let mut c_tiny = cache_with_budget(re, 0)
         let mut c_pike = cache(re)
@@ -1199,6 +1204,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
                 || im != (m_pike != None)
                 || cap != (m_pike != None) {
                 return Error("cross-engine find mismatch on \(pat) hay=\(hay)")
+            }
+            if let Some(table) = whole && dense_is_match(table, hay) != im {
+                return Error("dense mismatch on \(pat) hay=\(hay)")
             }
             if cap && !groups_equal(re, g_dfa, g_pike) {
                 return Error("cross-engine captures mismatch on \(pat) hay=\(hay)")
@@ -1371,6 +1379,9 @@ fn differential_engines_and_iteration() -> Result[(), String] {
     }
     if runs < 100 {
         return Error("too few lone runs: \(runs)")
+    }
+    if tables < 2000 {
+        return Error("too few dense tables: \(tables)")
     }
     if lined < 250 || checked < 40 || led < 40 {
         return Error("too few patterns searched by line: \(lined), \(checked), \(led)")
