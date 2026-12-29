@@ -2203,6 +2203,25 @@ fn forward_end(re: Regex, mut c: Cache, data: Bytes, at: u64) -> Half {
     forward_run(re, mut c, data, at, false).half
 }
 
+// A transition back to the unanchored start leaves no earlier candidate
+// alive. Skip that initial stretch before trying to recover groups directly.
+fn skip_to_body(re: Regex, c: Cache, data: Bytes, at: u64, end: u64) -> u64 {
+    let d = c.forward
+    if d.has_look || d.start_bit != 0 {
+        return at
+    }
+    let entry = c.work[d.starts]
+    if entry == 0 {
+        return at
+    }
+    let row = d.rows + int.widen(entry)
+    let mut pos = at
+    while pos < end && c.work[row + int.widen(re.class_map[data[pos]])] == entry {
+        pos += 1
+    }
+    pos
+}
+
 fn reverse_start(re: Regex, mut c: Cache, data: Bytes, end: u64, limit: u64) -> Half {
     let entry = stored_start(re, c.work, c.reverse, data, end)
     let scan = scan_behind(re, mut c.work, c.reverse, data, end, limit, entry, false)

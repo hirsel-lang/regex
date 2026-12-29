@@ -466,7 +466,9 @@ fn direct_match(re: Regex, data: Bytes, at: u64) -> Option[Match] {
             Some(Match(start, end: start + re.pref_plan.width))
         },
         LiteralRun(run) => literal_run(data, re.prefilter, re.pref_plan, run, at),
+        ClassArms => class_arms_at(data, re.prefilter, re.pref_plan, at),
         Runs => run_from(data, at, re.pref_plan.run),
+        WholeWord(mode) => word_run(data, at, re.pref_plan.run, mode),
         RunPair => run_pair(data, at, re.pref_plan.run, re.pref_plan.following),
         Folded => folded_at(data, re.prefilter, re.pref_plan, at),
         Alternatives(base) => alternatives_at(data, re.prefilter, re.pref_plan, base, at),
@@ -733,8 +735,11 @@ fn search_span(
                 }
                 return Some(span)
             }
-            if vm_groups > 1 && groups_at(re, mut c, data, fwd.hit_at, end, vm_groups, false) {
-                return Some(Match(start: fwd.hit_at, end))
+            if vm_groups > 1 {
+                let from = skip_to_body(re, c, data, fwd.hit_at, end)
+                if groups_at(re, mut c, data, from, end, vm_groups, false) {
+                    return Some(Match(start: from, end))
+                }
             }
             match reverse_start(re, mut c, data, end, fwd.hit_at) {
                 Found(start) => {

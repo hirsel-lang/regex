@@ -8,6 +8,8 @@ type PrefilterKind: key =
     | LiteralRun(ByteRun)
     | Runs
     | RunPair
+    | WholeWord(u64)
+    | ClassArms
     | Teddy
     | ExactSet
     | Alternatives(u64)
@@ -1440,8 +1442,97 @@ fn literal_run(data: Bytes, table: Bytes, p: Prefilter, r: ByteRun, at: u64) -> 
     None
 }
 
+// Shift-And for equal-width ASCII alternatives, with one bit per arm in
+// each column. A shift advances all active prefixes by one class.
+cold fn class_arms(h: Hir) -> Option[Prefilter] {
+    let mut arm = 0u64
+    let mut count = 0u64
+    let mut width = 0u64
+    loop {
+        let branch = read(h.nodes, arm)
+        let mut item = branch.first
+        let mut col = 0u64
+        while item != 0 {
+            let n = read(h.nodes, item)
+            if n.kind != CharSet || n.a == n.b || h.ranges[2 * n.b - 1] >= 128 || col == 32 {
+                return None
+            }
+            col += 1
+            item = n.successor
+        }
+        if col < 2 || (count != 0 && col != width) {
+            return None
+        }
+        width = col
+        count += 1
+        if branch.more == 0 {
+            break
+        }
+        if count * width >= 64 {
+            return None
+        }
+        arm = branch.more
+    }
+    if count * width > 64 {
+        return None
+    }
+    let mut plan = no_prefilter()
+    plan.kind = ClassArms
+    plan.complete = true
+    plan.literals = count
+    plan.width = width
+    plan.bytes_count = 256 * 8
+    Some(plan)
+}
+
+cold fn write_class_arms(h: Hir, count: u64, mut table: Bytes) {
+    let mut arm = 0u64
+    let mut index = 0u64
+    loop {
+        let branch = read(h.nodes, arm)
+        let mut item = branch.first
+        let mut offset = index
+        while item != 0 {
+            let n = read(h.nodes, item)
+            let bit = 1u8 << int.narrow(offset % 8)
+            for i in n.a .. n.b {
+                for ch in h.ranges[2 * i] ..= h.ranges[2 * i + 1] {
+                    table[8 * int.widen(ch) + offset / 8] |= bit
+                }
+            }
+            offset += count
+            item = n.successor
+        }
+        if branch.more == 0 {
+            return
+        }
+        index += 1
+        arm = branch.more
+    }
+}
+
+fn class_arms_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[Match] {
+    let count = p.literals
+    let first = (1u64 << count) - 1
+    let last = first << (count * (p.width - 1))
+    let mut active = 0u64
+    for pos in at .. list.len(data) {
+        let mask: u64 = list.word_le(table, 8 * int.widen(data[pos]))
+        active = ((active << count) | first) & mask
+        if active & last != 0 {
+            return Some(Match(start: pos + 1 - p.width, end: pos + 1))
+        }
+    }
+    None
+}
+
 cold fn choose_prefilter(h: Hir, mut needles: Needles) -> Prefilter {
     let root = read(h.nodes, 0)
+    if root.more != 0 && !h.anywhere {
+        if let Some(plan) = class_arms(h) {
+            return plan
+        }
+    }
     if let Some(d) = delimiter(h, root) {
         let mut plan = no_prefilter()
         plan.kind = Delimited(d)
@@ -1496,6 +1587,9 @@ cold fn ascii_runs(h: Hir, root: Node) -> Option[Prefilter] {
         return None
     }
     let rep = read(h.nodes, id)
+    if rep.kind == Assert && assert_kind(rep.a) == WordBoundary {
+        return whole_word(h, rep)
+    }
     let first = required_run(h, rep)?
     let next = solid_item(h, rep.successor)
     let mut plan = no_prefilter()
@@ -1515,6 +1609,37 @@ cold fn ascii_runs(h: Hir, root: Node) -> Option[Prefilter] {
         plan.kind = RunPair
         plan.following = second
     }
+    Some(plan)
+}
+
+// A boundary cannot fall inside a nonempty run of ASCII word bytes.
+cold fn whole_word(h: Hir, left: Node) -> Option[Prefilter] {
+    let next = solid_item(h, left.successor)
+    if next == 0 {
+        return None
+    }
+    let body = read(h.nodes, next)
+    let run = required_run(h, body)?
+    let last = solid_item(h, body.successor)
+    if last == 0 {
+        return None
+    }
+    let right = read(h.nodes, last)
+    if right.kind != Assert
+        || assert_kind(right.a) != WordBoundary
+        || left.b != right.b
+        || solid_item(h, right.successor) != 0 {
+        return None
+    }
+    for ch in 0u8 .. 128 {
+        if class_takes(run, ch) && !ascii_word(ch) {
+            return None
+        }
+    }
+    let mut plan = no_prefilter()
+    plan.kind = WholeWord(left.b)
+    plan.run = run
+    plan.complete = true
     Some(plan)
 }
 
@@ -4937,6 +5062,8 @@ fn prefilter_at(data: Bytes, table: Bytes, p: Prefilter, at: u64) -> Option[u64]
             | regex.LiteralRun(..)
             | regex.Runs
             | regex.RunPair
+            | regex.WholeWord(..)
+            | regex.ClassArms
             | regex.ExactSet
             | regex.Alternatives(..)
             | regex.Folded

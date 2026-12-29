@@ -550,6 +550,82 @@ fn run_from(data: Bytes, at: u64, run: ClassRun) -> Option[Match] {
     }
 }
 
+// A byte outside the ASCII class can still be a word character.
+fn word_ends(data: Bytes, start: u64, end: u64, mode: u64) -> bool {
+    if start != 0 {
+        let c = data[start - 1]
+        if c < 128 {
+            if ascii_word(c) {
+                return false
+            }
+        } else if !assertion(WordBoundary, mode, data, start) {
+            return false
+        }
+    }
+    if end == list.len(data) {
+        return true
+    }
+    if data[end] < 128 {
+        return !ascii_word(data[end])
+    }
+    assertion(WordBoundary, mode, data, end)
+}
+
+// Only maximal runs can satisfy both boundaries, even with bounded repetition.
+// Mark their starts in parallel and reject short ones before testing either side.
+fn word_run(data: Bytes, at: u64, run: ClassRun, mode: u64) -> Option[Match] {
+    let len = list.len(data)
+    let set: Simd[u8, 16] = simd.from(run.set)
+    let high: Simd[u8, 16] = simd.from(HIGH_NIBBLES)
+    let mut from = at
+    while len - from >= 32 {
+        let a: Simd[u8, 16] = list.lanes(data, from)
+        let b: Simd[u8, 16] = list.lanes(data, from + 16)
+        let low = simd.swizzle(set, a & simd.splat(15)) & simd.swizzle(high, a >> 4)
+        let top = simd.swizzle(set, b & simd.splat(15)) & simd.swizzle(high, b >> 4)
+        let outside = simd.bitmask(simd.eq(low, simd.splat(0)))
+            | (simd.bitmask(simd.eq(top, simd.splat(0))) << 16)
+        let inside = ~outside
+        let mut starts = (inside & ~(inside << 1)) & 0xFFFFFFFF
+        if run.least >= 2 {
+            starts &= inside >> 1
+        }
+        if run.least >= 4 {
+            starts &= (inside >> 2) & (inside >> 3)
+        }
+        let mut next = from + 32
+        while starts != 0 {
+            let i: u64 = int.widen(int.trailing_zeros(starts))
+            let start = from + i
+            let stop = outside >> i
+            let end = if stop != 0 {
+                start + int.widen(int.trailing_zeros(stop))
+            } else {
+                next = run_ahead(data, next, len, run)
+                next
+            }
+            if end - start >= run.least
+                && end - start <= run.most
+                && word_ends(data, start, end, mode) {
+                return Some(Match(start, end))
+            }
+            starts &= starts - 1
+        }
+        from = next
+    }
+    while from < len {
+        let start = run_start(data, from, run)?
+        let end = run_ahead(data, start, len, run)
+        if end - start >= run.least
+            && end - start <= run.most
+            && word_ends(data, start, end, mode) {
+            return Some(Match(start, end))
+        }
+        from = end
+    }
+    None
+}
+
 // Disjoint classes fix the join at the end of the first run. For a bounded
 // first run only its longest permitted suffix can give the leftmost match.
 fn run_pair(data: Bytes, at: u64, first: ClassRun, second: ClassRun) -> Option[Match] {

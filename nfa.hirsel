@@ -822,6 +822,8 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     let mut pref = admit_u8(size)?
     if let Some(steps) = folded {
         write_folded(mut pref, steps)
+    } else if let ClassArms = plan.kind {
+        write_class_arms(hir, plan.literals, mut pref)
     } else if !wide {
         write_prefilter(mut pref, plan, candidates)
     }

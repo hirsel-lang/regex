@@ -8,6 +8,15 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.8.8
+
+- Short alternatives of equal-width ASCII classes use Shift-And. Each byte
+  advances the matching prefixes of all alternatives in one word.
+- Word boundaries around an ASCII word class can be checked at the ends of
+  maximal runs, including when a neighbouring character is non-ASCII.
+- Capture recovery can skip an initial stretch that leaves the forward DFA
+  at its unanchored start.
+
 ## Changes in 2.8.7
 
 - Two adjacent greedy, nonempty runs of disjoint ASCII classes, such as

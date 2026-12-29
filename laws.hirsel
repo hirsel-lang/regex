@@ -3424,3 +3424,88 @@ fn disjoint_runs_take_the_longest_suffix_at_the_class_boundary() {
         }
     }
 }
+
+@test
+fn word_runs_and_class_alternatives_match_unfiltered_pike() {
+    for pattern in [
+        "\\b[a-zA-Z0-9]{4,12}\\b",
+        "\\b[a-z_]+\\b",
+        "(?-u:\\b[a-z]{2,5}\\b)",
+        "\\b[a-z-]+\\b",
+        "\\b[a-z]*\\b",
+        "[ab][bc]|[bc][cd]",
+        "[ac][ad][xy]|[ab][ab][cd]|[bc][cd][ef]",
+        "[ab][bc]|[cd][ef]|[fg][hi]|[jk][lm]|[no][pq]|[rs][tu]|[vw][xy]|[01][23]|[yz][89]",
+        "[az][bd]|[xy][89][ab]",
+        "[ab][éà]|[éà][cd]",
+        "[ab][bc][cd][de][ef][fg][gh][hi]|[bc][cd][de][ef][fg][gh][hi][ij]|[cd][de][ef][fg][gh][hi][ij][jk]|[de][ef][fg][gh][hi][ij][jk][kl]|[ef][fg][gh][hi][ij][jk][kl][lm]|[fg][gh][hi][ij][jk][kl][lm][mn]|[gh][hi][ij][jk][kl][lm][mn][no]|[hi][ij][jk][kl][lm][mn][no][op]",
+    ] {
+        let re = result.unwrap(new(pattern))
+        if pattern == "[ab][bc]|[bc][cd]" {
+            assert(re.pref_plan.kind == ClassArms)
+        }
+        if pattern == "\\b[a-zA-Z0-9]{4,12}\\b" {
+            let WholeWord(_) = re.pref_plan.kind else {
+                assert(false)
+                return
+            }
+        }
+        let mut c = cache(re)
+        let mut oracle = cache(re)
+        for text in [
+            "",
+            "a",
+            "abcdéabécdé test",
+            "éabcd abcd_ x8_1234 999a a--bc z9",
+            "aax abc bcd ébc bce ijklmnop y8",
+            "...............................abcd ab 0123456789abcd _text_ abc",
+            "..............................................................abcde",
+            "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz abcde",
+        ] {
+            let data = string.as_bytes(text)
+            for at in 0u64 ..= list.len(data) {
+                if at < list.len(data) && inside_scalar(data, at) {
+                    continue
+                }
+                let expected = pike_no_prefilter(re, mut oracle, data, at)
+                assert(find(re, mut c, text, at) == expected)
+                assert(find_bytes(re, mut c, data, at) == expected)
+                assert(is_match(re, mut c, text, at) == (expected != None))
+            }
+        }
+    }
+}
+
+@test
+fn skipped_start_transitions_preserve_all_capture_slots() {
+    for pattern in [
+        "(([a-z]+)([a-z0-9]+))([0-9]+)?",
+        "((a|ab)+)(b?)",
+        "(a*?)(a|b)?",
+        "(\\b[a-z]+)([0-9]*)",
+        "([ab]+|é)(a|b)?",
+    ] {
+        let re = result.unwrap(new(pattern))
+        let mut c = cache(re)
+        let mut oracle = cache(re)
+        let mut got = groups(re)
+        let mut want = groups(re)
+        for text in [
+            "",
+            "aaabbb",
+            "é!!!aaaba01",
+            "..............................................abba12 a",
+            "99xx123abc",
+        ] {
+            let data = string.as_bytes(text)
+            for at in 0u64 ..= list.len(data) {
+                if at < list.len(data) && inside_scalar(data, at) {
+                    continue
+                }
+                let expected = pike_captures_oracle(re, mut oracle, data, at, mut want)
+                assert(captures(re, mut c, text, at, mut got) == (expected != None))
+                assert(groups_equal(re, got, want))
+            }
+        }
+    }
+}
