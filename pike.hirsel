@@ -659,13 +659,16 @@ fn follow_splits(
                 if top == limit {
                     return Full(state, pos)
                 }
-                if first_visit(mut work, marks, re.joins, pos - at, inst.c) {
+                let join = inst.c & ((1u32 << SPLIT_JOIN_BITS) - 1)
+                if !first_visit(mut work, marks, re.joins, pos - at, join) {
+                    dead = true
+                } else if int.widen(inst.c >> SPLIT_JOIN_BITS) > width - pos {
+                    state = int.widen(inst.b)
+                } else {
                     work[top] = inst.b
                     work[top + 1] = int.narrow(pos - at)
                     top += 2
                     state = int.widen(inst.a)
-                } else {
-                    dead = true
                 }
             },
             SaveOp => {

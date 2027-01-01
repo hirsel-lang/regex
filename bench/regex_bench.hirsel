@@ -303,7 +303,7 @@ fn receipt(c: Case, m: Measurement) -> String {
     take s
 }
 
-pub fn main(clock: Clock, argv: Args, out: Stdout, err: Stderr) -> Result[(), Exit] waits {
+pub fn main(clock: Clock, argv: Args, out: Stdout, err: Stderr) -> Result[(), Exit] {
     let mode = match args.get(argv, 0) {
         Some(s) => string.from(s),
         None => "--json",

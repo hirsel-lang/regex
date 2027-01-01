@@ -506,7 +506,7 @@ fn unit_matches(take re: Shared[Regex], take raw: Shared[ByteRegex]) -> Inline[O
 }
 
 @test
-fn re1_shared_across_units(tasks: Tasks) -> Result[(), ()] waits {
+fn re1_shared_across_units(tasks: Tasks) -> Result[(), ()] {
     let re = shared.new(result.unwrap(new("[a-z]+")))
     let options = Options(syntax: Extended, longest: true, ignore_case: false, newline: false)
     let raw = shared.new(result.unwrap(new_bytes(b"\xff+|[0-9]+", options, Ascii)))
@@ -529,7 +529,7 @@ fn re1_shared_across_units(tasks: Tasks) -> Result[(), ()] waits {
 
 /// RE-1. A shared Regex searches in several tasks, and a warm cache moves with its Regex.
 @test
-fn re1_shared_and_moved(tasks: Tasks) -> Result[(), ()] waits {
+fn re1_shared_and_moved(tasks: Tasks) -> Result[(), ()] {
     holds(regex_shared_and_moved(tasks))
 }
 
@@ -1317,7 +1317,7 @@ fn regex_moved_worker(take input: (Regex, Cache)) -> Option[Match] {
     find(re, mut local, "xa", 0)
 }
 
-fn regex_shared_and_moved(tasks: Tasks) -> bool waits {
+fn regex_shared_and_moved(tasks: Tasks) -> bool {
     let shared = arc.new(result.unwrap(new("a")))
     let a = task.spawn(tasks, bytes 65536, arc.share(shared), regex_worker)
     let b = task.spawn(tasks, bytes 65536, arc.share(shared), regex_worker)
@@ -3304,8 +3304,19 @@ fn literal_arms_preserve_priority_and_confirm_every_bucket() -> Result[(), Strin
 @test
 fn literal_scan_matches_pike_across_block_edges() -> Result[(), String] {
     for pattern in [
+        "aa",
+        "aba",
+        "aaba",
+        "aéa",
+        "aéab",
+        "server",
+        "é界☀",
+        "abbbbba",
+        "abbbbbba",
         "abcdefghi",
         "abbbbbbbba",
+        "0123456789abcde",
+        "0123456789abcdef",
         "0123456789abcdefg",
         "É😺界😺",
         "aaaaaaaaa",
@@ -3319,11 +3330,26 @@ fn literal_scan_matches_pike_across_block_edges() -> Result[(), String] {
             string.push_repeat(mut text, "_", pad)
             string.push(mut text, pattern)
             string.push(mut text, "aaaaaaaa_aa_aaaaaa_abcdefghi_abcxy")
+            string.push(mut text, "0xxxxxxxxxxxxxef0xxxxxxxxxxxxxf")
             string.push(mut text, pattern)
-            for at in [0u64, 2u64, 2 + pad, 2 + pad + string.byte_len(pattern)] {
+            let end = string.byte_len(text)
+            let tail = end - string.byte_len(pattern)
+            for at in [
+                0u64,
+                2u64,
+                2 + pad,
+                2 + pad + string.byte_len(pattern),
+                tail - 1,
+                tail,
+                end,
+            ] {
                 let data = string.as_bytes(text)
                 let expected = pike_search(re, mut oracle, data, at, list.len(data), re.start, 1)
-                assert(find(re, mut c, text, at) == expected)
+                let found = bound bytes 0 {
+                    find(re, mut c, text, at)
+                }
+                assert(result.unwrap(found) == expected)
+                assert(find_bytes(re, mut c, data, at) == expected)
             }
         }
     }
@@ -3359,6 +3385,45 @@ fn full_literal_and_bounded_tail() -> Result[(), String] {
     assert(find(re, mut c, prefix, 0) == None)
     string.push(mut prefix, "b")
     assert(find(re, mut c, prefix, 0) == Some(Match(start: 0, end: 101)))
+    for literal in ["abcdefghij", "éabcd界😺", "0123456789abcdef0123456789abcdef"] {
+        let re = result.unwrap(new(literal))
+        let mut c = cache_with_budget(re, 0)
+        let mut other = cache(re)
+        let mut g = groups(re)
+        let width = string.byte_len(literal)
+        let first = Some(Match(start: 0, end: width))
+        let pads: Inline[u64, 8] = [0, 1, 21, 31, 32, 63, 64, 127]
+        for pad in pads {
+            let mut stretched = clone(literal)
+            string.push_repeat(mut stretched, "_", pad)
+            string.push(mut stretched, literal)
+            let second = Some(Match(start: width + pad, end: 2 * width + pad))
+            let mut blank = clone(literal)
+            string.push_repeat(mut blank, "_", width + pad)
+            let mut growing = cursor(0)
+            assert(next(re, mut c, literal, mut growing) == first)
+            assert(next_captures(re, mut c, stretched, mut growing, mut g))
+            assert(group(g, 0) == second)
+            let mut shrinking = cursor(0)
+            assert(next(re, mut c, stretched, mut shrinking) == first)
+            assert(next(re, mut c, literal, mut shrinking) == None)
+            let mut switched = cursor(0)
+            assert(next(re, mut c, blank, mut switched) == first)
+            assert(next(re, mut other, stretched, mut switched) == second)
+        }
+    }
+    assert(raised(
+        isolate(
+            fn() -> bool {
+                let re = result.unwrap(new("abcdefghij"))
+                let mut c = cache(re)
+                let mut k = cursor(0)
+                assert(next(re, mut c, "abcdefghij", mut k) == Some(Match(start: 0, end: 10)))
+                next(re, mut c, "123456789é", mut k) != None
+            },
+        ),
+        RAISED_BOUNDS,
+    ))
     Ok(())
 }
 
@@ -3478,12 +3543,19 @@ fn word_runs_and_class_alternatives_match_unfiltered_pike() {
 
 @test
 fn skipped_start_transitions_preserve_all_capture_slots() {
+    assert(SIZE_LIMIT / 16 < int.widen(1u32 << SPLIT_JOIN_BITS))
     for pattern in [
         "(([a-z]+)([a-z0-9]+))([0-9]+)?",
         "((a|ab)+)(b?)",
         "(a*?)(a|b)?",
         "(\\b[a-z]+)([0-9]*)",
         "([ab]+|é)(a|b)?",
+        "(a?)(a?)(a?)(a?)a{4}$",
+        "((a|aa)?)(a??)a{2}",
+        "((é|a)?)(é?)(a?)é{2}",
+        "((a?)*)(a*)(a{2})",
+        "(a{0,3})(a{0,2}?)(a+)",
+        "(a{3}|(a?))(a{2}|a)",
     ] {
         let re = result.unwrap(new(pattern))
         let mut c = cache(re)
@@ -3493,6 +3565,12 @@ fn skipped_start_transitions_preserve_all_capture_slots() {
         for text in [
             "",
             "aaabbb",
+            "xaaa",
+            "xaaaa",
+            "aaaaa",
+            "aaaaaaa",
+            "éaaééé",
+            "!!!éé",
             "é!!!aaaba01",
             "..............................................abba12 a",
             "99xx123abc",
@@ -3503,7 +3581,10 @@ fn skipped_start_transitions_preserve_all_capture_slots() {
                     continue
                 }
                 let expected = pike_captures_oracle(re, mut oracle, data, at, mut want)
-                assert(captures(re, mut c, text, at, mut got) == (expected != None))
+                let hit = bound bytes 0 {
+                    captures(re, mut c, text, at, mut got)
+                }
+                assert(result.unwrap(hit) == (expected != None))
                 assert(groups_equal(re, got, want))
             }
         }

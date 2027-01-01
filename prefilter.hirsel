@@ -2600,21 +2600,78 @@ fn memchr_at(data: Bytes, table: Bytes, literals: u64, at: u64) -> Option[u64] {
     }
 }
 
+fn packed_literal_at(data: Bytes, needle: Bytes, p: Prefilter, at: u64) -> Option[u64] {
+    if list.len(data) - at < p.width {
+        return None
+    }
+    let a = p.rare_a
+    let b: u64 = int.widen(p.scan_cols[0])
+    let left = order.min(a, b)
+    let right = order.max(a, b)
+    let stop = list.len(data) - p.width + right + 1
+    let scope = list.slice(data, 0, stop)
+    let hit = pair_at(scope, needle[left], needle[right], right - left, at + left)? - left
+    let word: u64 = list.word_le(needle, 0)
+    if tail_word(data, hit, p.width, width_mask(p.width)) == word {
+        return Some(hit)
+    }
+    memmem_at(data, needle, p, hit + 1)
+}
+
 fn full_literal_at(data: Bytes, needle: Bytes, p: Prefilter, at: u64) -> Option[u64] {
     let room = list.len(data) - at
     if room < p.width {
         return None
     }
     let mut from = at
-    if room - p.width >= 31 {
+    if room - p.width >= 31 || room - p.width < 8 {
         let edge = p.width - 1
         let hit = pair_at(data, needle[0], needle[edge], edge, at)?
-        if list.starts_with_at(data, hit, needle) {
+        if pair_matches(data, needle, p.width, hit) {
             return Some(hit)
         }
         from = hit + 1
     }
+    if p.width == 3 && list.len(data) - from >= 34 {
+        return triple_at(data, needle, from)
+    }
     memmem_at(data, needle, p, from)
+}
+
+fn pair_matches(data: Bytes, needle: Bytes, width: u64, hit: u64) -> bool noalloc {
+    if width <= 3 {
+        return width == 2 || data[hit + 1] == needle[1]
+    }
+    if width >= 8 && width <= 16 {
+        let tail = width - 8
+        let a: u64 = list.word_le(data, hit)
+        let b: u64 = list.word_le(needle, 0)
+        let c: u64 = list.word_le(data, hit + tail)
+        let d: u64 = list.word_le(needle, tail)
+        return (a ^ b) | (c ^ d) == 0
+    }
+    list.starts_with_at(data, hit, needle)
+}
+
+fn triple_at(data: Bytes, needle: Bytes, at: u64) -> Option[u64] noalloc {
+    let a: Simd[u8, 32] = simd.splat(needle[0])
+    let b: Simd[u8, 32] = simd.splat(needle[1])
+    let c: Simd[u8, 32] = simd.splat(needle[2])
+    let last = list.len(data) - 34
+    let mut pos = at
+    loop {
+        let x: Simd[u8, 32] = list.lanes(data, pos)
+        let y: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, 1))
+        let z: Simd[u8, 32] = list.lanes(data, int.wrapping_add(pos, 2))
+        let hits = simd.bitmask(simd.eq(x, a) & simd.eq(y, b) & simd.eq(z, c))
+        if hits != 0 {
+            return Some(int.wrapping_add(pos, int.widen(int.trailing_zeros(hits))))
+        }
+        if pos == last {
+            return None
+        }
+        pos = order.min(int.wrapping_add(pos, 32), last)
+    }
 }
 
 // The first pair of bytes at a fixed distance, with overlapping vectors
@@ -2646,8 +2703,8 @@ fn pair_at(data: Bytes, left: u8, right: u8, edge: u64, at: u64) -> Option[u64] 
             let d: Simd[u8, 32] = list.lanes(ends, int.wrapping_add(pos, 32))
             let low = simd.eq(a, first) & simd.eq(b, final)
             let high = simd.eq(c, first) & simd.eq(d, final)
-            if simd.bitmask(low | high) != 0 {
-                let hits = simd.bitmask(low) | (simd.bitmask(high) << 32)
+            let hits = simd.bitmask(low) | (simd.bitmask(high) << 32)
+            if hits != 0 {
                 return Some(int.wrapping_add(pos, int.widen(int.trailing_zeros(hits))))
             }
             pos = int.wrapping_add(pos, 64)

@@ -80,9 +80,8 @@ pub opaque type Cursor: key {
     finished: bool,
     excess: u64,
     walk: Option[Unique],
-    // The search for the literal of the regex that hits_of names.
     hits: list.ByteHits,
-    hits_of: Option[Unique]
+    source: Option[(Unique, u64)]
 }
 
 pub type Match: key {
@@ -291,7 +290,7 @@ pub fn cursor(at: u64) -> Cursor {
         excess: 0,
         walk: None,
         hits: list.byte_hits(b""),
-        hits_of: None,
+        source: None,
     )
 }
 
@@ -811,7 +810,11 @@ pub fn find(re: Regex, mut c: Cache, s: String, at: u64) -> Option[Match] {
             return Some(Match(start, end: start + width))
         }
         if let ExactSet = re.pref_plan.kind {
-            let start = memmem_at(data, re.prefilter, re.pref_plan, at)?
+            let start = if width > 3 {
+                packed_literal_at(data, re.prefilter, re.pref_plan, at)?
+            } else {
+                full_literal_at(data, re.prefilter, re.pref_plan, at)?
+            }
             return Some(Match(start, end: start + width))
         }
     }
@@ -1044,8 +1047,14 @@ fn next_search(
     if k.finished {
         return None
     }
-    if !k.after_match {
+    let source = Some((c.walk, list.len(data)))
+    if k.source != source {
         check_start(data, k.at)
+        k.source = source
+        k.hits = re.pref_plan.hits
+    }
+    if steps_direct(re, groups_wanted) {
+        return next_direct(re, data, mut k)
     }
     let f = c.forward
     let r = c.reverse
@@ -1054,21 +1063,13 @@ fn next_search(
 
 pub fn next(re: Regex, mut c: Cache, s: String, mut k: Cursor) -> Option[Match] {
     check_cache(re, mut c)
-    if steps_direct(re, 1) {
-        return next_direct(re, string.as_bytes(s), mut k)
-    }
     next_search(re, mut c, string.as_bytes(s), mut k, 1)
 }
 
 pub fn next_captures(re: Regex, mut c: Cache, s: String, mut k: Cursor, mut g: Groups) -> bool {
     check_cache(re, mut c)
     check_groups(re, g)
-    let data = string.as_bytes(s)
-    let found = if steps_direct(re, re.group_count) {
-        next_direct(re, data, mut k)
-    } else {
-        next_search(re, mut c, data, mut k, re.group_count)
-    }
+    let found = next_search(re, mut c, string.as_bytes(s), mut k, re.group_count)
     finish_captures(re, c, mut g, found)
 }
 
@@ -1188,17 +1189,7 @@ fn steps_direct(re: Regex, groups_wanted: u64) -> bool {
 }
 
 fn next_direct(re: Regex, data: Bytes, mut k: Cursor) -> Option[Match] {
-    if k.finished {
-        return None
-    }
-    if !k.after_match {
-        check_start(data, k.at)
-    }
     let found = if re.pref_plan.kind == Memmem {
-        if k.hits_of != Some(re.owner) {
-            k.hits = re.pref_plan.hits
-            k.hits_of = Some(re.owner)
-        }
         match list.next_hit(data, re.prefilter, mut k.hits, k.at) {
             Some(start) => Some(Match(start, end: start + re.pref_plan.width)),
             None => None,
@@ -1492,6 +1483,7 @@ fn replace_direct(re: Regex, s: String, replacement: String, mut out: String) {
     let data = string.as_bytes(s)
     let mut at: u64 = 0
     let mut k = cursor(0)
+    k.hits = re.pref_plan.hits
     while let Some(span) = next_direct(re, data, mut k) {
         string.push(mut out, string.slice(s, at, span.start))
         string.push(mut out, replacement)

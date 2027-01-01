@@ -457,7 +457,7 @@ fn subject(mut out: String, mut r: Random) -> u64 {
     starts[below(mut r, list.len(starts))]
 }
 
-fn random(seed: u64, count: u64, out: Stdout) waits {
+fn random(seed: u64, count: u64, out: Stdout) {
     let mut r = Random(
         state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1,
         groups: 0,
@@ -556,7 +556,7 @@ fn extended(mut out: String, mut r: Random, mut closed: List[u64], depth: u64) {
 }
 
 // Asks whether each part of a text matches as a whole, the leftmost and then the longest first.
-fn longest(seed: u64, count: u64, out: Stdout) waits {
+fn longest(seed: u64, count: u64, out: Stdout) {
     let mut r = Random(
         state: int.wrapping_mul(seed, 0x9E3779B97F4A7C15) + 1,
         groups: 0,
@@ -601,7 +601,7 @@ fn longest(seed: u64, count: u64, out: Stdout) waits {
     let _ = stdout.write(out, text)
 }
 
-fn check(logs: Dir, name: String, out: Stdout, err: Stderr) -> Result[(), Exit] waits {
+fn check(logs: Dir, name: String, out: Stdout, err: Stderr) -> Result[(), Exit] {
     let mut raw: Bytes = list.new()
     if let Error(_) = std.file.read(logs, mut raw, name) {
         let _ = stderr.write_line(err, "cannot read \(name)")
@@ -624,7 +624,7 @@ fn check(logs: Dir, name: String, out: Stdout, err: Stderr) -> Result[(), Exit] 
     Ok(())
 }
 
-pub fn main(argv: Args, out: Stdout, err: Stderr, logs: Dir) -> Result[(), Exit] waits {
+pub fn main(argv: Args, out: Stdout, err: Stderr, logs: Dir) -> Result[(), Exit] {
     if args.len(argv) == 3 {
         let seed = int.parse::[u64](option.unwrap(args.get(argv, 1)))
         let count = int.parse::[u64](option.unwrap(args.get(argv, 2)))

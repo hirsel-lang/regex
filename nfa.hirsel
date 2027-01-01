@@ -3,7 +3,8 @@
 // AssertOp holds an assert code in a, its flags in b and its target in c. SparseOp
 // owns edges[a .. a + b]; they are disjoint in a forward program and may overlap in
 // a reverse one, which only the lazy DFA runs. In a forward program with groups, c of the
-// other three numbers the joins from 1 and is 0 elsewhere.
+// other three numbers the joins from 1 and is 0 elsewhere. SplitOp also stores a lower
+// bound on bytes needed by its preferred branch above the join number.
 type NfaOp: key = MatchOp | ByteOp | SplitOp | SaveOp | AssertOp | SparseOp | DeadOp
 
 type NfaState: key {
@@ -971,6 +972,9 @@ cold fn compile_new(pattern: String, take input_hir: Hir, longest: bool) -> Resu
     ))
 }
 
+// Even an all-state program fits SIZE_LIMIT / 16 states.
+const SPLIT_JOIN_BITS: u32 = 20
+
 // Numbers the joins, the states a match can reach in more than one way at one position,
 // and returns how many there are. A save or an assertion has no room for a number and
 // leaves it to the state it goes to, which always comes before it.
@@ -1020,6 +1024,27 @@ cold fn number_joins(mut program: List[NfaState], edges: List[NfaEdge]) -> u64 {
             },
             MatchOp | DeadOp => {},
         }
+    }
+    // A loop edge to a later state gets zero. Reusing the incoming counts keeps the
+    // extra bound out of both the program charge and the scratch budget.
+    list.fill_slice(mut ways, 0, n, 0)
+    for index in 0u64 .. n {
+        let state = program[index]
+        let needed: u32 = match state.op {
+            MatchOp | DeadOp => 0,
+            ByteOp => 1 + ways[int.widen(state.b)],
+            SparseOp => 1,
+            AssertOp => ways[int.widen(state.c)],
+            SaveOp => ways[int.widen(state.b)],
+            SplitOp => {
+                let left = ways[int.widen(state.a)]
+                let right = ways[int.widen(state.b)]
+                let bound = order.min(left, 0xffffffffu32 >> SPLIT_JOIN_BITS)
+                program[index].c |= bound << SPLIT_JOIN_BITS
+                order.min(left, right)
+            },
+        }
+        ways[index] = needed
     }
     joins
 }

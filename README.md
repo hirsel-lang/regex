@@ -8,6 +8,16 @@ with `authority: []`. It depends on `std@1` and `hirsel.ai/unicode@1`.
 The Unicode 18.0.0 data supplies every general category, every script and the
 core binary properties through `\p{..}` and `\P{..}`.
 
+## Changes in 2.9.1
+
+- A cursor discards cached literal hits when the text length or search cache
+  changes. An extended text can contain a match beyond the old end.
+- When recovering captures, the matcher skips a preferred branch if its minimum
+  byte count exceeds the space left in the match.
+- A literal search can compare both ends across a block of possible starts.
+  If a three-byte literal gives a false hit, the next block checks all three
+  bytes together.
+
 ## Changes in 2.9.0
 
 - `dense(re, limit)` builds the whole automaton of a small pattern once, and

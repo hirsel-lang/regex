@@ -2,7 +2,7 @@ pkg_v1.Workspace(
     members: ["bench", "examples", "tools/re2", "tools/posix", "tools/pcre"],
     root_package: Some(Package(
         name: "hirsel.ai/regex",
-        version: "2.9.0",
+        version: "2.9.1",
         min_hirsel: "0.7.0",
         license: Some("MIT"),
         description: Some(

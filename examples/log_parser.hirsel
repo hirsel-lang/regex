@@ -1,4 +1,4 @@
-pub fn main(out: Stdout) -> Result[(), Exit] waits {
+pub fn main(out: Stdout) -> Result[(), Exit] {
     let mut log = string.from("GET /index.html 200 Mozilla/5.0\n")
     string.push(mut log, "POST /login?email=reader@example.com&password=redacted 401 Mozilla/5.0\n")
     string.push(mut log, "GET /api/users?token=redacted&session_id=redacted 503 curl/7.68.0\n")

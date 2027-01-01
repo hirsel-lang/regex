@@ -149,7 +149,7 @@ fn named_matches(take re: Shared[backtrack.Regex], take raw: Shared[backtrack.By
 }
 
 @test
-fn re9_shared_names_across_units(tasks: Tasks) -> Result[(), ()] waits {
+fn re9_shared_names_across_units(tasks: Tasks) -> Result[(), ()] {
     let re = shared
         .new(backtracker("(?<z>a)(b)(?<alpha>c)(?<α>d)\\k<alpha>", backtrack.Pcre, false))
     let options = backtrack.Options(syntax: backtrack.Pcre, ignore_case: false, newline: false)
