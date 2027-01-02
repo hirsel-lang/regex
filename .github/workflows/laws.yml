@@ -33,13 +33,13 @@ jobs:
       tests: |
         . --grant Tasks
       checks: |
-        hirsel build tools/re2 --frozen --release --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o re2-check
+        hirsel build tools/re2 --frozen --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o re2-check
         mkdir -p "$RUNNER_TEMP/re2-logs"
         curl -fsSL --retry 3 -o "$RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2" https://raw.githubusercontent.com/golang/go/203c30e5a71d9c7be4c271af79364a1120c6c541/src/regexp/testdata/re2-exhaustive.txt.bz2
         echo "f1253bff45157cd2a71d7729e11a19ad8ae15efdc0af00fe0939289e6e1a4ec8  $RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2" | sha256sum -c -
         bunzip2 "$RUNNER_TEMP/re2-logs/re2-exhaustive.txt.bz2"
         ./re2-check --hirsel-dir=logs "$RUNNER_TEMP/re2-logs" -- re2-exhaustive.txt
-        hirsel build tools/posix --frozen --release --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
+        hirsel build tools/posix --frozen --package-store vendor --set build.root_limit=1073741824 --grant Stdout --grant Stderr --grant LaunchReadOnlyDir=logs -o posix-check
         gcc -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -o "$RUNNER_TEMP/glibc" tools/posix/glibc.c
         mkdir -p "$RUNNER_TEMP/posix-logs"
         "$RUNNER_TEMP/glibc" random 2 50000 > "$RUNNER_TEMP/posix-logs/random.txt"
