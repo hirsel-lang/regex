@@ -20,8 +20,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-688238b0
-      seed-sha256: a4923efb721d9ef6a569c99ac7fba2e10152994e987bd0373b5c72e8a4523c5e
+      seed: bootstrap-de549aea
+      seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
       package-store: vendor
       paths: |
         .
@@ -220,8 +220,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-688238b0
-          sha256: a4923efb721d9ef6a569c99ac7fba2e10152994e987bd0373b5c72e8a4523c5e
+          seed: bootstrap-de549aea
+          sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
       - name: Build diff_fuzz against Rust regex fde4946d
         run: |
           git clone -q --filter=blob:none https://github.com/rust-lang/regex "$RUNNER_TEMP/ref-rust-regex"
